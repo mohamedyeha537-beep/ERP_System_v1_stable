@@ -1,0 +1,55 @@
+{
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8011/",
+      "agent_token": "PUT_AGENT_TOKEN_FROM_ADMIN_PRINTING_AGENTS"
+    },
+    {
+      "url": "https://baytak.baytak.ly/",
+      "agent_token": "PUT_AGENT_TOKEN_FROM_ADMIN_PRINTING_AGENTS"
+    }
+  ],
+  "server_url": "http://127.0.0.1:8011/",
+  "agent_token": "PUT_AGENT_TOKEN_FROM_ADMIN_PRINTING_AGENTS",
+  "poll_interval_seconds": 2,
+  "heartbeat_interval_seconds": 30,
+  "escpos_profile": "cp1256_22",
+  "raster_threshold": 140,
+  "raster_font_size": 24,
+  "kitchen_font_size": 32,
+  "receipt_font_size": 24,
+  "print_text_as_raster": true,
+  "prefer_windows_name": true,
+  "fallback_windows_name": "Xprinter XP-80",
+  "printers": {
+    "cashier": {
+      "windows_name": "drinks",
+      "profile": "cp1256_22",
+      "raster_threshold": 140,
+      "raster_font_size": 24,
+      "receipt_font_size": 24
+    },
+    "drinks": {
+      "windows_name": "drinks",
+      "profile": "cp1256_22",
+      "raster_threshold": 140,
+      "raster_font_size": 24,
+      "kitchen_font_size": 32,
+      "receipt_font_size": 24
+    },
+    "grill": {
+      "windows_name": "Xprinter XP-80",
+      "profile": "cp1256_22",
+      "raster_threshold": 140,
+      "raster_font_size": 24,
+      "kitchen_font_size": 32
+    },
+    "pasta": {
+      "windows_name": "pasta",
+      "profile": "cp1256_22",
+      "raster_threshold": 140,
+      "raster_font_size": 24,
+      "kitchen_font_size": 32
+    }
+  }
+}

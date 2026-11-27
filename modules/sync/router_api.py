@@ -149,6 +149,17 @@ def sync_pull(
     return SyncPullOut(events=out, has_more=len(out) >= body.limit)
 
 
+@router.post("/bootstrap")
+def sync_bootstrap(
+    _: bool = Depends(verify_sync_hmac),
+    db: Session = Depends(get_db_session),
+):
+    """يرسل الشقق والأصناف والعملاء لجهاز ديسكتوب عند أول ربط. دون أرصدة المحافظ."""
+    from modules.sync.bootstrap import export_reference_snapshot
+
+    return {"tables": export_reference_snapshot(db)}
+
+
 @web_router.get("", response_class=HTMLResponse)
 def admin_sync_page(
     request: Request,
@@ -177,12 +188,15 @@ def admin_sync_trigger(
     db: Session = Depends(get_db_session),
     user: User = Depends(require_permission(ADMIN_SETTINGS)),
 ):
-    """يدفع ويسحب يدوياً."""
+    """يدفع ويسحب يدوياً + يحدّث أسعار/شقق المرجع من السحابة."""
     pushed, err_push = client.push_pending(db)
     pulled, err_pull = client.pull_remote(db)
+    refreshed, err_ref = client.pull_reference_refresh(db)
     return {
         "pushed": pushed,
         "pull_error": err_pull,
         "pulled": pulled,
         "push_error": err_push,
+        "reference_refreshed": refreshed,
+        "reference_error": err_ref,
     }

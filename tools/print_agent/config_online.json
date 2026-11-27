@@ -1,0 +1,40 @@
+{
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8011/",
+      "agent_token": "PUT_AGENT_TOKEN_FROM_ADMIN_PRINTING_AGENTS"
+    },
+    {
+      "url": "https://baytak.baytak.ly/",
+      "agent_token": "PUT_AGENT_TOKEN_FROM_ADMIN_PRINTING_AGENTS"
+    }
+  ],
+  "server_url": "https://baytak.baytak.ly/",
+  "agent_token": "PUT_AGENT_TOKEN_FROM_ADMIN_PRINTING_AGENTS",
+  "poll_interval_seconds": 2,
+  "heartbeat_interval_seconds": 30,
+  "escpos_profile": "cp1256_22",
+  "raster_threshold": 140,
+  "raster_font_size": 28,
+  "kitchen_font_size": 28,
+  "receipt_font_size": 28,
+  "print_text_as_raster": true,
+  "prefer_windows_name": true,
+  "fallback_windows_name": "POS-80",
+  "printers": {
+    "grill": {
+      "windows_name": "POS-80",
+      "profile": "cp1256_22",
+      "raster_threshold": 175,
+      "raster_font_size": 28,
+      "kitchen_font_size": 32
+    },
+    "pasta": {
+      "windows_name": "POS-80",
+      "profile": "cp1256_22",
+      "raster_threshold": 140,
+      "raster_font_size": 28,
+      "kitchen_font_size": 28
+    }
+  }
+}

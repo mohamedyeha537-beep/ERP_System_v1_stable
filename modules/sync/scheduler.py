@@ -39,6 +39,13 @@ def _sync_loop():
                     log.info("scheduled push ok: %s events", pushed)
 
                 if settings.sync_pull_enabled:
+                    if settings.desktop_bootstrap:
+                        boot_count, err_boot = client.pull_bootstrap(db)
+                        if err_boot:
+                            need_fast_retry = True
+                            log.warning("desktop bootstrap failed: %s", err_boot)
+                        elif boot_count:
+                            log.info("desktop bootstrap rows: %s", boot_count)
                     pulled, err_pull = client.pull_remote(db)
                     if err_pull:
                         need_fast_retry = True

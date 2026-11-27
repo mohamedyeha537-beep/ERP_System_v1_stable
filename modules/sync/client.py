@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session as ORMSession
 
 from app.security_utils import hmac_sha256_hex
@@ -34,10 +35,16 @@ def _json_default(obj: Any) -> Any:
     raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
 
+# Cloudflare Browser Integrity Check يحظر التوقيع الافتراضي Python-urllib (خطأ 1010).
+_SYNC_USER_AGENT = "POS2-SyncClient/1.0 (+https://baytak.baytak.ly)"
+
+
 def _http_post(url: str, payload: dict[str, Any], api_key: str) -> dict[str, Any] | None:
     data = json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": _SYNC_USER_AGENT,
         "X-Sync-API-Key": api_key,
         "X-Sync-Signature": f"sha256={hmac_sha256_hex(api_key, data)}",
     }
@@ -77,8 +84,29 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
 
     events = get_pending_events(db, limit=settings.sync_batch_size)
     if not events:
-        # لا أحداث — اعتبر الاتصال سليماً إن نجح لاحقاً في pull، وإلا أبقِ الحالة
-        return 0, None
+        # لا أحداث للدفع — نبض اتصال خفيف حتى تتحدث حالة «متصل» في الواجهة
+        try:
+            ping = SyncPullIn(
+                last_event_id=None,
+                limit=1,
+                site_id=get_site_id(),
+            )
+            _http_post(
+                f"{base}/api/sync/pull",
+                ping.model_dump(mode="json"),
+                settings.online_sync_api_key,
+            )
+            update_sync_state(db, is_online=True, last_error=None)
+            db.commit()
+            return 0, None
+        except Exception as exc:
+            update_sync_state(
+                db,
+                is_online=False,
+                last_error=str(exc)[:500],
+            )
+            db.rollback()
+            return 0, str(exc)
 
     push = SyncPushIn(
         events=[
@@ -134,7 +162,7 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
 
 
 def pull_remote(db: ORMSession) -> tuple[int, str | None]:
-    """يسحب الأحداث الواردة من السيرفر المركزي ويطبقها محلياً."""
+    """يسحب الأحداث الواردة من السيرفر المركزي ويطبقها محلياً (كل الصفحات حتى الاكتمال)."""
     settings = get_settings()
     base = _base_url()
     if not base or not settings.online_sync_api_key or not settings.sync_pull_enabled:
@@ -142,55 +170,162 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
 
     state = get_or_create_sync_state(db, get_site_id())
     last_id = state.last_event_id
+    applied_total = 0
+    max_pages = 50
 
-    pull = SyncPullIn(last_event_id=last_id, limit=settings.sync_batch_size, site_id=get_site_id())
     try:
-        resp = _http_post(
-            f"{base}/api/sync/pull",
-            pull.model_dump(mode="json"),
-            settings.online_sync_api_key,
-        )
-        if not resp or "events" not in resp:
-            return 0, None
+        for _page in range(max_pages):
+            pull = SyncPullIn(
+                last_event_id=last_id,
+                limit=settings.sync_batch_size,
+                site_id=get_site_id(),
+            )
+            resp = _http_post(
+                f"{base}/api/sync/pull",
+                pull.model_dump(mode="json"),
+                settings.online_sync_api_key,
+            )
+            if not resp or "events" not in resp:
+                break
 
-        applied = 0
-        last_event_id_out = last_id
-        db.info["_sync_processing"] = True
-        try:
-            for ev_data in resp["events"]:
-                ev = SyncIncomingEvent(
-                    event_id=ev_data["event_id"],
-                    site_id=ev_data["site_id"],
-                    action=ev_data["action"],
-                    table_name=ev_data["table_name"],
-                    record_id=ev_data["record_id"],
-                    payload_json=ev_data["payload_json"],
-                    source_updated_at=datetime.fromisoformat(ev_data["source_updated_at"]),
-                )
-                db.add(ev)
-                db.flush()
-                ok, msg = apply_remote_event(db, ev)
-                if ok:
-                    ev.applied_at = datetime.now(timezone.utc)
-                    applied += 1
-                    last_event_id_out = ev.event_id
-                else:
-                    ev.error = msg[:500]
-                    log.warning("incoming event %s failed: %s", ev.event_id, msg)
-                db.flush()
-        finally:
-            db.info["_sync_processing"] = False
+            events = resp.get("events") or []
+            if not events:
+                break
 
-        state.last_event_id = last_event_id_out
-        update_sync_state(
-            db,
-            is_online=True,
-            last_pull_at=datetime.now(timezone.utc),
-            last_error=None,
-        )
-        db.commit()
-        return applied, None
+            last_event_id_out = last_id
+            db.info["_sync_processing"] = True
+            try:
+                for ev_data in events:
+                    existing = db.scalar(
+                        select(SyncIncomingEvent).where(
+                            SyncIncomingEvent.event_id == ev_data["event_id"]
+                        )
+                    )
+                    if existing is not None:
+                        last_event_id_out = ev_data["event_id"]
+                        continue
+                    ev = SyncIncomingEvent(
+                        event_id=ev_data["event_id"],
+                        site_id=ev_data["site_id"],
+                        action=ev_data["action"],
+                        table_name=ev_data["table_name"],
+                        record_id=ev_data["record_id"],
+                        payload_json=ev_data["payload_json"],
+                        source_updated_at=datetime.fromisoformat(
+                            ev_data["source_updated_at"]
+                        ),
+                    )
+                    try:
+                        with db.begin_nested():
+                            db.add(ev)
+                            db.flush()
+                            ok, msg = apply_remote_event(db, ev)
+                            if ok:
+                                ev.applied_at = datetime.now(timezone.utc)
+                                applied_total += 1
+                            else:
+                                ev.error = msg[:500]
+                                log.warning(
+                                    "incoming event %s failed: %s",
+                                    ev.event_id,
+                                    msg,
+                                )
+                            db.flush()
+                        last_event_id_out = ev.event_id
+                    except Exception as ev_exc:
+                        last_event_id_out = ev_data["event_id"]
+                        log.warning(
+                            "incoming event %s raised: %s",
+                            ev_data.get("event_id"),
+                            ev_exc,
+                        )
+            finally:
+                db.info["_sync_processing"] = False
+
+            state = get_or_create_sync_state(db, get_site_id())
+            state.last_event_id = last_event_id_out
+            last_id = last_event_id_out
+            update_sync_state(
+                db,
+                is_online=True,
+                last_pull_at=datetime.now(timezone.utc),
+                last_error=None,
+            )
+            db.commit()
+
+            if not resp.get("has_more"):
+                break
+
+        if applied_total == 0:
+            update_sync_state(
+                db,
+                is_online=True,
+                last_pull_at=datetime.now(timezone.utc),
+                last_error=None,
+            )
+            db.commit()
+        return applied_total, None
     except Exception as exc:
-        update_sync_state(db, is_online=False, last_error=str(exc)[:500])
-        db.rollback()
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        try:
+            update_sync_state(db, is_online=False, last_error=str(exc)[:500])
+            db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
         return 0, str(exc)
+
+
+def pull_bootstrap(db: ORMSession, *, force: bool = False) -> tuple[int, str | None]:
+    """يجلب الشقق/الأسعار/الأصناف (ومجموعة المرجع) من السحابة.
+
+    force=True يتجاهل علامة desktop_bootstrap_done — مفيد لمواءمة الأسعار بعد تعديل أونلاين.
+    """
+    settings = get_settings()
+    if not force and not settings.desktop_bootstrap:
+        return 0, None
+    from modules.settings.service import get_setting, set_setting
+
+    if (
+        not force
+        and (get_setting(db, "desktop_bootstrap_done", "0") or "0").strip() == "1"
+    ):
+        return 0, None
+    base = _base_url()
+    if not base or not settings.online_sync_api_key:
+        return 0, "sync not configured"
+    try:
+        resp = _http_post(f"{base}/api/sync/bootstrap", {}, settings.online_sync_api_key)
+        tables = (resp or {}).get("tables") or {}
+        from modules.sync.bootstrap import apply_reference_snapshot
+
+        count = apply_reference_snapshot(db, tables)
+        set_setting(db, "desktop_bootstrap_done", "1")
+        db.commit()
+    except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return 0, str(exc)
+
+    try:
+        db.expire_all()
+        update_sync_state(db, is_online=True, last_error=None)
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    return count, None
+
+
+def pull_reference_refresh(db: ORMSession) -> tuple[int, str | None]:
+    """تحديث قسري للشقق وأنواعها والأصناف من السحابة (أسعار الشقق وغيرها)."""
+    return pull_bootstrap(db, force=True)

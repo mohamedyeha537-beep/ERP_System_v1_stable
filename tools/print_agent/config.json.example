@@ -1,5 +1,15 @@
 {
-  "server_url": "https://pos.baytak.ly",
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8011/",
+      "agent_token": "ضع_الرمز_من_/admin/printing/agents_محلي"
+    },
+    {
+      "url": "https://baytak.baytak.ly/",
+      "agent_token": "ضع_الرمز_من_/admin/printing/agents_أونلاين"
+    }
+  ],
+  "server_url": "https://baytak.baytak.ly/",
   "agent_token": "ضع_الرمز_من_/admin/printing/agents",
   "poll_interval_seconds": 2,
   "heartbeat_interval_seconds": 30,

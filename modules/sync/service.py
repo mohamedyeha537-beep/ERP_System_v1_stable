@@ -26,6 +26,7 @@ from modules.sync.models import (
 log = logging.getLogger("sync")
 
 # جداول تُسجَّل محلياً أثناء الأوفلاين ثم تُدفع عند عودة الاتصال
+# (يجب أن تطابق قائمة السيرفر المركزي بعد نشر التحديث هناك)
 TRACKED_TABLES = {
     "sales",
     "products",
@@ -42,6 +43,13 @@ TRACKED_TABLES = {
     "hotel_booking_debts",
     "hotel_invoices",
     "hotel_invoice_items",
+    "hotel_laundry_items",
+    "hotel_service_catalog",
+    "hotel_rate_plans",
+    "hotel_pricing_rules",
+    "hotel_pricing_events",
+    "hotel_pricing_event_rates",
+    "hotel_room_charges",
 }
 
 # ربط المفاتيح الأجنبية الشائعة عند تطبيق أحداث بعيدة
@@ -60,6 +68,11 @@ _FK_TABLE_HINTS: dict[tuple[str, str], str] = {
     ("hotel_booking_debts", "booking_id"): "hotel_bookings",
     ("hotel_invoices", "booking_id"): "hotel_bookings",
     ("hotel_invoice_items", "invoice_id"): "hotel_invoices",
+    ("hotel_laundry_items", "product_id"): "products",
+    ("hotel_pricing_event_rates", "event_id"): "hotel_pricing_events",
+    ("hotel_pricing_rules", "room_type_id"): "hotel_room_types",
+    ("hotel_room_charges", "room_id"): "hotel_rooms",
+    ("hotel_room_charges", "booking_id"): "hotel_bookings",
 }
 
 MAX_SYNC_RETRIES = 50
@@ -134,6 +147,12 @@ def _is_tracked(instance: Any) -> bool:
 def queue_event(db: ORMSession, instance: Any, action: str) -> SyncEvent | None:
     if not _is_tracked(instance):
         return None
+    # ثبّت updated_at قبل التسلسل حتى يفوز الحدث الأحدث عند الدفع/السحب
+    if action != SyncEventAction.DELETE.value and hasattr(instance, "updated_at"):
+        try:
+            setattr(instance, "updated_at", now_utc())
+        except Exception:
+            pass
     event = SyncEvent(
         event_id=_generate_event_id(),
         site_id=get_site_id(),
@@ -260,6 +279,94 @@ def _map_fk(
     return m.local_record_id
 
 
+def _fk_target_exists(db: ORMSession, column: Any, value: Any) -> bool:
+    """True إذا كان قيمة FK تشير لصف موجود (أو لا يوجد قيد FK)."""
+    if value is None:
+        return True
+    fks = list(getattr(column, "foreign_keys", None) or [])
+    if not fks:
+        return True
+    for fk in fks:
+        try:
+            ref_col = fk.column
+            found = db.execute(
+                select(ref_col).where(ref_col == value).limit(1)
+            ).first()
+            if found is not None:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except Exception:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _status_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, enum.Enum):
+        return str(value.value)
+    return str(value)
+
+
+def _remote_version(event: SyncIncomingEvent, payload: dict[str, Any] | None = None) -> datetime | None:
+    """أحدث طابع زمني معروف للحدث البعيد (source أو updated_at داخل الحمولة)."""
+    candidates = [_parse_dt(getattr(event, "source_updated_at", None))]
+    if payload:
+        candidates.append(_parse_dt(payload.get("updated_at")))
+    values = [c for c in candidates if c is not None]
+    return max(values) if values else None
+
+
+def _incoming_is_stale(
+    obj: Any,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    """الأحدث يفوز: تخطّي الحدث إن كان الصف المحلي أحدث أو بنفس الوقت."""
+    local = _parse_dt(getattr(obj, "updated_at", None))
+    remote = _remote_version(event, payload)
+    if local is None or remote is None:
+        return False
+    return local >= remote
+
+
+def _protect_checked_out_booking(obj: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """حماية إضافية: لا تُلغى المغادرة بحالة أقدم إن تساوت الأزمنة تقريباً."""
+    local_status = _status_value(getattr(obj, "booking_status", None))
+    if local_status != "CHECKED_OUT":
+        return payload
+    incoming = _status_value(payload.get("booking_status"))
+    if incoming and incoming != "CHECKED_OUT":
+        cleaned = dict(payload)
+        cleaned.pop("booking_status", None)
+        cleaned.pop("checked_out_at", None)
+        cleaned.pop("checked_out_by_id", None)
+        cleaned.pop("checked_in_at", None)
+        cleaned.pop("physical_status", None)
+        cleaned.pop("guest_name", None)
+        return cleaned
+    return payload
+
+
 def _apply_columns(
     db: ORMSession,
     obj: Any,
@@ -298,6 +405,12 @@ def _apply_columns(
                 value = datetime.fromisoformat(value)
             except Exception:
                 pass
+        # وردية/حجوزات غير موجودة محلياً — لا تكسر المزامنة كلها
+        if value is not None and not _fk_target_exists(db, col, value):
+            if col.nullable:
+                value = None
+            else:
+                continue
         setattr(obj, col.name, value)
 
 
@@ -332,9 +445,11 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
     else:
         obj = None
 
+    found_existing = obj is not None
     if obj is None:
         # محاولة إنشاء باستخدام نفس المعرّف إن كان متاحاً
         obj = db.get(model, _cast_pk(remote_id, pk_col)) if pk_col is not None else None
+        found_existing = obj is not None
         if obj is None:
             obj = model()
             if pk_col is not None and payload.get(pk_col.name) is not None:
@@ -342,6 +457,34 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
                 if db.get(model, casted) is None:
                     setattr(obj, pk_col.name, casted)
             db.add(obj)
+
+    # لقطة المراجع/الأسعار: تُحدّث الحقول الآمنة فقط دون LWW كامل
+    # (حتى لا يمنع تحديث السعر بسبب updated_at بعد مغادرة محلية)
+    is_bootstrap = (event.site_id or "") == "desktop-bootstrap"
+
+    # الأحدث يفوز في الاتجاهين: محلي أحدث → تجاهل البعيد؛ بعيد أحدث → طبّق
+    if (
+        found_existing
+        and not is_bootstrap
+        and _incoming_is_stale(obj, event, payload)
+    ):
+        return True, "skipped stale remote event"
+
+    # هاتف عميل مكرر محلياً على صف آخر — لا تكسر المزامنة
+    if event.table_name == "customers" and payload.get("phone"):
+        phone = str(payload.get("phone") or "").strip()
+        if phone and pk_col is not None:
+            local_pk = getattr(obj, pk_col.name, None)
+            phone_stmt = select(model).where(model.phone == phone)
+            if local_pk is not None:
+                phone_stmt = phone_stmt.where(model.id != local_pk)
+            clash = db.scalar(phone_stmt)
+            if clash is not None:
+                payload = dict(payload)
+                payload.pop("phone", None)
+
+    if event.table_name == "hotel_bookings" and not is_bootstrap:
+        payload = _protect_checked_out_booking(obj, payload)
 
     _apply_columns(db, obj, payload, event.site_id, event.table_name)
     db.flush()
@@ -390,8 +533,13 @@ def apply_sale_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, st
 
 
 def apply_remote_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, str]:
-    if event.table_name == "sales" and event.action == SyncEventAction.INSERT.value:
-        return apply_sale_event(db, event)
+    if event.table_name == "sales":
+        if event.action == SyncEventAction.INSERT.value:
+            return apply_sale_event(db, event)
+        # تحديثات الفواتير من السحابة غالباً تتعارض (وردية/تواريخ) — لا توقف سحب الحجوزات والأسعار
+        return True, "sales update/delete skipped"
+    if event.table_name == "sale_payments" and event.action != SyncEventAction.INSERT.value:
+        return True, "sale_payments update/delete skipped"
     if event.table_name in TRACKED_TABLES:
         return apply_generic_event(db, event)
     return False, f"unsupported table {event.table_name}"
@@ -445,6 +593,12 @@ _SYNC_STATUS_CACHE: dict[str, Any] = {"at": 0.0, "payload": None}
 _SYNC_STATUS_TTL = 5.0
 
 
+def invalidate_sync_status_cache() -> None:
+    """يُستدعى بعد الدفع/السحب حتى لا تبقى الواجهة على «غير متصل» من كاش قديم."""
+    _SYNC_STATUS_CACHE["at"] = 0.0
+    _SYNC_STATUS_CACHE["payload"] = None
+
+
 def get_sync_status(db: ORMSession) -> dict[str, Any]:
     import time
 
@@ -463,6 +617,9 @@ def get_sync_status(db: ORMSession) -> dict[str, Any]:
     payload = {
         "enabled": settings.sync_enabled,
         "configured": configured,
+        "configured_label_ar": configured_label_ar(
+            enabled=settings.sync_enabled, configured=configured
+        ),
         "site_id": site_id,
         "online": bool(state.is_online) if configured else True,
         "local_ok": True,
@@ -481,6 +638,15 @@ def get_sync_status(db: ORMSession) -> dict[str, Any]:
     _SYNC_STATUS_CACHE["at"] = now
     _SYNC_STATUS_CACHE["payload"] = payload
     return payload
+
+
+def configured_label_ar(*, enabled: bool, configured: bool) -> str:
+    """نص عمود «إعداد السيرفر المركزي» — لا نُظهر «غير مكتمل» عندما المزامنة مطفأة عمداً."""
+    if not enabled:
+        return "غير مطلوب — العمل أوفلاين محلياً"
+    if configured:
+        return "جاهز"
+    return "غير مكتمل (ONLINE_SYNC_URL / API_KEY)"
 
 
 def _status_message_ar(*, enabled: bool, configured: bool, online: bool, pending: int) -> str:
@@ -524,7 +690,16 @@ def update_sync_state(
     last_pull_at: datetime | None = None,
     last_error: str | None = None,
 ) -> None:
+    # تجنب خطأ MariaDB 1020 عند تسابق المجدول مع «مزامنة الآن»
+    try:
+        db.expire_all()
+    except Exception:
+        pass
     state = get_or_create_sync_state(db, get_site_id())
+    try:
+        db.refresh(state)
+    except Exception:
+        pass
     if is_online is not None:
         state.is_online = is_online
     if last_push_at is not None:
@@ -533,3 +708,4 @@ def update_sync_state(
         state.last_pull_at = last_pull_at
     if last_error is not None:
         state.last_error = last_error
+    invalidate_sync_status_cache()
