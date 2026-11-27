@@ -53,6 +53,8 @@ DEFAULTS: dict[str, str] = {
     "default_sales_warehouse_id": "",
     # طابعة الكاشير للطباعة المباشرة (معرّف printers.id، فارغ = نافذة المتصفح)
     "receipt_printer_id": "",
+    # طابعة أمر التجهيز / المطبخ (زر طباعة قبل التحصيل)
+    "kitchen_prep_printer_id": "",
     # إحالة: عدد مرات استخدام نفس الكود لكل زبون (0 = بلا حد)
     "referral_max_uses_per_code": "1",
     # بوت المراسلات
@@ -67,7 +69,12 @@ DEFAULTS: dict[str, str] = {
     # TextMeBot مباشر (بديل n8n لـ WhatsApp)
     "messaging_whatsapp_provider": "webhook",  # webhook | textmebot
     "messaging_textmebot_apikey": "",
+    "messaging_textmebot_apikey_hotel": "",
     "messaging_textmebot_base_url": "http://api.textmebot.com/send.php",
+    "messaging_textmebot_base_url_hotel": "",
+    # إرسال حسب المجال — مستقل عن اختيار TextMeBot / n8n
+    "messaging_domain_hotel_enabled": "1",
+    "messaging_domain_restaurant_enabled": "1",
     "messaging_country_code": "218",
     "messaging_send_delay_seconds": "10",
     "messaging_outbox_batch_size": "1",
@@ -95,18 +102,27 @@ DEFAULTS: dict[str, str] = {
     # دفتر الأستاذ العام — يُفعَّل من /admin/gl
     "gl_enabled": "0",
     "gl_post_mode": "live",
-    # الفندق — الحد الأدنى للدفع عند الحجز (0 | 50 | 100)
-    "hotel_booking_prepayment_percent": "100",
+    # الفندق — الحد الأدنى للدفع عند الحجز (0 = حجز بدون عربون)
+    "hotel_booking_prepayment_percent": "0",
+    "hotel_booking_prepayment_mode": "percent",
+    "hotel_booking_prepayment_shortfall_fixed": "0",
     "hotel_maintenance_phone": "",
     "hotel_maintenance_name": "",
     "hotel_cleaning_phone": "",
     "hotel_cleaning_name": "",
+    "hotel_laundry_phone": "",
+    "hotel_laundry_name": "",
     "hotel_portal_enabled": "0",
     "hotel_store_enabled": "1",
     "hotel_online_staff_phone": "",
     "hotel_reception_phone": "",
+    "hotel_address": "",
     # واتساب موظف المطعم لطلبات المتجر الأونلاين /shop (والشات)
     "shop_online_staff_phone": "",
+    # واتساب مشرف المطبخ عند تأخر التجهيز عن زمن الصنف
+    "kitchen_delay_whatsapp_phone": "",
+    # ملف صوت تنبيه KDS المرفوع (اسم ملف داخل uploads/kds_sounds)
+    "pos_kds_sound_custom_file": "",
     # ساعات عمل طلبات /shop (إنفاذ اختياري)
     "shop_hours_enforce": "0",
     "shop_hours_open": "10:00",
@@ -138,8 +154,8 @@ DEFAULTS: dict[str, str] = {
     # تسكين ويوم التشغيل الفندقي (Business Day)
     "hotel_checkin_stay_policy_enabled": "1",
     "hotel_default_check_in_time": "14:00",
-    "hotel_full_night_hours": "12",
-    "hotel_half_night_hours": "6",
+    "hotel_full_night_hours": "4",
+    "hotel_half_night_hours": "0",
     "hotel_business_day_cutoff": "12:00",
     "hotel_early_checkin_policy": "FREE",
     "hotel_early_checkin_fixed_amount": "0",
@@ -155,6 +171,8 @@ DEFAULTS: dict[str, str] = {
     # No Show / إلغاء — لا حذف للحجز؛ حالات واضحة + سياسة رسوم
     "hotel_auto_no_show_enabled": "1",
     "hotel_no_show_cutoff_time": "23:59",
+    "hotel_auto_check_in_enabled": "1",
+    "hotel_auto_check_in_last_tick_at": "",
     "hotel_cancel_before_arrival_fee": "FULL_REFUND",
     "hotel_cancel_after_checkin_fee": "FIRST_NIGHT",
     "hotel_no_show_fee": "FIRST_NIGHT",
@@ -164,6 +182,8 @@ DEFAULTS: dict[str, str] = {
     "hotel_guest_reminders_enabled": "1",
     "hotel_daily_balance_claim_enabled": "1",
     "hotel_guest_reminders_last_date": "",
+    # تاريخ بدء التشغيل الفعلي — تقارير الحركة النقدية تتجاهل ما قبله
+    "hotel_operations_start_date": "",
     # إقفال يومي تلقائي بعد انتهاء اليوم التقويمي (توقيت المحل)
     "hotel_daily_close_auto_enabled": "1",
     "hotel_daily_close_last_date": "",
@@ -172,8 +192,15 @@ DEFAULTS: dict[str, str] = {
     # رموز اعتماد المشرف (OTP واتساب) — يتحكم بها الأدمن
     "otp_require_hotel_refund": "0",
     "otp_require_pos_refund": "1",
+    "otp_require_pos_void": "1",
+    "void_otp_min_amount": "50",
     "otp_require_hotel_cancel": "1",
     "hotel_cancel_admin_phone": "",
+    # ضوابط فواتير الشراء (مرحلة 2)
+    "purchase_supplier_ref_unique": "1",
+    "purchase_invoice_image_min_amount": "500",
+    "inventory_purchase_require_po": "0",
+    "purchase_unit_cost_jump_pct": "40",
     # أقفال الأبواب / برمجة بطاقات النزلاء (proRFL.dll عبر وكيل محلي)
     "hotel_lock_encoder_enabled": "0",
     "hotel_lock_encoder_url": "http://127.0.0.1:9199",
@@ -271,6 +298,11 @@ def get_receipt_paper_size(db: Session, domain=None) -> str:
 def get_receipt_printer_id(db: Session, domain=None) -> int:
     key = receipt_printer_setting_key(domain)
     return get_int(db, key, 0)
+
+
+def get_prep_printer_id(db: Session) -> int:
+    """طابعة أمر التجهيز (زر طباعة قبل إتمام البيع)."""
+    return get_int(db, "kitchen_prep_printer_id", 0)
 
 
 def invalidate_settings_cache() -> None:

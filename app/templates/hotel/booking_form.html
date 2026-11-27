@@ -1,10 +1,11 @@
-﻿{% extends "base.html" %}
+{% extends "base.html" %}
 {% set is_quotation = form_mode == 'quotation' %}
 {% block title %}{% if is_quotation %}عرض سعر جديد{% else %}حجز جديد{% endif %}{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="/static/hotel_dashboard.css?v=29" />
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=30" />
 <script src="/static/searchable_combobox.js?v=3"></script>
 <style>
+  #booking-draft-banner[hidden] { display:none !important; }
   .guest-type-tabs { display:flex; gap:0.5rem; margin-bottom:0.85rem; align-items:stretch; }
   .booking-stay-live {
     grid-column: 1 / -1;
@@ -32,6 +33,7 @@
   .guest-balance-badge.is-debt { background:#fef2f2; color:#b91c1c; border-color:#fecaca; }
   .guest-balance-badge.is-empty { background:#f8fafc; color:#64748b; border-color:#e2e8f0; }
   .guest-balance-badge[hidden] { display:none !important; }
+  #booker-is-guest-wrap[hidden] { display:none !important; }
   .guest-type-tabs label {
     flex:1; text-align:center; padding:0.65rem; border:2px solid #cbd5e1; border-radius:10px;
     cursor:pointer; font-weight:700; background:#fff; transition:0.15s;
@@ -66,20 +68,40 @@
 {% set active = 'quotations' if is_quotation else 'bookings' %}
 {% include "_hotel_nav.html" %}
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
-{% set prep_pct = prepayment_percent | default(100) %}
+{% if pre_room_future_hint is defined and pre_room_future_hint %}
+<div class="alert" role="status" style="background:#ecfeff;border-color:#67e8f9;color:#155e75">
+  {{ pre_room_future_hint }}
+</div>
+{% endif %}
+{% set prep_pct = prepayment_percent | default(0, true) %}
+{% set prep_mode = prepayment_mode | default('percent') %}
+{% set prep_shortfall = prepayment_shortfall_fixed | default(0) %}
+{% set prep_policy_lbl = prepayment_policy_label | default('') %}
 {% set d = form_draft or {} %}
 {% set require_staying_guest_full = not is_quotation %}
 {% set draft_guest_type = d.get('guest_type', 'COMPANY' if is_quotation else 'INDIVIDUAL') %}
+{% set draft_discard_url = draft_discard_url|default(
+  ('/admin/hotel/quotations/new?discard_draft=1' if is_quotation else '/admin/hotel/bookings/new?discard_draft=1')
+) %}
+{% set default_check_in = d.get('check_in') or (suggested_check_in|default('')) or (today.isoformat() if today is defined else '') %}
+{% set default_check_out = d.get('check_out') or (suggested_check_out|default('')) or (tomorrow.isoformat() if tomorrow is defined else (today.isoformat() if today is defined else '')) %}
+{% set check_in_min = today.isoformat() if today is defined else '' %}
+<div id="booking-draft-banner" class="alert" style="background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;display:flex;flex-wrap:wrap;gap:0.65rem;align-items:center;justify-content:space-between" {% if not has_form_draft %}hidden{% endif %} role="status">
+  <span id="booking-draft-banner-text">مسودة محفوظة — يمكنك إكمال الحجز أو إلغاء المسودة والبدء من جديد.</span>
+  <a id="discard-booking-draft" class="btn" href="{{ draft_discard_url }}" style="background:#fee2e2;color:#991b1b;border:1px solid #fecaca;text-decoration:none;white-space:nowrap">إلغاء المسودة</a>
+</div>
 
 <form method="post" enctype="multipart/form-data" action="{% if is_quotation %}/admin/hotel/quotations/save{% else %}/admin/hotel/bookings/save{% endif %}" class="card" id="booking-form" novalidate autocomplete="off">
 
-  <ol class="booking-wizard-progress" id="bw-progress" aria-label="خطوات الحجز — اضغط للانتقال">
-    <li class="is-active is-clickable" data-bw-indicator="1" role="button" tabindex="0" title="الانتقال لجهة الحجز">1 · جهة الحجز</li>
-    <li class="is-clickable" data-bw-indicator="2" role="button" tabindex="0" title="الانتقال للنزلاء">2 · النزلاء</li>
-    <li class="is-clickable" data-bw-indicator="3" role="button" tabindex="0" title="الانتقال للإقامة والدفع">3 · الإقامة والدفع</li>
-    <li class="is-clickable" data-bw-indicator="4" role="button" tabindex="0" title="الانتقال للمراجعة">4 · المراجعة</li>
+  <ol class="booking-wizard-progress" id="bw-progress" aria-label="{% if is_quotation %}خطوات العرض{% else %}خطوات الحجز{% endif %} — اضغط للانتقال">
+    <li class="is-active is-clickable" data-bw-indicator="1" role="button" tabindex="0">{% if is_quotation %}1 · جهة العرض{% else %}1 · جهة الحجز{% endif %}</li>
+    {% if not is_quotation %}
+    <li class="is-clickable" data-bw-indicator="2" role="button" tabindex="0">2 · النزلاء</li>
+    {% endif %}
+    <li class="is-clickable" data-bw-indicator="3" role="button" tabindex="0">{% if is_quotation %}2 · الشقق والمدة{% else %}3 · الإقامة والدفع{% endif %}</li>
+    <li class="is-clickable" data-bw-indicator="4" role="button" tabindex="0">{% if is_quotation %}3 · المراجعة{% else %}4 · المراجعة{% endif %}</li>
   </ol>
-  <p class="muted" style="margin:-0.55rem 0 0.85rem;font-size:0.8rem">أكمل حقول الخطوة الحالية قبل الانتقال للتالية. الرجوع لخطوة سابقة متاح دائماً.</p>
+  <p class="muted" style="margin:-0.55rem 0 0.85rem;font-size:0.8rem">{% if is_quotation %}عرض السعر يطلب اسم من يحجز ورقم هاتفه، ثم الشقق وعددها خلال المدة — بدون جواز سفر وبدون تسكين.{% else %}أكمل حقول الخطوة الحالية قبل الانتقال للتالية (بما فيها إرفاق صورة الوثيقة للنزيل). الرجوع لخطوة سابقة متاح دائماً.{% endif %}</p>
 
   <div class="bw-step is-active" data-bw="1">
   <h2 style="margin:0 0 0.65rem;font-size:1rem">جهة الحجز (من يحجز)</h2>
@@ -103,121 +125,153 @@
   <div id="panel-individual" class="guest-panel{% if draft_guest_type == 'INDIVIDUAL' %} active{% endif %}" style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">
     <div class="guest-lookup-box">
       <label>اسم من يحجز *</label>
-      <input name="guest_name" id="guest_name" value="{{ d.get('guest_name', '') }}" {% if not is_quotation %}required{% endif %} placeholder="اكتب الاسم للاستدعاء من الحجوزات والعملاء" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
-      <div class="guest-lookup-list" id="lookup-individual" role="listbox"></div>
+      <input name="guest_name" id="guest_name" value="{{ d.get('guest_name', '') }}" {% if not is_quotation %}required{% endif %}
+             placeholder="ابدأ الكتابة لاختيار عميل من قاعدة البيانات"
+             autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false"
+             data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+      <div class="guest-lookup-list" id="lookup-individual" role="listbox" aria-label="نتائج العملاء من قاعدة البيانات"></div>
+      <p class="muted" style="margin:0.2rem 0 0;font-size:0.75rem">القائمة من قاعدة البيانات فقط — اختر من النتائج أو اكتب اسماً جديداً ثم الهاتف.</p>
     </div>
-    <div><label>الهاتف *</label><input name="guest_phone" id="guest_phone" value="{{ d.get('guest_phone', '') }}" {% if not is_quotation %}required{% endif %} autocomplete="off" inputmode="tel" /></div>
+    <div><label>الهاتف *</label>
+      <input name="guest_phone" id="guest_phone" value="{{ d.get('guest_phone', '') }}" {% if not is_quotation %}required{% endif %}
+             autocomplete="new-password" inputmode="tel" data-lpignore="true" data-1p-ignore="true" data-form-type="other"
+             placeholder="بحث بالهاتف من قاعدة البيانات" />
+    </div>
+    {% if not is_quotation %}
     <div><label>البريد</label><input name="guest_email" id="guest_email" type="email" value="{{ d.get('guest_email', '') }}" /></div>
+    {% endif %}
   </div>
 
   <div id="panel-company" class="guest-panel{% if draft_guest_type == 'COMPANY' %} active{% endif %}" style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">
     <div class="guest-lookup-box" style="grid-column:1/-1">
       <label>اسم الشركة *</label>
-      <input name="company_name" id="company_name" value="{{ d.get('company_name', '') }}" {% if is_quotation %}required{% endif %} placeholder="اكتب اسم الشركة ثم اخترها من القائمة" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
-      <div class="guest-lookup-list" id="lookup-company" role="listbox"></div>
+      <input name="company_name" id="company_name" value="{{ d.get('company_name', '') }}"
+             placeholder="ابدأ الكتابة لاختيار شركة من قاعدة البيانات"
+             autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false"
+             data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+      <div class="guest-lookup-list" id="lookup-company" role="listbox" aria-label="نتائج الشركات من قاعدة البيانات"></div>
       <p class="muted" style="margin:0.35rem 0 0;font-size:0.8rem;line-height:1.45">
-        الحقول المطلوبة: اسم الشركة ورقم الهاتف. شركة مسجّلة: اخترها من البحث فيُعرض الاسم والهاتف فقط.
+        القائمة من قاعدة البيانات — اختر الشركة من النتائج. الحقول المطلوبة: الاسم والهاتف.
       </p>
     </div>
     <div>
       <label>رقم الهاتف *</label>
-      <input name="company_contact_phone" id="company_contact_phone" value="{{ d.get('company_contact_phone', '') }}" autocomplete="off" inputmode="tel" placeholder="0912345678" />
+      <input name="company_contact_phone" id="company_contact_phone" value="{{ d.get('company_contact_phone', '') }}"
+             autocomplete="new-password" inputmode="tel" placeholder="بحث بالهاتف من قاعدة البيانات"
+             data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
     </div>
     <input type="hidden" name="company_tax_id" id="company_tax_id" value="" />
+    {% if is_quotation %}
+    <div>
+      <label>اسم من يحجز *</label>
+      <input name="company_contact_name" id="company_contact_name" value="{{ d.get('company_contact_name', '') }}" placeholder="اسم الموظف الذي يطلب العرض" />
+    </div>
+    {% else %}
     <input type="hidden" name="company_contact_name" id="company_contact_name" value="{{ d.get('company_contact_name', '') }}" />
+    {% endif %}
+    {% if not is_quotation %}
     <div id="company-extra-fields" style="grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">
       <div><label>البريد الإلكتروني</label><input name="company_contact_email" id="company_contact_email" type="email" value="{{ d.get('company_contact_email', '') }}" placeholder="اختياري" /></div>
       <div><label>عنوان الشركة</label><input name="company_address" id="company_address" value="{{ d.get('company_address', '') }}" placeholder="اختياري" /></div>
     </div>
+    {% endif %}
     {% if not is_quotation %}
     <div id="company-charge-box" style="grid-column:1/-1;padding:0.85rem;border-radius:10px;border:2px solid #2563eb;background:#eff6ff">
       <input type="hidden" name="booking_payer" id="booking_payer" value="{{ d.get('booking_payer') or 'GUEST' }}" />
-      <label style="display:flex;align-items:flex-start;gap:0.55rem;cursor:pointer;margin:0">
+      <div id="company-wallet-first-banner" style="display:none;margin:0 0 0.75rem;padding:0.65rem 0.75rem;border-radius:8px;border:1px solid #86efac;background:#ecfdf5;color:#166534;font-size:0.88rem;line-height:1.55;font-weight:600">
+        الشركة لديها رصيد محفظة — سيتم <strong>الخصم من الرصيد تلقائياً</strong> ولا يُسمح بتجاوز ذلك إلى «تسجيل على الحساب» للمبلغ الذي يغطيه الرصيد.
+      </div>
+      <label id="charge-to-company-label" style="display:flex;align-items:flex-start;gap:0.55rem;cursor:pointer;margin:0">
         <input type="checkbox" name="charge_to_company_account" id="charge_to_company_account" value="on"
                style="width:auto;margin-top:0.25rem;transform:scale(1.25)"
                {% if d.get('charge_to_company_account') or d.get('booking_payer') == 'COMPANY' %}checked{% endif %} />
         <span>
-          <strong style="display:block;color:#1e3a8a;font-size:1rem">إتمام الحجز والتسجيل على حساب الشركة</strong>
-          <span class="muted" style="display:block;margin-top:0.3rem;font-size:0.82rem;line-height:1.5;font-weight:500">
-            ✓ مفعّل: احفظ بدون دفع — المتبقي دين على الشركة (ضمن حد الائتمان في ملفها).<br>
+          <strong id="charge-to-company-title" style="display:block;color:#1e3a8a;font-size:1rem">إتمام الحجز والتسجيل على حساب الشركة</strong>
+          <span id="charge-to-company-hint" class="muted" style="display:block;margin-top:0.3rem;font-size:0.82rem;line-height:1.5;font-weight:500">
+            ✓ مفعّل: احفظ بدون دفع — المتبقي مستحق على الشركة (ضمن حد الائتمان في ملفها).<br>
             ✗ غير مفعّل: يجب دفع كامل الإقامة (مناسب للشركات الجديدة).
           </span>
         </span>
       </label>
-    </div>
-    <div id="company-notify-box" style="grid-column:1/-1;padding:0.85rem;border-radius:10px;border:1px solid #fdba74;background:#fff7ed">
-      <h3 style="margin:0 0 0.45rem;font-size:0.95rem;color:#9a3412">توجيه الرسائل ومن يتحمّل التكاليف</h3>
-      <p class="muted" style="margin:0 0 0.65rem;font-size:0.8rem;line-height:1.5">
-        اختر من يستلم واتساب هذا الحجز. التقسيمة (إقامة / خدمات) تُحفَظ الآن وسنكمّل تطبيق فصل الفواتير لاحقاً.
-      </p>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.65rem">
-        <div>
-          <label>رسائل واتساب تذهب إلى *</label>
-          <select name="notify_to" id="notify_to">
-            {% set nto = d.get('notify_to') or 'COMPANY' %}
-            <option value="COMPANY" {% if nto == 'COMPANY' %}selected{% endif %}>الشركة / مسؤول الحجز</option>
-            <option value="GUEST1" {% if nto == 'GUEST1' %}selected{% endif %}>النزيل رقم 1 في الشقة</option>
-          </select>
-        </div>
-        <div>
-          <label>من يتحمّل الإقامة (إن لم يُغطِّه عقد الشركة)</label>
-          <select name="stay_payer" id="stay_payer">
-            {% set sp = d.get('stay_payer') or d.get('booking_payer') or ('COMPANY' if draft_guest_type == 'COMPANY' else 'GUEST') %}
-            <option value="COMPANY" {% if sp == 'COMPANY' %}selected{% endif %}>الشركة</option>
-            <option value="GUEST" {% if sp == 'GUEST' %}selected{% endif %}>النزيل</option>
-          </select>
-        </div>
-        <div>
-          <label>من يتحمّل الإضافات العامة (احتياطي للعقد)</label>
-          <select name="extras_payer" id="extras_payer">
-            {% set ep = d.get('extras_payer') or d.get('booking_payer') or ('COMPANY' if draft_guest_type == 'COMPANY' else 'GUEST') %}
-            <option value="COMPANY" {% if ep == 'COMPANY' %}selected{% endif %}>الشركة</option>
-            <option value="GUEST" {% if ep == 'GUEST' %}selected{% endif %}>النزيل</option>
-          </select>
+      <div id="company-cover-options" style="margin-top:0.75rem;padding-top:0.65rem;border-top:1px dashed #93c5fd">
+        <div style="font-weight:700;color:#1e3a8a;font-size:0.9rem;margin-bottom:0.45rem">ما تتحمّله الشركة على هذا الحجز</div>
+        <p class="muted" style="margin:0 0 0.55rem;font-size:0.8rem;line-height:1.5">
+          الخيارات مفعّلة افتراضياً. ألغِ التحديد لأي بند ليُطالب به <strong>النزيل</strong> بدل الشركة
+          (مثال: إلغاء «الخسائر والتلفيات» → أي مخالفة تُسجَّل على النزيل).
+        </p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.45rem">
+          {% set draft_covers = d.get('company_cover') %}
+          {% if draft_covers is string %}{% set draft_covers = [draft_covers] %}{% endif %}
+          {% for cat in company_cost_categories|default([]) %}
+          {% set checked = true if not draft_covers else (cat.code in draft_covers) %}
+          <label style="display:flex;align-items:center;gap:0.4rem;margin:0;padding:0.45rem 0.55rem;border-radius:8px;border:1px solid #bfdbfe;background:#fff;font-weight:600;font-size:0.88rem;color:#1e3a8a;cursor:pointer">
+            <input type="checkbox" name="company_cover" value="{{ cat.code }}" class="company-cover-cb"
+                   style="width:auto;transform:scale(1.1)"
+                   {% if checked %}checked{% endif %} />
+            {{ cat.name_ar }}
+          </label>
+          {% else %}
+          <label style="display:flex;align-items:center;gap:0.4rem;margin:0;padding:0.45rem 0.55rem;border-radius:8px;border:1px solid #bfdbfe;background:#fff;font-weight:600;font-size:0.88rem">
+            <input type="checkbox" name="company_cover" value="ACCOMMODATION" class="company-cover-cb" checked style="width:auto" /> الإقامة
+          </label>
+          <label style="display:flex;align-items:center;gap:0.4rem;margin:0;padding:0.45rem 0.55rem;border-radius:8px;border:1px solid #bfdbfe;background:#fff;font-weight:600;font-size:0.88rem">
+            <input type="checkbox" name="company_cover" value="DAMAGES" class="company-cover-cb" checked style="width:auto" /> الخسائر والتلفيات
+          </label>
+          <label style="display:flex;align-items:center;gap:0.4rem;margin:0;padding:0.45rem 0.55rem;border-radius:8px;border:1px solid #bfdbfe;background:#fff;font-weight:600;font-size:0.88rem">
+            <input type="checkbox" name="company_cover" value="MEALS" class="company-cover-cb" checked style="width:auto" /> المطعم
+          </label>
+          <label style="display:flex;align-items:center;gap:0.4rem;margin:0;padding:0.45rem 0.55rem;border-radius:8px;border:1px solid #bfdbfe;background:#fff;font-weight:600;font-size:0.88rem">
+            <input type="checkbox" name="company_cover" value="LAUNDRY" class="company-cover-cb" checked style="width:auto" /> المغسلة
+          </label>
+          {% endfor %}
         </div>
       </div>
-      <p class="muted" style="margin:0.55rem 0 0;font-size:0.78rem">
-        عند اختيار شركة مسجّلة تُعرض بنود العقد أدناه تلقائياً (من يدفع ماذا + شروط السداد).
+    </div>
+    <div id="company-notify-box" style="grid-column:1/-1;padding:0.85rem;border-radius:10px;border:1px solid #fdba74;background:#fff7ed">
+      <h3 style="margin:0 0 0.45rem;font-size:0.95rem;color:#9a3412">توجيه الرسائل</h3>
+      <p class="muted" style="margin:0 0 0.65rem;font-size:0.8rem;line-height:1.5">
+        اختر من يستلم واتساب هذا الحجز. من يتحمّل التكاليف يُحدَّد من الخيارات أعلاه عند تفعيل حساب الشركة.
       </p>
+      <div style="max-width:360px">
+        <label>رسائل واتساب تذهب إلى *</label>
+        <select name="notify_to" id="notify_to">
+          {% set nto = d.get('notify_to') or 'COMPANY' %}
+          <option value="COMPANY" {% if nto == 'COMPANY' %}selected{% endif %}>الشركة / مسؤول الحجز</option>
+          <option value="GUEST1" {% if nto == 'GUEST1' %}selected{% endif %}>النزيل رقم 1 في الشقة</option>
+        </select>
+      </div>
+      <input type="hidden" name="stay_payer" id="stay_payer" value="{{ d.get('stay_payer') or 'GUEST' }}" />
+      <input type="hidden" name="extras_payer" id="extras_payer" value="{{ d.get('extras_payer') or 'GUEST' }}" />
     </div>
     {% endif %}
   </div>
 
-  <div id="company-agreement-preview" aria-live="polite">
-    <strong style="color:#1e40af">عقد الشركة — من يدفع ماذا</strong>
-    <div id="company-agreement-meta" class="muted" style="margin-top:0.35rem;font-size:0.82rem;line-height:1.45"></div>
-    <div class="agr-grid" id="company-agreement-chips"></div>
-    <div id="agr-change-wrap">
-      <p id="agr-change-pending" hidden></p>
-      <button type="button" class="btn" id="agr-change-open">طلب تعديل الاتفاقية</button>
-      <div id="agr-change-panel" hidden>
-        <p class="muted" style="margin:0 0 0.55rem;font-size:0.82rem;line-height:1.5">
-          حدّد البنود التي تريد الشركة تغيير من يتحمّلها (مثلاً العشاء من النزيل إلى الشركة)،
-          وأرفق الطلب الكتابي (صورة أو PDF). يُرسل الطلب للأدمن؛ بعد الموافقة تُطبَّق البنود على الحجوزات المفتوحة.
-        </p>
-        <div id="agr-change-items"></div>
-        <label for="agr-change-file">طلب الشركة الكتابي (صورة أو PDF)</label>
-        <input type="file" id="agr-change-file" accept=".jpg,.jpeg,.png,.webp,.pdf,image/*,application/pdf" />
-        <label for="agr-change-note">ملاحظة للطلب</label>
-        <textarea id="agr-change-note" rows="2" placeholder="مثال: الشركة طلبت تحمّل وجبة العشاء كتابياً"></textarea>
-        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.55rem">
-          <button type="button" class="btn btn-primary" id="agr-change-submit">إرسال الطلب للأدمن</button>
-          <button type="button" class="btn" id="agr-change-cancel">إلغاء</button>
-        </div>
-        <p id="agr-change-msg" hidden></p>
-      </div>
-    </div>
-  </div>
+  {# أُلغي عرض عقد الشركة التفصيلي — الفئات أعلاه هي المصدر الفعّال #}
+  <div id="company-agreement-preview" hidden aria-hidden="true"></div>
 
   </div>{# bw-step 1 #}
 
+  {% if not is_quotation %}
   <div class="bw-step" data-bw="2">
   <div class="card" style="margin:0.85rem 0 0;background:#fff7ed;border-color:#fed7aa">
     <h3 style="margin:0 0 0.45rem;color:#9a3412">النزلاء المقيمون في الشقة *</h3>
     <p class="muted" style="margin:0 0 0.65rem;font-size:0.84rem;line-height:1.55">
       ⚠️ <strong>التقرير الأمني يطبع أسماء النزلاء المقيمين هنا فقط</strong> — وليس اسم جهة الحجز أو الشركة وحدها.
       أدخل كل شخص سيقيم في الشقة (اسم، نوع الوثيقة، جنسية، وإرفاق صورة/مسح الهوية).
+      <strong style="color:#9a3412;display:block;margin-top:0.35rem">بدون إرفاق صورة الوثيقة لن تتمكن من الانتقال للخطوة التالية.</strong>
     </p>
+    <label id="booker-is-guest-wrap"{% if draft_guest_type == 'COMPANY' %} hidden{% endif %} style="display:flex;align-items:flex-start;gap:0.5rem;margin:0 0 0.75rem;padding:0.65rem 0.75rem;border-radius:10px;border:1px solid #86efac;background:#ecfdf5;cursor:pointer">
+      <input type="checkbox" name="booker_is_guest" id="booker_is_guest" value="on"
+             style="width:auto;margin-top:0.2rem;transform:scale(1.15)"
+             {% if d.get('booker_is_guest') and draft_guest_type != 'COMPANY' %}checked{% endif %} />
+      <span>
+        <strong style="display:block;color:#166534;font-size:0.95rem">من يحجز هو النزيل الأول</strong>
+        <span class="muted" style="display:block;margin-top:0.2rem;font-size:0.8rem;line-height:1.45">
+          عند التفعيل: يُنسخ الاسم والهاتف من «جهة الحجز» إلى النزيل رقم 1 تلقائياً (ويُحدَّثان عند تعديل بيانات من يحجز). أكمل باقي بيانات الهوية يدوياً.
+        </span>
+      </span>
+    </label>
+    <p id="staying-guests-step-error" class="guest-step-error" hidden role="alert"></p>
     <div id="staying-guests-list" style="display:flex;flex-direction:column;gap:0.65rem"></div>
     <button type="button" class="btn" id="add-staying-guest" style="margin-top:0.55rem">+ إضافة نزيل</button>
   </div>
@@ -232,11 +286,28 @@
     </div>
   </template>
   </div>{# bw-step 2 #}
+  {% endif %}
 
   <div class="bw-step" data-bw="3">
   <hr style="margin:1rem 0;border:none;border-top:1px solid #e2e8f0" />
 
   <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">
+    {% if is_quotation %}
+    <div style="grid-column:1/-1">
+      <label>الشقق المطلوبة *</label>
+      <p class="muted" style="margin:0.15rem 0 0.55rem;font-size:0.82rem">اختر رقم الشقة وعدد الشقق من نفس النوع. السعر يُحسب تلقائياً لعدد الليالي.</p>
+      <div id="quote-lines" style="display:flex;flex-direction:column;gap:0.5rem"></div>
+      <button type="button" class="btn" id="add-quote-line" style="margin-top:0.5rem">+ إضافة شقة</button>
+      <input type="hidden" name="room_id" id="room_id" value="{{ d.get('room_id', '') }}" />
+      <input type="hidden" name="adults" id="adults" value="1" />
+      <input type="hidden" name="quote_lines_json" id="quote_lines_json" value="{{ d.get('quote_lines_json', '') }}" />
+      <select id="quote-room-source" hidden aria-hidden="true">
+        {% for r in rooms %}
+        <option value="{{ r.id }}">{{ r.name_ar or ('شقة ' ~ r.number) }} (#{{ r.number }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% else %}
     <div><label>الشقة *</label>
       <select name="room_id" id="room_id" required>
         {% for r in rooms %}
@@ -245,21 +316,32 @@
       </select>
     </div>
     <div><label>عدد النزلاء (بالغون) *</label><input name="adults" id="adults" type="number" min="1" step="1" required inputmode="numeric" placeholder="أدخل العدد" value="{{ d.get('adults') or '' }}" /></div>
+    {% endif %}
     <div>
       <label>وصول *</label>
       <div style="display:flex;gap:0.4rem;align-items:center">
-        <input name="check_in" id="check_in" type="date" required min="{{ today.isoformat() if today is defined else '' }}" value="{{ d.get('check_in') or (today.isoformat() if today is defined else '') }}" style="flex:1.25" />
+        <input name="check_in" id="check_in" type="date" required min="{{ check_in_min }}" value="{{ default_check_in }}" style="flex:1.25" />
         <input name="check_in_time" id="check_in_time" type="time" required value="{{ d.get('check_in_time') or stay_default_in_time or '14:00' }}" style="flex:0.85;min-width:7.2rem" />
       </div>
+      {% if on_previous_operating_night|default(false) %}
+      <p class="muted" style="margin:0.35rem 0 0;font-size:0.8rem;color:#9a3412;line-height:1.45">
+        بعد منتصف الليل ما زلنا في ليلة التشغيل السابقة تقويمياً —
+        تاريخ الوصول الافتراضي <strong dir="ltr">{{ check_in_min }}</strong> (وليس تقويم اليوم).
+        التسكين لاحقاً لن يغيّر هذا التاريخ.
+      </p>
+      {% endif %}
     </div>
     <div>
       <label>مغادرة *</label>
       <div style="display:flex;gap:0.4rem;align-items:center">
-        <input name="check_out" id="check_out" type="date" required min="{{ (d.get('check_in') or (today.isoformat() if today is defined else '')) }}" value="{{ d.get('check_out') or (tomorrow.isoformat() if tomorrow is defined else (today.isoformat() if today is defined else '')) }}" style="flex:1.25" />
+        <input name="check_out" id="check_out" type="date" required min="{{ default_check_in }}" value="{{ default_check_out }}" style="flex:1.25" />
         <input name="check_out_time" id="check_out_time" type="time" required value="{{ d.get('check_out_time') or stay_default_out_time or '12:00' }}" style="flex:0.85;min-width:7.2rem" />
       </div>
+      <p class="muted" id="same-day-stay-hint" style="margin:0.35rem 0 0;font-size:0.8rem;display:none;color:#9a3412">
+        إقامة يومية (نفس اليوم) = ليلة واحدة. للمبيت اختر مغادرة في اليوم التالي.
+      </p>
     </div>
-    <div style="grid-column:1/-1"><label>نوع الغرفة والتكلفة</label>
+    <div style="grid-column:1/-1"><label>نوع الشقة والتكلفة</label>
       <div id="room-type-info" class="booking-room-type-info" aria-live="polite">
         {% if pre_room and pre_room.room_type %}
         {{ pre_room.room_type.name_ar }} — {{ '%.3f'|format(pre_room.room_type.base_price) }} د.ل/ليلة
@@ -271,12 +353,19 @@
             <div class="booking-stay-live__label">عدد الليالي</div>
             <div class="booking-stay-live__value" id="live-nights">—</div>
           </div>
+          {% if is_quotation %}
+          <div style="grid-column:1/-1">
+            <div class="booking-stay-live__label">تفصيل سعر كل شقة</div>
+            <div class="booking-stay-live__value" id="live-rate" style="font-size:0.92rem;line-height:1.45">—</div>
+          </div>
+          {% else %}
           <div>
             <div class="booking-stay-live__label">سعر الليلة</div>
             <div class="booking-stay-live__value"><span id="live-rate">0</span> د.ل</div>
           </div>
+          {% endif %}
           <div>
-            <div class="booking-stay-live__label">الإجمالي المطلوب</div>
+            <div class="booking-stay-live__label">{% if is_quotation %}إجمالي العرض{% else %}الإجمالي المطلوب{% endif %}</div>
             <div class="booking-stay-live__value is-total"><span id="live-total">0</span> د.ل</div>
           </div>
         </div>
@@ -327,22 +416,25 @@
     </div>
     <div id="payment-fields" style="grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">
       <div id="company-debt-banner" style="grid-column:1/-1;display:none;padding:0.65rem 0.85rem;border-radius:8px;border:1px solid #86efac;background:#f0fdf4;color:#166534;font-size:0.88rem;line-height:1.5;font-weight:600">
-        التسجيل على حساب الشركة: خانة المبلغ تبقى فارغة ولن يُحتسب أي دفع. المتبقي يُسجَّل ديناً على الشركة.
+        التسجيل على حساب الشركة: خانة المبلغ تبقى فارغة ولن يُحتسب أي دفع. المتبقي يُسجَّل مستحقاً على الشركة.
       </div>
-      <label style="grid-column:1/-1;display:flex;align-items:center;gap:0.45rem;font-size:0.88rem;font-weight:700;margin:0;padding:0.45rem 0.55rem;border-radius:8px;border:1px solid #fdba74;background:#fff7ed;color:#9a3412">
+      <div id="prepay-policy-hint" style="grid-column:1/-1;padding:0.55rem 0.75rem;border-radius:8px;border:1px solid #93c5fd;background:#eff6ff;color:#1e3a8a;font-size:0.84rem;line-height:1.5">
+        {% if prep_policy_lbl %}{{ prep_policy_lbl }} — {% endif %}يمكنك إدخال ما دُفع الآن فقط؛ الباقي يظهر متبقياً ويُحصَّل لاحقاً بإيصال قبض.
+      </div>
+      <label id="split-payment-label" style="grid-column:1/-1;display:flex;align-items:center;gap:0.45rem;font-size:0.88rem;font-weight:700;margin:0;padding:0.45rem 0.55rem;border-radius:8px;border:1px solid #fdba74;background:#fff7ed;color:#9a3412">
         <input type="checkbox" name="split_payment" id="split_payment" value="on" style="width:auto" {% if d.get('split_payment') %}checked{% endif %} />
         تقسيم الدفع: جزء كاش وجزء مصرف
       </label>
       <div id="pay-single-wrap" style="grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">
-        <div>
+        <div id="deposit-amount-wrap">
           <label id="deposit-label">المبلغ المدفوع <span id="deposit-method-word"></span> <span id="deposit-star" class="pay-req-star">*</span></label>
           <input name="deposit" id="deposit" type="number" step="0.001" min="0" value="{{ d.get('deposit', '') }}" placeholder="اتركه فارغاً إن لم يُدفع شيء" />
         </div>
-        <div>
+        <div id="pay-method-wrap">
           <label id="pay-method-label">وسيلة الدفع <span id="pay-method-star" class="pay-req-star">*</span></label>
           <select name="pay_method_id" id="pay_method_id">
             <option value="">— اختر وسيلة الدفع —</option>
-            {% for m in methods %}<option value="{{ m.id }}" data-kind="{{ m.kind.value if m.kind.value is defined else m.kind }}"{% if d.get('pay_method_id') and d.get('pay_method_id')|string == m.id|string %} selected{% endif %}>{{ pos_wallet_label(m) }}</option>{% endfor %}
+            {% for m in methods %}<option value="{{ m.id }}" data-kind="{{ m.kind.value if m.kind.value is defined else m.kind }}"{% if d.get('pay_method_id') and d.get('pay_method_id')|string == m.id|string %} selected{% endif %}>{{ pos_wallet_option_label(m) }}</option>{% endfor %}
           </select>
         </div>
       </div>
@@ -353,7 +445,7 @@
           <label style="margin-top:0.45rem">وسيلة الكاش</label>
           <select name="pay_method_cash_id" id="pay_method_cash_id">
             <option value="">— اختر —</option>
-            {% for m in cash_methods|default([]) %}<option value="{{ m.id }}" data-kind="CASH"{% if d.get('pay_method_cash_id') and d.get('pay_method_cash_id')|string == m.id|string %} selected{% endif %}>{{ pos_wallet_label(m) }}</option>{% endfor %}
+            {% for m in cash_methods|default([]) %}<option value="{{ m.id }}" data-kind="CASH"{% if d.get('pay_method_cash_id') and d.get('pay_method_cash_id')|string == m.id|string %} selected{% endif %}>{{ pos_wallet_option_label(m) }}</option>{% endfor %}
           </select>
         </div>
         <div>
@@ -362,17 +454,88 @@
           <label style="margin-top:0.45rem">وسيلة المصرف</label>
           <select name="pay_method_bank_id" id="pay_method_bank_id">
             <option value="">— اختر —</option>
-            {% for m in bank_methods|default([]) %}<option value="{{ m.id }}" data-kind="BANK"{% if d.get('pay_method_bank_id') and d.get('pay_method_bank_id')|string == m.id|string %} selected{% endif %}>{{ pos_wallet_label(m) }}</option>{% endfor %}
+            {% for m in bank_methods|default([]) %}<option value="{{ m.id }}" data-kind="BANK"{% if d.get('pay_method_bank_id') and d.get('pay_method_bank_id')|string == m.id|string %} selected{% endif %}>{{ pos_wallet_option_label(m) }}</option>{% endfor %}
           </select>
         </div>
       </div>
+      <div id="bank-transfer-proof-wrap" style="grid-column:1/-1;display:none;padding:0.65rem 0.75rem;background:#eff6ff;border:1px dashed #93c5fd;border-radius:8px">
+        <label for="bank_transfer_proof" style="font-weight:700;color:#1e40af;margin:0">صورة إيصال التحويل / الإيداع المصرفي <span style="color:#b91c1c">*</span></label>
+        <input type="file" name="bank_transfer_proof" id="bank_transfer_proof"
+               accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+               style="display:block;margin-top:0.4rem;font-size:0.85rem;max-width:100%" />
+        <p class="muted" style="margin:0.35rem 0 0;font-size:0.78rem;line-height:1.45">إلزامي مع أي دفعة مصرف — يُحفظ مع الدفعة ويمكن مراجعته لاحقاً من تفاصيل الحجز.</p>
+      </div>
+      <div id="admin-price-override-box" style="grid-column:1/-1;padding:0.75rem 0.85rem;border-radius:10px;border:1px solid #fcd34d;background:#fffbeb">
+        <label style="display:flex;align-items:flex-start;gap:0.45rem;cursor:pointer;font-weight:700;color:#92400e;margin:0">
+          <input type="checkbox" name="admin_price_override" id="admin_price_override" value="on" style="width:auto;margin-top:0.2rem" {% if d.get('admin_price_override') in (True, 'on', '1', 1) %}checked{% endif %} />
+          <span>خصم / إعفاء بمعرفة الأدمن <span class="muted" style="font-weight:500">(لهذا الحجز فقط — لا يغيّر سعر الشقة)</span></span>
+        </label>
+        <div id="admin-price-override-fields" style="display:none;margin-top:0.65rem">
+          <div style="display:grid;gap:0.45rem;margin-bottom:0.65rem">
+            <label style="display:flex;align-items:center;gap:0.4rem;margin:0;font-weight:600;color:#78350f;cursor:pointer">
+              <input type="radio" name="override_mode" id="override_mode_special" value="special" style="width:auto"
+                     {% if d.get('admin_price_override') in (True, 'on', '1', 1) and d.get('override_mode') == 'special' %}checked{% endif %} />
+              سعر خاص لعدد ليالٍ محددة
+            </label>
+            <label style="display:flex;align-items:center;gap:0.4rem;margin:0;font-weight:600;color:#78350f;cursor:pointer">
+              <input type="radio" name="override_mode" id="override_mode_free_nights" value="free_nights" style="width:auto"
+                     {% if d.get('admin_price_override') in (True, 'on', '1', 1) and d.get('override_mode') == 'free_nights' %}checked{% endif %} />
+              ليلة/ليالٍ مجانية (إعفاء كامل لتلك الليالي)
+            </label>
+            <label style="display:flex;align-items:center;gap:0.4rem;margin:0;font-weight:600;color:#78350f;cursor:pointer">
+              <input type="radio" name="override_mode" id="override_mode_free_all" value="free_all" style="width:auto"
+                     {% if d.get('admin_price_override') in (True, 'on', '1', 1) and d.get('override_mode') == 'free_all' %}checked{% endif %} />
+              حجز مجاني بالكامل
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:0.65rem;align-items:end">
+            <label id="override-apply-nights-wrap" style="margin:0">
+              عدد الليالي المشمولة
+              <input type="number" name="override_apply_nights" id="override_apply_nights" min="1" step="1"
+                     value="{{ d.get('override_apply_nights', '') if d.get('admin_price_override') in (True, 'on', '1', 1) else '' }}" placeholder=""
+                     style="display:block;width:100%;margin-top:0.25rem" />
+              <span class="muted" style="font-size:0.75rem">من إجمالي ليالي الإقامة (يُحدَّث تلقائياً عند اختيار «حجز مجاني»)</span>
+            </label>
+            <label id="override-rate-wrap" style="margin:0">
+              السعر لليلة المشمولة (د.ل)
+              <input type="number" name="override_nightly_rate" id="override_nightly_rate" step="0.001" min="0"
+                     value="{{ d.get('override_nightly_rate', '') }}" placeholder="0 = مجاني · مثال: 10"
+                     style="display:block;width:100%;margin-top:0.25rem" />
+            </label>
+            <button type="button" class="btn" id="request-price-otp-btn" style="background:#b45309;border-color:#92400e;color:#fff">
+              طلب موافقة الأدمن (إرسال الرمز)
+            </button>
+          </div>
+          <p id="override-live-hint" class="muted" style="margin:0.45rem 0 0;font-size:0.82rem;line-height:1.45;color:#9a3412;font-weight:600"></p>
+          <label style="display:block;margin-top:0.55rem">
+            رمز موافقة الأدمن (6 أرقام)
+            <input type="text" name="price_override_otp" id="price_override_otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                   placeholder="••••••" dir="ltr" autocomplete="one-time-code"
+                   value="{{ d.get('price_override_otp', '') }}"
+                   style="display:block;max-width:12rem;margin-top:0.25rem;letter-spacing:0.15em" />
+          </label>
+          <p id="price-otp-status" class="muted" style="margin:0.4rem 0 0;font-size:0.82rem;line-height:1.45">
+            اختر النوع وعدد الليالي والسعر إن لزم، ثم اطلب الموافقة. يصل الرمز لواتساب مشرف الفندق.
+            {% if pos_is_admin(request) %}مدير النظام يمكنه الحفظ مباشرة دون رمز.{% endif %}
+          </p>
+        </div>
+      </div>
       <div id="wallet-credit-box" style="grid-column:1/-1;display:none;padding:0.7rem 0.85rem;border-radius:10px;border:1px solid #86efac;background:#f0fdf4">
+        <input type="hidden" name="skip_wallet_credit" id="skip_wallet_credit" value="" />
         <label style="display:flex;align-items:flex-start;gap:0.45rem;cursor:pointer;font-weight:700;color:#166534;margin:0">
           <input type="checkbox" name="use_wallet_credit" id="use_wallet_credit" value="on" style="width:auto;margin-top:0.2rem" {% if d.get('use_wallet_credit') %}checked{% endif %} />
-          خصم من رصيد المحفظة المتاح (<span id="wallet-available-label">0</span> د.ل)
+          <span>
+            خصم من رصيد المحفظة (<span id="wallet-available-label">0</span> د.ل)
+            <span id="wallet-credit-extra" style="display:none;font-weight:600;color:#1e40af;font-size:0.88rem">
+              · حد ائتمان <span id="wallet-credit-limit-label">0</span>
+              · إجمالي قابل للخصم <span id="wallet-spendable-label">0</span> د.ل
+            </span>
+          </span>
         </label>
         <p id="wallet-payer-hint" class="muted" style="margin:0.4rem 0 0;font-size:0.8rem;line-height:1.45">
           يُخصم من محفظة <strong id="wallet-payer-label">النزيل</strong>.
+          <strong>رصيد المحفظة</strong> هو النقد المتاح فقط — وليس حد الائتمان.
+          عند التسجيل على حساب الشركة يُطبَّق الرصيد تلقائياً إن وُجد (يمكن إلغاء التأشير للإبقاء على الرصيد).
         </p>
         <div id="wallet-amount-wrap" style="margin-top:0.55rem;display:none;max-width:280px">
           <label style="font-size:0.85rem;color:#166534">المبلغ المخصوم من الرصيد</label>
@@ -389,11 +552,16 @@
     <h3 style="margin:0 0 0.5rem;color:#1e40af">ملخص التكلفة والدفع</h3>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.65rem">
       <div><div class="muted" style="font-size:0.82rem">عدد الليالي</div><div id="booking-nights" style="font-weight:800;font-size:1.15rem">0 ليلة</div></div>
+      {% if is_quotation %}
+      <div id="quote-review-lines" style="grid-column:1/-1"></div>
+      {% else %}
       <div><div class="muted" style="font-size:0.82rem">سعر الليلة</div><div><strong id="booking-nightly-rate">0</strong> <span class="money-currency">د.ل</span></div></div>
+      {% endif %}
       <div><div class="muted" style="font-size:0.82rem">قيمة الحجز</div><div style="font-weight:800;color:#047857;font-size:1.15rem"><span id="booking-total">0</span> <span class="money-currency">د.ل</span></div></div>
     </div>
     <div style="margin-top:0.75rem;max-width:480px">
       <div class="price-break-line" id="booking-base-row" style="display:none"><span>قبل الخصم</span><strong id="booking-base-total">0 د.ل</strong></div>
+      <div class="price-break-line" id="booking-admin-override-row" style="display:none"><span id="booking-admin-override-label">خصم/إعفاء أدمن</span><strong id="booking-admin-override-amt" style="color:#b45309">− 0 د.ل</strong></div>
       <div class="price-break-line" id="booking-discount-row" style="display:none"><span>خصم الشركة <span id="booking-discount-pct">0</span>%</span><strong id="booking-discount-amt" style="color:#b45309">− 0 د.ل</strong></div>
       <span id="booking-final-total" hidden>0 د.ل</span>
       <span id="booking-required" hidden>0</span>
@@ -439,31 +607,50 @@
   var map = {{ rooms_type_map | tojson }};
   var isQuotation = {{ 'true' if is_quotation else 'false' }};
   var stayNightPolicy = {
+    enabled: {{ 'true' if hotel_checkin_stay_policy_enabled else 'false' }},
     cutoffH: {{ stay_cutoff_hour|default(12) }},
     cutoffM: {{ stay_cutoff_minute|default(0) }},
     cutoffLabel: {{ (hotel_business_day_cutoff or '12:00')|tojson }},
-    fullHours: {{ hotel_full_night_hours|default(12) }},
-    halfHours: {{ hotel_half_night_hours|default(6) }},
+    fullHours: {{ hotel_full_night_hours|default(4) }},
+    halfHours: 0,
     defaultIn: {{ (hotel_default_check_in_time or '14:00')|tojson }},
     defaultOut: {{ (hotel_default_check_out_time or stay_default_out_time or '12:00')|tojson }},
     today: {{ (stay_now_date or (today.isoformat() if today is defined else ''))|tojson }}
   };
   var prepPct = {{ prep_pct }};
+  var prepMode = {{ prep_mode|tojson }};
+  var prepShortfallFixed = {{ (prep_shortfall|float) if prep_shortfall is defined else 0 }};
+  var prepPolicyLabel = {{ (prep_policy_lbl or '')|tojson }};
   var stayingDraft = {{ d.get('staying_guests', []) | tojson }};
+  var hasServerDraft = {{ 'true' if has_form_draft else 'false' }};
+  var draftStorageKey = (isQuotation ? 'hotel-quotation-form-draft:v1:' : 'hotel-booking-form-draft:v1:')
+    + {{ (request.session.get('user_id', 'anon')|string)|tojson }};
+  var draftBanner = document.getElementById('booking-draft-banner');
+  var discardDraftLink = document.getElementById('discard-booking-draft');
+  var restoringLocalDraft = false;
+  var draftSaveTimer = null;
   var _depDraft = {{ (d.get('deposit') or '')|tojson }};
   var hasDepositDraft = !!(parseFloat(_depDraft) > 0.0005);
   var depositUserEdited = hasDepositDraft;
   var selectedWalletCredit = 0;
   var guestSpendable = 0;
+  var guestWalletBal = 0;
   var companySpendable = 0;
+  var companyWalletBal = 0;
+  var companyCreditLimit = 0;
   var companyDiscountPct = 0;
   var companyAllowsCredit = false;
   var walletUserEdited = {{ 'true' if d.get('wallet_amount') else 'false' }};
+  var walletOptOut = false;
   var useWalletEl = document.getElementById('use_wallet_credit');
+  var skipWalletEl = document.getElementById('skip_wallet_credit');
   var walletBox = document.getElementById('wallet-credit-box');
   var walletAmountEl = document.getElementById('wallet_amount');
   var walletAmountWrap = document.getElementById('wallet-amount-wrap');
   var walletAvailLabel = document.getElementById('wallet-available-label');
+  var walletCreditExtra = document.getElementById('wallet-credit-extra');
+  var walletCreditLimitLabel = document.getElementById('wallet-credit-limit-label');
+  var walletSpendableLabel = document.getElementById('wallet-spendable-label');
   var walletPayerLabel = document.getElementById('wallet-payer-label');
   var companyCustomerIdEl = document.getElementById('company_customer_id');
   var companyLinkSearch = document.getElementById('company_link_search');
@@ -474,6 +661,9 @@
   var depositStar = document.getElementById('deposit-star');
   var payMethodStar = document.getElementById('pay-method-star');
   var chargeToCompanyEl = document.getElementById('charge_to_company_account');
+  var splitPaymentLabel = document.getElementById('split-payment-label');
+  var payMethodWrap = document.getElementById('pay-method-wrap');
+  var depositAmountWrap = document.getElementById('deposit-amount-wrap');
   var bookingPayerEl = document.getElementById('booking_payer');
   var tourismChk = document.getElementById('is_tourism_agency');
   var tourismWrap = document.getElementById('tourism-commission-wrap');
@@ -483,6 +673,93 @@
   var tourismDiscountPct = 0;
   var sel = document.getElementById('room_id');
   var info = document.getElementById('room-type-info');
+
+  function collectQuoteLines() {
+    var box = document.getElementById('quote-lines');
+    if (!box) return [];
+    var out = [];
+    box.querySelectorAll('.quote-line').forEach(function (row) {
+      var roomEl = row.querySelector('.quote-room');
+      var qtyEl = row.querySelector('.quote-qty');
+      var roomId = roomEl ? String(roomEl.value || '') : '';
+      var qty = parseInt(String((qtyEl && qtyEl.value) || '1'), 10);
+      if (!roomId) return;
+      if (!isFinite(qty) || qty < 1) qty = 1;
+      if (qty > 99) qty = 99;
+      var label = '';
+      if (roomEl && roomEl.selectedOptions && roomEl.selectedOptions[0]) {
+        label = roomEl.selectedOptions[0].textContent || '';
+      }
+      out.push({ room_id: roomId, qty: qty, label: label });
+    });
+    return out;
+  }
+
+  function syncQuoteLines() {
+    if (!isQuotation) return;
+    var lines = collectQuoteLines();
+    var hidden = document.getElementById('quote_lines_json');
+    var payload = lines.map(function (ln) { return { room_id: ln.room_id, qty: ln.qty }; });
+    if (hidden) hidden.value = JSON.stringify(payload);
+    if (sel) sel.value = lines.length ? lines[0].room_id : '';
+    if (typeof syncStaySummary === 'function') {
+      try { syncStaySummary(true); } catch (e) {}
+    }
+  }
+
+  function addQuoteLine(preset) {
+    var box = document.getElementById('quote-lines');
+    var source = document.getElementById('quote-room-source');
+    if (!box || !source) return;
+    var row = document.createElement('div');
+    row.className = 'quote-line';
+    row.style.cssText = 'display:grid;grid-template-columns:1fr 7.5rem auto;gap:0.45rem;align-items:end';
+    var room = document.createElement('select');
+    room.className = 'quote-room';
+    room.innerHTML = source.innerHTML;
+    if (preset && preset.room_id) room.value = String(preset.room_id);
+    var qtyWrap = document.createElement('label');
+    qtyWrap.style.margin = '0';
+    qtyWrap.innerHTML = 'العدد<input class="quote-qty" type="number" min="1" max="99" step="1" value="' + String((preset && preset.qty) || 1) + '" />';
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn';
+    remove.textContent = 'حذف';
+    remove.style.color = '#b91c1c';
+    remove.addEventListener('click', function () {
+      if (box.querySelectorAll('.quote-line').length <= 1) return;
+      row.remove();
+      syncQuoteLines();
+    });
+    room.addEventListener('change', syncQuoteLines);
+    qtyWrap.querySelector('input').addEventListener('input', syncQuoteLines);
+    row.appendChild(room);
+    row.appendChild(qtyWrap);
+    row.appendChild(remove);
+    box.appendChild(row);
+    syncQuoteLines();
+  }
+
+  function rebuildQuoteLines() {
+    if (!isQuotation) return;
+    var box = document.getElementById('quote-lines');
+    if (!box) return;
+    box.innerHTML = '';
+    var savedLines = [];
+    try {
+      savedLines = JSON.parse((document.getElementById('quote_lines_json') || {}).value || '[]');
+    } catch (e) { savedLines = []; }
+    if (!Array.isArray(savedLines) || !savedLines.length) {
+      savedLines = [{ room_id: (sel && sel.value) || '', qty: 1 }];
+    }
+    savedLines.forEach(function (ln) { addQuoteLine(ln); });
+  }
+
+  if (isQuotation) {
+    var addQuoteBtn = document.getElementById('add-quote-line');
+    if (addQuoteBtn) addQuoteBtn.addEventListener('click', function () { addQuoteLine(); });
+  }
+
   var checkIn = document.getElementById('check_in');
   var checkOut = document.getElementById('check_out');
   var checkInTime = document.getElementById('check_in_time');
@@ -502,6 +779,8 @@
   var payMethodCash = document.getElementById('pay_method_cash_id');
   var payMethodBank = document.getElementById('pay_method_bank_id');
   var depositMethodWord = document.getElementById('deposit-method-word');
+  var bankProofWrap = document.getElementById('bank-transfer-proof-wrap');
+  var bankProofInput = document.getElementById('bank_transfer_proof');
   var form = document.getElementById('booking-form');
   var panelInd = document.getElementById('panel-individual');
   var panelCo = document.getElementById('panel-company');
@@ -516,6 +795,27 @@
   function selectedMethodKind(select) {
     if (!select || !select.selectedOptions || !select.selectedOptions[0]) return '';
     return String(select.selectedOptions[0].getAttribute('data-kind') || '').toUpperCase();
+  }
+  function optionNeedsDepositProof(opt) {
+    if (!opt || !opt.value) return false;
+    var kind = String(opt.getAttribute('data-kind') || '').toUpperCase();
+    if (kind === 'BANK') return true;
+    var label = String(opt.textContent || '').toLowerCase();
+    return /توا|تداول|تداو|tawa|tadawul|tadao/.test(label);
+  }
+  function selectedMethodNeedsDepositProof(select) {
+    if (!select || !select.selectedOptions || !select.selectedOptions[0]) return false;
+    return optionNeedsDepositProof(select.selectedOptions[0]);
+  }
+  function bankDepositProofVisible() {
+    if (typeof chargeToCompanyEnabled === 'function' && chargeToCompanyEnabled()) return false;
+    if (splitPayOn()) return true;
+    return selectedMethodNeedsDepositProof(payMethod);
+  }
+  function bankDepositProofRequired() {
+    if (!bankDepositProofVisible()) return false;
+    if (splitPayOn()) return parseAmt(depositBankEl) > 0.0005;
+    return parseAmt(depositEl) > 0.0005;
   }
   function kindWord(kind) {
     if (kind === 'CASH') return 'كاش';
@@ -533,6 +833,30 @@
     if (typeof chargeToCompanyEnabled === 'function' && chargeToCompanyEnabled()) return 0;
     if (splitPayOn()) return parseAmt(depositCashEl) + parseAmt(depositBankEl);
     return parseAmt(depositEl);
+  }
+  function syncBankProofUi() {
+    if (!bankProofWrap) return;
+    var visible = bankDepositProofVisible();
+    var required = bankDepositProofRequired();
+    bankProofWrap.style.display = visible ? 'block' : 'none';
+    if (bankProofInput) {
+      if (required) bankProofInput.setAttribute('required', 'required');
+      else bankProofInput.removeAttribute('required');
+      if (!visible) bankProofInput.value = '';
+    }
+  }
+  function assertBankDepositProofOrAlert() {
+    syncBankProofUi();
+    if (isQuotation || !bankDepositProofRequired()) return true;
+    if (bankProofInput && bankProofInput.files && bankProofInput.files.length) return true;
+    if (typeof window.__bookingWizardShowStep === 'function') {
+      window.__bookingWizardShowStep(3);
+    }
+    alert('أرفق صورة إيصال التحويل / الإيداع المصرفي.');
+    if (bankProofInput) {
+      try { bankProofInput.focus(); } catch (err) {}
+    }
+    return false;
   }
   function syncSplitPayUi() {
     var on = splitPayOn();
@@ -555,6 +879,7 @@
     }
     var word = kindWord(selectedMethodKind(payMethod));
     if (depositMethodWord) depositMethodWord.textContent = word ? '(' + word + ')' : '';
+    syncBankProofUi();
   }
 
   function currentGuestType() {
@@ -571,7 +896,7 @@
     return !!(chargeToCompanyEl && chargeToCompanyEl.checked && hasCompanyAccount());
   }
 
-  /** من يدفع الإقامة كدين/تسجيل حساب — قد يختلف عن مصدر خصم المحفظة */
+  /** من يدفع الإقامة كمستحق/تسجيل حساب — قد يختلف عن مصدر خصم المحفظة */
   function currentPayer() {
     return chargeToCompanyEnabled() ? 'COMPANY' : 'GUEST';
   }
@@ -596,14 +921,54 @@
   }
 
   function effectivePrepPct() {
-    // فقط عند تفعيل «التسجيل على حساب الشركة»
+    // شركة على الحساب: بلا حد أدنى نقدي
     if (chargeToCompanyEnabled()) return 0;
-    return 100;
+    return prepPct;
+  }
+
+  function requiredAmount(total) {
+    // يطابق modules.hotel.booking_service.required_prepayment_amount
+    if (chargeToCompanyEnabled()) return 0;
+    var t = Math.max(0, Number(total) || 0);
+    if (t <= 0) return 0;
+    if (prepMode === 'shortfall_fixed') {
+      var fixed = Number(prepShortfallFixed) || 0;
+      if (fixed <= 0) return t;
+      return Math.max(0, t - fixed);
+    }
+    var pct = effectivePrepPct();
+    if (pct <= 0) return 0;
+    if (pct >= 100) return t;
+    return t * pct / 100;
+  }
+
+  function prepaymentHintText(dueTotal, minRequired) {
+    var remain = Math.max(0, dueTotal - minRequired);
+    if (minRequired <= 0.0005) {
+      return 'يُسمح بالحجز بأي مبلغ (حتى بدون دفع) — المتبقي يُسجَّل ديناً على الشقة.';
+    }
+    if (remain <= 0.0005) {
+      return 'يجب دفع كامل المبلغ (' + money(dueTotal) + ' د.ل) عند الحجز.';
+    }
+    return 'الحد الأدنى الآن: ' + money(minRequired) + ' د.ل من أصل ' + money(dueTotal)
+      + ' — يمكنك دفع جزء والباقي (' + money(remain) + ' د.ل) لاحقاً.';
   }
 
   function activeWalletSpendable() {
     if (walletSourceIsCompany()) return companySpendable;
     return guestSpendable;
+  }
+
+  function activeWalletBalance() {
+    if (walletSourceIsCompany()) return Math.max(0, companyWalletBal);
+    return Math.max(0, guestWalletBal);
+  }
+
+  function activeCreditLimit() {
+    if (walletSourceIsCompany() && companyAllowsCredit) {
+      return Math.max(0, companyCreditLimit);
+    }
+    return 0;
   }
 
   function syncTourismAgencyUi() {
@@ -651,12 +1016,6 @@
     }
   }
 
-  function requiredAmount(total) {
-    var pct = effectivePrepPct();
-    if (pct <= 0) return 0;
-    return total * pct / 100;
-  }
-
   function setBalanceBadge(el, row) {
     if (!el) return;
     if (!row) {
@@ -679,20 +1038,84 @@
     }
   }
 
+  function syncCompanyWalletPolicyUi() {
+    var banner = document.getElementById('company-wallet-first-banner');
+    var titleEl = document.getElementById('charge-to-company-title');
+    var hintEl = document.getElementById('charge-to-company-hint');
+    var hasWallet = companyWalletBal > 0.0005;
+    if (banner) banner.style.display = hasWallet ? 'block' : 'none';
+    if (hasWallet) {
+      // رصيد موجود → الخصم من المحفظة إلزامي؛ التسجيل على الحساب فقط للمتبقي بعد الرصيد
+      walletOptOut = false;
+      if (useWalletEl) {
+        useWalletEl.checked = true;
+        useWalletEl.dataset.locked = '1';
+      }
+      if (skipWalletEl) skipWalletEl.value = '';
+      if (chargeToCompanyEl) {
+        // يبقى مفعّلاً لتغطية البنود/المتبقي بعد الرصيد، لكن لا يغني عن الخصم
+        chargeToCompanyEl.checked = true;
+      }
+      if (titleEl) {
+        titleEl.textContent = 'حساب الشركة — الخصم من الرصيد أولاً';
+      }
+      if (hintEl) {
+        hintEl.innerHTML =
+          'رصيد المحفظة المتاح: <strong>' + money(companyWalletBal) + ' د.ل</strong>. '
+          + 'يُخصم تلقائياً من الرصيد. أي متبقٍ بعد الرصيد فقط يُسجَّل مستحقاً على الشركة (ائتمان) إن وُجد.';
+      }
+    } else {
+      if (useWalletEl) {
+        useWalletEl.dataset.locked = '';
+      }
+      if (titleEl) titleEl.textContent = 'إتمام الحجز والتسجيل على حساب الشركة';
+      if (hintEl) {
+        hintEl.innerHTML =
+          '✓ مفعّل: احفظ بدون دفع — المتبقي مستحق على الشركة (ضمن حد الائتمان في ملفها).<br>'
+          + '✗ غير مفعّل: يجب دفع كامل الإقامة (مناسب للشركات الجديدة).';
+      }
+    }
+  }
+
   function syncWalletUi(skipAutofill) {
     refreshWalletSourceUi();
-    var credit = selectedWalletCredit > 0.0005 ? selectedWalletCredit : 0;
-    if (walletAvailLabel) walletAvailLabel.textContent = money(credit);
+    syncCompanyWalletPolicyUi();
+    var spendable = selectedWalletCredit > 0.0005 ? selectedWalletCredit : 0;
+    var walletBal = activeWalletBalance();
+    var creditLim = activeCreditLimit();
+    // العرض الأساسي = رصيد المحفظة فقط (لا يُخلط مع حد الائتمان)
+    if (walletAvailLabel) walletAvailLabel.textContent = money(walletBal);
+    if (walletCreditExtra) {
+      var showCredit = creditLim > 0.0005 && spendable > walletBal + 0.0005;
+      walletCreditExtra.style.display = showCredit ? 'inline' : 'none';
+      if (showCredit) {
+        if (walletCreditLimitLabel) walletCreditLimitLabel.textContent = money(creditLim);
+        if (walletSpendableLabel) walletSpendableLabel.textContent = money(spendable);
+      }
+    }
     if (!walletBox) return;
-    // أظهر الخصم فقط إن وُجد رصيد قابل للخصم على المصدر الصحيح (شركة أو نزيل)
-    if (credit <= 0.0005 || isQuotation) {
+    // أظهر الخصم إن وُجد رصيد محفظة أو حد ائتمان قابل للخصم
+    if (spendable <= 0.0005 || isQuotation) {
       walletBox.style.display = 'none';
-      if (useWalletEl) useWalletEl.checked = false;
+      if (useWalletEl && !useWalletEl.dataset.locked) useWalletEl.checked = false;
       if (walletAmountWrap) walletAmountWrap.style.display = 'none';
       syncPaymentRequired();
       return;
     }
     walletBox.style.display = 'block';
+    // رصيد شركة موجب أو تسجيل على الحساب: فعّل الخصم تلقائياً
+    if (
+      (chargeToCompanyEnabled() || companyWalletBal > 0.0005)
+      && useWalletEl
+      && !useWalletEl.checked
+      && !walletOptOut
+    ) {
+      useWalletEl.checked = true;
+      if (skipWalletEl) skipWalletEl.value = '';
+    }
+    if (skipWalletEl) {
+      skipWalletEl.value = (useWalletEl && !useWalletEl.checked && !useWalletEl.dataset.locked) ? '1' : '';
+    }
     var on = useWalletEl && useWalletEl.checked;
     if (walletAmountWrap) walletAmountWrap.style.display = on ? 'block' : 'none';
     if (on && walletAmountEl && !skipAutofill && !walletUserEdited) {
@@ -702,14 +1125,21 @@
       var disc = 0;
       var discPctSum = (companyDiscountPct > 0 ? companyDiscountPct : 0) + (tourismDiscountPct > 0 ? tourismDiscountPct : 0);
       if (discPctSum > 0) disc = base * discPctSum / 100;
-      var req = requiredAmount(Math.max(0, base - disc));
-      // تسجيل على حساب الشركة (مطلوب نقدي 0): لا تُفرَض تعبئة تلقائية لكل الرصيد
-      var maxApply = req > 0.0005 ? Math.min(credit, req) : 0;
+      var stayTotal = Math.max(0, base - disc);
+      var req = requiredAmount(stayTotal);
+      // عند التسجيل على الشركة يكون المطلوب النقدي 0 — نخصم من الرصيد حتى قيمة الإقامة
+      var coverBase = req > 0.0005 ? req : stayTotal;
+      // أولوية الخصم من الرصيد النقدي؛ السقف الأعلى يبقى spendable إن وُجد ائتمان
+      var preferCash = walletBal > 0.0005 ? walletBal : spendable;
+      var maxApply = coverBase > 0.0005 ? Math.min(preferCash, coverBase) : 0;
+      if (maxApply <= 0.0005 && spendable > preferCash) {
+        maxApply = Math.min(spendable, coverBase);
+      }
       walletAmountEl.value = money(maxApply);
-      walletAmountEl.max = money(credit);
+      walletAmountEl.max = money(spendable);
     }
     if (on && walletAmountEl) {
-      walletAmountEl.max = money(credit);
+      walletAmountEl.max = money(spendable);
     }
     syncPaymentRequired();
   }
@@ -757,22 +1187,61 @@
     if (companyDebtBanner) {
       companyDebtBanner.style.display = companyPays ? 'block' : 'none';
     }
-    if (depositEl) {
-      // لا تعبئة تلقائية أبداً — الخانة فارغة حتى يدخل الموظف مبلغاً يدوياً
-      depositEl.removeAttribute('min');
+    var prepayHint = document.getElementById('prepay-policy-hint');
+    if (prepayHint) {
       if (companyPays) {
+        prepayHint.style.display = 'none';
+      } else {
+        prepayHint.style.display = 'block';
+        var stayTot = Math.max(0, base - disc);
+        prepayHint.textContent = prepaymentHintText(stayTot, req);
+      }
+    }
+    // شركة تتحمل التكاليف: إخفاء وسيلة الدفع وتقسيم الدفع بالكامل (لا مجرد تعطيل)
+    if (companyPays) {
+      if (splitPayEl) {
+        splitPayEl.checked = false;
+      }
+      if (splitPaymentLabel) splitPaymentLabel.style.display = 'none';
+      if (payMethodWrap) payMethodWrap.style.display = 'none';
+      if (paySplitWrap) paySplitWrap.style.display = 'none';
+      if (paySingleWrap) {
+        paySingleWrap.style.display = 'grid';
+        paySingleWrap.style.gridTemplateColumns = '1fr';
+      }
+      if (bankProofWrap) bankProofWrap.style.display = 'none';
+      if (bankProofInput) bankProofInput.value = '';
+      if (payMethod) {
+        payMethod.value = '';
+        payMethod.removeAttribute('required');
+        payMethod.disabled = true;
+      }
+      if (payMethodCash) { payMethodCash.value = ''; payMethodCash.disabled = true; }
+      if (payMethodBank) { payMethodBank.value = ''; payMethodBank.disabled = true; }
+      if (depositCashEl) { depositCashEl.value = ''; depositCashEl.disabled = true; }
+      if (depositBankEl) { depositBankEl.value = ''; depositBankEl.disabled = true; }
+      if (depositEl) {
         depositEl.value = '';
+        depositEl.disabled = false;
+        depositEl.removeAttribute('required');
+        depositEl.removeAttribute('min');
         depositUserEdited = false;
-      } else if (!depositUserEdited && !hasDepositDraft) {
+      }
+      setPayRequiredUi(false);
+      return;
+    }
+    if (splitPaymentLabel) splitPaymentLabel.style.display = 'flex';
+    if (payMethodWrap) payMethodWrap.style.display = '';
+    if (paySingleWrap) paySingleWrap.style.gridTemplateColumns = '1fr 1fr';
+    if (payMethod) payMethod.disabled = false;
+    if (depositEl) {
+      depositEl.removeAttribute('min');
+      if (!depositUserEdited && !hasDepositDraft) {
         depositEl.value = '';
       }
     }
-    if (payMethod && companyPays) {
-      payMethod.value = '';
-      payMethod.removeAttribute('required');
-    }
-    // إلزام المبلغ/الوسيلة فقط إن كان الزبون مطالباً بالدفع
-    setPayRequiredUi(!companyPays && cashNeeded > 0.0005);
+    syncSplitPayUi();
+    setPayRequiredUi(cashNeeded > 0.0005);
   }
 
   function showBalanceFor(row) {
@@ -783,6 +1252,7 @@
     setBalanceBadge(balCo, null);
     if (!row) {
       guestSpendable = 0;
+      guestWalletBal = 0;
       selectedWalletCredit = 0;
       if (hint) { hint.style.display = 'none'; hint.textContent = ''; }
       syncWalletUi(true);
@@ -792,6 +1262,8 @@
     var wallet = parseFloat(row.wallet_credit || 0) || 0;
     if ((row.customer_type || '').toUpperCase() === 'COMPANY') {
       companySpendable = spend;
+      companyWalletBal = wallet;
+      companyCreditLimit = parseFloat(row.company_credit_limit || 0) || 0;
       companyDiscountPct = parseFloat(row.company_discount_percent || 0) || 0;
       companyAllowsCredit = !!row.allow_company_credit;
       setBalanceBadge(balCo, row);
@@ -803,6 +1275,7 @@
       loadCompanyAgreementPreview(row.customer_id);
     } else {
       guestSpendable = spend > 0 ? spend : Math.max(0, wallet);
+      guestWalletBal = wallet;
       setBalanceBadge(balInd, row);
       if (row.parent_company_id && !hasCompanyAccount()) {
         // إن كان الفرد مربوطاً بشركة في بطاقته — يمكن البحث عنها لاحقاً
@@ -813,9 +1286,13 @@
     if (hint) {
       var parts = [];
       if (wallet > 0) parts.push('محفظة: ' + money(wallet) + ' د.ل');
-      if (spend > wallet + 0.0005) parts.push('قابل للخصم (مع ائتمان): ' + money(spend) + ' د.ل');
-      if (parseFloat(row.restaurant_debt || 0) > 0) parts.push('دين مطعم: ' + money(row.restaurant_debt) + ' د.ل');
-      if (parseFloat(row.hotel_debt || 0) > 0) parts.push('دين فندق: ' + money(row.hotel_debt) + ' د.ل');
+      var lim = parseFloat(row.company_credit_limit || 0) || 0;
+      if (row.allow_company_credit && lim > 0.0005) {
+        parts.push('حد ائتمان: ' + money(lim) + ' د.ل');
+      }
+      if (spend > wallet + 0.0005) parts.push('إجمالي قابل للخصم: ' + money(spend) + ' د.ل');
+      if (parseFloat(row.restaurant_debt || 0) > 0) parts.push('مستحق مطعم: ' + money(row.restaurant_debt) + ' د.ل');
+      if (parseFloat(row.hotel_debt || 0) > 0) parts.push('مستحق فندق: ' + money(row.hotel_debt) + ' د.ل');
       if (companyDiscountPct > 0) parts.push('خصم شركة: ' + money(companyDiscountPct) + '%');
       hint.textContent = parts.length ? ('تفاصيل: ' + parts.join(' · ')) : '';
       hint.style.display = parts.length ? 'block' : 'none';
@@ -831,13 +1308,18 @@
     if (!row || (row.customer_type || '').toUpperCase() !== 'COMPANY') return;
     if (companyCustomerIdEl) companyCustomerIdEl.value = row.customer_id || '';
     companySpendable = parseFloat(row.spendable != null ? row.spendable : row.wallet_credit) || 0;
+    companyWalletBal = parseFloat(row.wallet_credit || 0) || 0;
+    companyCreditLimit = parseFloat(row.company_credit_limit || 0) || 0;
     companyDiscountPct = parseFloat(row.company_discount_percent || 0) || 0;
     companyAllowsCredit = !!row.allow_company_credit;
     if (companyLinkSearch) companyLinkSearch.value = row.company_name || row.name || '';
     if (companyLinkInfo) {
-      var bits = ['محفظة قابلة للخصم: ' + money(companySpendable) + ' د.ل'];
+      var bits = ['رصيد المحفظة: ' + money(companyWalletBal) + ' د.ل'];
       if (companyDiscountPct > 0) bits.push('خصم ' + money(companyDiscountPct) + '%');
-      if (companyAllowsCredit) bits.push('ائتمان حتى ' + money(row.company_credit_limit || 0) + ' د.ل');
+      if (companyAllowsCredit && companyCreditLimit > 0.0005) {
+        bits.push('حد ائتمان ' + money(companyCreditLimit) + ' د.ل');
+        bits.push('إجمالي قابل للخصم ' + money(companySpendable) + ' د.ل');
+      }
       companyLinkInfo.textContent = bits.join(' · ');
       companyLinkInfo.style.display = 'block';
     }
@@ -856,6 +1338,8 @@
   function clearCompanyLink() {
     if (companyCustomerIdEl) companyCustomerIdEl.value = '';
     companySpendable = 0;
+    companyWalletBal = 0;
+    companyCreditLimit = 0;
     companyDiscountPct = 0;
     companyAllowsCredit = false;
     if (companyLinkSearch) companyLinkSearch.value = '';
@@ -908,10 +1392,12 @@
       if (gp) gp.value = row.phone || '';
       if (ge) ge.value = row.email || '';
       guestSpendable = parseFloat(row.spendable != null ? row.spendable : row.wallet_credit) || 0;
+      guestWalletBal = parseFloat(row.wallet_credit || 0) || 0;
     }
     showBalanceFor(row);
     syncStaySummary(false);
     closeLookupLists();
+    if (typeof syncBookerIsGuestUi === 'function') syncBookerIsGuestUi();
   }
 
   function closeLookupLists() {
@@ -922,15 +1408,28 @@
   }
 
   var lookupTimer = null;
+  var lookupAbort = null;
+  var LOOKUP_DEBOUNCE_MS = 400;
+  var LOOKUP_MIN_LEN = 2;
+
   function runLookup(q, listEl) {
     q = (q || '').trim();
-    if (!listEl || q.length < 2) {
+    if (!listEl || q.length < LOOKUP_MIN_LEN) {
       if (listEl) { listEl.classList.remove('open'); listEl.innerHTML = ''; }
+      if (lookupAbort) { try { lookupAbort.abort(); } catch (e) {} lookupAbort = null; }
       return;
     }
+    if (document.hidden) return;
+    if (lookupAbort) { try { lookupAbort.abort(); } catch (e) {} }
+    lookupAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var url = '/admin/hotel/bookings/lookup-customer?q=' + encodeURIComponent(q)
       + '&guest_type=' + encodeURIComponent(currentGuestType());
-    fetch(url, { cache: 'no-store', headers: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' } })
+    var opts = {
+      cache: 'no-store',
+      headers: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' }
+    };
+    if (lookupAbort) opts.signal = lookupAbort.signal;
+    fetch(url, opts)
       .then(function (r) { return r.json(); })
       .then(function (data) {
         var rows = (data && data.results) || [];
@@ -956,7 +1455,10 @@
         });
         listEl.classList.add('open');
       })
-      .catch(function () { listEl.classList.remove('open'); });
+      .catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        listEl.classList.remove('open');
+      });
   }
 
   function bindLookup(inputId, listId) {
@@ -966,20 +1468,54 @@
     inp.addEventListener('input', function () {
       clearTimeout(lookupTimer);
       var q = inp.value;
-      lookupTimer = setTimeout(function () { runLookup(q, list); }, 280);
+      lookupTimer = setTimeout(function () { runLookup(q, list); }, LOOKUP_DEBOUNCE_MS);
     });
     inp.addEventListener('focus', function () {
-      if ((inp.value || '').trim().length >= 2) runLookup(inp.value, list);
+      if ((inp.value || '').trim().length >= LOOKUP_MIN_LEN) runLookup(inp.value, list);
     });
   }
   bindLookup('guest_name', 'lookup-individual');
   bindLookup('guest_phone', 'lookup-individual');
   bindLookup('company_name', 'lookup-company');
   bindLookup('company_contact_phone', 'lookup-company');
+
+  // منع اقتراحات كاش المتصفح — إظهار نتائج قاعدة البيانات فقط عند الكتابة
+  ['guest_name', 'guest_phone', 'company_name', 'company_contact_phone', 'guest_email'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.setAttribute('readonly', 'readonly');
+    el.addEventListener('focus', function () {
+      var self = this;
+      setTimeout(function () { self.removeAttribute('readonly'); }, 30);
+    });
+  });
+  // أي تعديل يدوي على الاسم/الهاتف يُسقط الربط القديم — وإلا يبقى customer_id لعميل سابق
+  ['guest_name', 'guest_phone'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', function () {
+      var cid = document.getElementById('customer_id');
+      if (cid) cid.value = '';
+      guestSpendable = 0;
+      guestWalletBal = 0;
+      syncWalletUi(true);
+    });
+  });
   var companyNameInp = document.getElementById('company_name');
   if (companyNameInp) {
     companyNameInp.addEventListener('input', function () {
       if (companyCustomerIdEl) companyCustomerIdEl.value = '';
+      var cid = document.getElementById('customer_id');
+      if (cid) cid.value = '';
+      syncCompanyExtraFields();
+    });
+  }
+  var companyPhoneInp = document.getElementById('company_contact_phone');
+  if (companyPhoneInp) {
+    companyPhoneInp.addEventListener('input', function () {
+      if (companyCustomerIdEl) companyCustomerIdEl.value = '';
+      var cid = document.getElementById('customer_id');
+      if (cid) cid.value = '';
       syncCompanyExtraFields();
     });
   }
@@ -987,13 +1523,22 @@
   function runCompanyLinkLookup(q) {
     var listEl = document.getElementById('lookup-company-link');
     q = (q || '').trim();
-    if (!listEl || q.length < 2) {
+    if (!listEl || q.length < LOOKUP_MIN_LEN) {
       if (listEl) { listEl.classList.remove('open'); listEl.innerHTML = ''; }
+      if (lookupAbort) { try { lookupAbort.abort(); } catch (e) {} lookupAbort = null; }
       return;
     }
+    if (document.hidden) return;
+    if (lookupAbort) { try { lookupAbort.abort(); } catch (e) {} }
+    lookupAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var url = '/admin/hotel/bookings/lookup-customer?q=' + encodeURIComponent(q)
       + '&guest_type=COMPANY';
-    fetch(url, { cache: 'no-store', headers: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' } })
+    var opts = {
+      cache: 'no-store',
+      headers: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' }
+    };
+    if (lookupAbort) opts.signal = lookupAbort.signal;
+    fetch(url, opts)
       .then(function (r) { return r.json(); })
       .then(function (data) {
         var rows = ((data && data.results) || []).filter(function (row) {
@@ -1007,19 +1552,24 @@
           btn.className = 'guest-lookup-item';
           btn.innerHTML = '<strong>' + (row.company_name || row.name || 'شركة') + '</strong>'
             + '<span class="guest-lookup-meta">' + (row.phone || '')
-            + (row.spendable ? ' · قابل للخصم ' + money(row.spendable) + ' د.ل' : '')
+            + (row.wallet_credit ? ' · محفظة ' + money(row.wallet_credit) + ' د.ل' : '')
+            + (row.allow_company_credit && parseFloat(row.company_credit_limit || 0) > 0
+                ? ' · ائتمان ' + money(row.company_credit_limit) + ' د.ل' : '')
             + '</span>';
           btn.addEventListener('click', function () { applyCompanyLink(row); });
           listEl.appendChild(btn);
         });
         listEl.classList.add('open');
       })
-      .catch(function () { listEl.classList.remove('open'); });
+      .catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        listEl.classList.remove('open');
+      });
   }
   if (companyLinkSearch) {
     companyLinkSearch.addEventListener('input', function () {
       clearTimeout(lookupTimer);
-      lookupTimer = setTimeout(function () { runCompanyLinkLookup(companyLinkSearch.value); }, 280);
+      lookupTimer = setTimeout(function () { runCompanyLinkLookup(companyLinkSearch.value); }, LOOKUP_DEBOUNCE_MS);
     });
   }
   if (companyLinkClear) companyLinkClear.addEventListener('click', clearCompanyLink);
@@ -1032,21 +1582,54 @@
         if (payMethod) payMethod.value = '';
         if (depositCashEl) depositCashEl.value = '';
         if (depositBankEl) depositBankEl.value = '';
-        if (useWalletEl) useWalletEl.checked = false;
-        if (walletAmountEl) walletAmountEl.value = '';
+        // مع رصيد شركة: أعد تفعيل خصم المحفظة (يلغي اختيار «لا تخصم» السابق)
+        if (companySpendable > 0.0005) {
+          walletOptOut = false;
+          if (useWalletEl) useWalletEl.checked = true;
+          if (skipWalletEl) skipWalletEl.value = '';
+        }
       }
       syncBookingPayerField();
+      syncCompanyCoverUi();
       refreshCompanyOptionsUi();
       syncWalletUi(false);
       syncStaySummary(false);
       var note = document.getElementById('prepayment-note');
       if (note && !isQuotation && hasCompanyAccount()) {
         note.textContent = chargeToCompanyEnabled()
-          ? 'تم تفعيل التسجيل على حساب الشركة: اترك خانة المبلغ فارغة — المتبقي دين على الشركة.'
+          ? (companySpendable > 0.0005
+            ? 'تسجيل على حساب الشركة: يُخصم رصيد المحفظة تلقائياً إن وُجد، والمتبقي يبقى مستحقاً على الشركة.'
+            : 'تم تفعيل التسجيل على حساب الشركة: اترك خانة المبلغ فارغة — المتبقي مستحق على الشركة.')
           : 'شركة بدون تفعيل الحساب: يجب إدخال مبلغ الدفع يدوياً لإتمام الحجز.';
       }
     });
   }
+
+  function syncCompanyCoverUi() {
+    var box = document.getElementById('company-cover-options');
+    var on = chargeToCompanyEnabled();
+    if (box) box.style.display = on ? 'block' : 'none';
+    var stayEl = document.getElementById('stay_payer');
+    var extrasEl = document.getElementById('extras_payer');
+    if (!on) {
+      if (stayEl) stayEl.value = 'GUEST';
+      if (extrasEl) extrasEl.value = 'GUEST';
+      return;
+    }
+    var covers = [];
+    document.querySelectorAll('.company-cover-cb:checked').forEach(function (cb) {
+      covers.push(String(cb.value || '').toUpperCase());
+    });
+    if (stayEl) stayEl.value = covers.indexOf('ACCOMMODATION') >= 0 ? 'COMPANY' : 'GUEST';
+    if (extrasEl) {
+      extrasEl.value = (covers.indexOf('MEALS') >= 0 || covers.indexOf('LAUNDRY') >= 0 || covers.indexOf('DAMAGES') >= 0)
+        ? 'COMPANY' : 'GUEST';
+    }
+  }
+  document.querySelectorAll('.company-cover-cb').forEach(function (cb) {
+    cb.addEventListener('change', syncCompanyCoverUi);
+  });
+  syncCompanyCoverUi();
   if (tourismSel) {
     tourismSel.addEventListener('change', function () {
       syncTourismAgencyUi();
@@ -1085,14 +1668,15 @@
     var note = document.getElementById('prepayment-note');
     if (note && !isQuotation) {
       if (hasCompanyAccount() && chargeToCompanyEnabled()) {
-        note.textContent = 'تم تفعيل التسجيل على حساب الشركة: يمكن إتمام الحجز بدون دفع — المتبقي دين على الشركة.';
+        note.textContent = 'تم تفعيل التسجيل على حساب الشركة: يمكن إتمام الحجز بدون دفع — المتبقي مستحق على الشركة.';
       } else if (hasCompanyAccount()) {
-        note.textContent = 'شركة: يجب دفع كامل الإقامة. لتسجيل دين على حسابها فعّل «إتمام الحجز والتسجيل على حساب الشركة».';
+        note.textContent = 'شركة: يجب دفع كامل الإقامة. لتسجيل مستحق على حسابها فعّل «إتمام الحجز والتسجيل على حساب الشركة».';
       } else {
-        note.textContent = 'فرد: دفع مقدّم كامل إلزامي — بدون الدفع لا يُكتمل الحجز.';
+        note.textContent = {{ (prepayment_policy_label|default('فرد: يُطبَّق الحد الأدنى للدفع حسب إعدادات الفندق — المتبقي دين على الشقة.'))|tojson }};
       }
     }
     syncStaySummary(true);
+    if (typeof syncBookerIsGuestUi === 'function') syncBookerIsGuestUi();
   }
 
   typeRadios.forEach(function (r) { r.addEventListener('change', syncGuestPanels); });
@@ -1111,6 +1695,8 @@
       if (lbl) lbl.textContent = 'نزيل ' + (i + 1);
       var rm = row.querySelector('.staying-guest-remove');
       if (rm) rm.hidden = rows.length <= 1;
+      var fileInp = row.querySelector('.staying-guest-doc-file');
+      if (fileInp) fileInp.name = 'staying_guest_id_document_' + i;
     });
   }
 
@@ -1149,9 +1735,252 @@
     if (!isQuotation && row && guestsList.querySelectorAll('.staying-guest-row').length > 1) {
       row.querySelectorAll('[required]').forEach(function (el) { el.removeAttribute('required'); });
     }
+    syncBookerIsGuestUi();
   }
 
-  if (addGuestBtn) addGuestBtn.addEventListener('click', function () { addStayingGuestRow(); });
+  var bookerIsGuestCb = document.getElementById('booker_is_guest');
+  var bookerIsGuestWrap = document.getElementById('booker-is-guest-wrap');
+
+  function bookerIdentityForGuest() {
+    var isCo = currentGuestType() === 'COMPANY';
+    if (isCo) {
+      var contactName = ((document.getElementById('company_contact_name') || {}).value || '').trim();
+      var companyName = ((document.getElementById('company_name') || {}).value || '').trim();
+      var companyPhone = ((document.getElementById('company_contact_phone') || {}).value || '').trim();
+      return {
+        name: contactName || companyName,
+        phone: companyPhone
+      };
+    }
+    return {
+      name: ((document.getElementById('guest_name') || {}).value || '').trim(),
+      phone: ((document.getElementById('guest_phone') || {}).value || '').trim()
+    };
+  }
+
+  function firstStayingGuestRow() {
+    return guestsList ? guestsList.querySelector('.staying-guest-row') : null;
+  }
+
+  function applyBookerToFirstGuest() {
+    if (currentGuestType() === 'COMPANY') return;
+    if (!bookerIsGuestCb || !bookerIsGuestCb.checked) return;
+    var row = firstStayingGuestRow();
+    if (!row) return;
+    var src = bookerIdentityForGuest();
+    var nameInp = row.querySelector('input[name="staying_guest_name"]');
+    var phoneInp = row.querySelector('input[name="staying_guest_phone"]');
+    if (nameInp) nameInp.value = src.name || '';
+    if (phoneInp) phoneInp.value = src.phone || '';
+  }
+
+  function setFirstGuestSyncedLock(locked) {
+    var row = firstStayingGuestRow();
+    if (!row) return;
+    var nameInp = row.querySelector('input[name="staying_guest_name"]');
+    var phoneInp = row.querySelector('input[name="staying_guest_phone"]');
+    [nameInp, phoneInp].forEach(function (el) {
+      if (!el) return;
+      el.readOnly = !!locked;
+      el.style.background = locked ? '#f0fdf4' : '';
+      el.title = locked ? 'مأخوذ من جهة الحجز — عدّل الاسم/الهاتف هناك أو ألغِ التحديد' : '';
+    });
+    row.classList.toggle('staying-guest-row--from-booker', !!locked);
+  }
+
+  function syncBookerIsGuestUi() {
+    if (!bookerIsGuestWrap) return;
+    var isCo = currentGuestType() === 'COMPANY';
+    bookerIsGuestWrap.hidden = isCo;
+    bookerIsGuestWrap.style.display = isCo ? 'none' : 'flex';
+    if (isCo && bookerIsGuestCb) {
+      bookerIsGuestCb.checked = false;
+      setFirstGuestSyncedLock(false);
+      return;
+    }
+    if (bookerIsGuestCb && bookerIsGuestCb.checked) {
+      applyBookerToFirstGuest();
+      setFirstGuestSyncedLock(true);
+    } else {
+      setFirstGuestSyncedLock(false);
+    }
+  }
+
+  if (bookerIsGuestCb) {
+    bookerIsGuestCb.addEventListener('change', function () {
+      if (bookerIsGuestCb.checked) {
+        applyBookerToFirstGuest();
+        setFirstGuestSyncedLock(true);
+      } else {
+        setFirstGuestSyncedLock(false);
+      }
+    });
+  }
+  ['guest_name', 'guest_phone', 'company_name', 'company_contact_phone', 'company_contact_name'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', function () {
+      if (bookerIsGuestCb && bookerIsGuestCb.checked) applyBookerToFirstGuest();
+    });
+    el.addEventListener('change', function () {
+      if (bookerIsGuestCb && bookerIsGuestCb.checked) applyBookerToFirstGuest();
+    });
+  });
+
+  function readLocalDraft() {
+    try {
+      var raw = localStorage.getItem(draftStorageKey);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function draftHasContent(data) {
+    if (!data) return false;
+    var f = data.fields || {};
+    var keys = [
+      'guest_name', 'guest_phone', 'guest_email', 'company_name', 'company_contact_phone',
+      'company_contact_email', 'company_address', 'customer_id', 'company_customer_id',
+      'room_id', 'check_in', 'check_out', 'adults', 'internal_notes', 'deposit',
+      'deposit_cash', 'deposit_bank', 'wallet_amount', 'quotation_notes'
+    ];
+    for (var i = 0; i < keys.length; i++) {
+      var v = String(f[keys[i]] || '').trim();
+      if (v && v !== '0') return true;
+    }
+    var guests = data.staying_guests || [];
+    for (var g = 0; g < guests.length; g++) {
+      var row = guests[g] || {};
+      if (String(row.name || '').trim() || String(row.id_number || '').trim() || String(row.phone || '').trim()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function showDraftBanner(fromLocal) {
+    if (!draftBanner) return;
+    draftBanner.hidden = false;
+    var txt = document.getElementById('booking-draft-banner-text');
+    if (txt) {
+      txt.textContent = fromLocal
+        ? 'مسودة محفوظة محلياً — يمكنك إكمال الحجز بعد تحديث الصفحة أو إلغاء المسودة.'
+        : 'مسودة محفوظة — يمكنك إكمال الحجز أو إلغاء المسودة والبدء من جديد.';
+    }
+  }
+
+  function clearLocalDraft() {
+    try { localStorage.removeItem(draftStorageKey); } catch (e) {}
+  }
+
+  function collectStayingGuestsDraft() {
+    if (!guestsList) return [];
+    var out = [];
+    guestsList.querySelectorAll('.staying-guest-row').forEach(function (row) {
+      var natEl = row.querySelector('[name="staying_guest_nationality"]');
+      out.push({
+        name: (row.querySelector('input[name="staying_guest_name"]') || {}).value || '',
+        id_number: (row.querySelector('input[name="staying_guest_id_number"]') || {}).value || '',
+        id_type: (row.querySelector('select[name="staying_guest_id_type"]') || {}).value || '',
+        nationality: (natEl && natEl.value) || '',
+        address: (row.querySelector('input[name="staying_guest_address"]') || {}).value || '',
+        phone: (row.querySelector('input[name="staying_guest_phone"]') || {}).value || ''
+      });
+    });
+    return out;
+  }
+
+  function serializeBookingDraft() {
+    var fields = {};
+    if (!form) return { saved_at: new Date().toISOString(), fields: fields, staying_guests: [] };
+    form.querySelectorAll('input[name], select[name], textarea[name]').forEach(function (el) {
+      var name = el.name;
+      if (!name || el.type === 'file') return;
+      if (name.indexOf('staying_guest_') === 0) return;
+      if (el.type === 'radio') {
+        if (el.checked) fields[name] = el.value;
+        return;
+      }
+      if (el.type === 'checkbox') {
+        if (name === 'company_cover') {
+          if (!Array.isArray(fields.company_cover)) fields.company_cover = [];
+          if (el.checked) fields.company_cover.push(el.value);
+          return;
+        }
+        fields[name] = el.checked ? (el.value || 'on') : '';
+        return;
+      }
+      fields[name] = el.value || '';
+    });
+    return {
+      saved_at: new Date().toISOString(),
+      fields: fields,
+      staying_guests: collectStayingGuestsDraft()
+    };
+  }
+
+  function saveDraftNow() {
+    if (restoringLocalDraft) return;
+    try {
+      var payload = serializeBookingDraft();
+      if (!draftHasContent(payload)) {
+        clearLocalDraft();
+        if (!hasServerDraft && draftBanner) draftBanner.hidden = true;
+        return;
+      }
+      localStorage.setItem(draftStorageKey, JSON.stringify(payload));
+      if (!hasServerDraft) showDraftBanner(true);
+    } catch (e) {}
+  }
+
+  function scheduleDraftSave() {
+    if (draftSaveTimer) clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(saveDraftNow, 300);
+  }
+
+  function applyLocalDraftFields(fields) {
+    if (!fields || !form) return;
+    restoringLocalDraft = true;
+    try {
+      Object.keys(fields).forEach(function (name) {
+        if (name === 'company_cover') {
+          var covers = fields.company_cover || [];
+          form.querySelectorAll('input[name="company_cover"]').forEach(function (cb) {
+            cb.checked = covers.indexOf(cb.value) >= 0;
+          });
+          return;
+        }
+        var safeName = String(name).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        var nodes = form.querySelectorAll('[name="' + safeName + '"]');
+        if (!nodes.length) return;
+        var val = fields[name];
+        nodes.forEach(function (el) {
+          if (el.type === 'file') return;
+          if (el.type === 'radio') {
+            el.checked = el.value === String(val);
+            return;
+          }
+          if (el.type === 'checkbox') {
+            el.checked = !!(val && val !== '0' && val !== 'false');
+            return;
+          }
+          el.value = val == null ? '' : String(val);
+        });
+      });
+      if (typeof syncGuestPanels === 'function') syncGuestPanels();
+      if (typeof syncTourismAgencyUi === 'function') syncTourismAgencyUi();
+    } finally {
+      restoringLocalDraft = false;
+    }
+  }
+
+  if (addGuestBtn) addGuestBtn.addEventListener('click', function () {
+    addStayingGuestRow();
+    scheduleDraftSave();
+  });
   if (guestsList) {
     guestsList.addEventListener('click', function (e) {
       var btn = e.target.closest('.staying-guest-remove');
@@ -1160,9 +1989,18 @@
       if (!row || guestsList.querySelectorAll('.staying-guest-row').length <= 1) return;
       row.remove();
       renumberStayingGuests();
+      syncBookerIsGuestUi();
+      scheduleDraftSave();
     });
-    if (stayingDraft && stayingDraft.length) {
-      stayingDraft.forEach(function (g) { addStayingGuestRow(g); });
+    var localDraftEarly = readLocalDraft();
+    var stayingSource = (stayingDraft && stayingDraft.length)
+      ? stayingDraft
+      : ((localDraftEarly && localDraftEarly.staying_guests) || []);
+    if (!hasServerDraft && localDraftEarly && localDraftEarly.fields) {
+      applyLocalDraftFields(localDraftEarly.fields);
+    }
+    if (stayingSource && stayingSource.length) {
+      stayingSource.forEach(function (g) { addStayingGuestRow(g); });
     } else {
       addStayingGuestRow();
     }
@@ -1171,9 +2009,26 @@
         window.initSearchableCombobox(el, { submitOnSelect: false });
       }
     });
+    syncBookerIsGuestUi();
+    if (hasServerDraft) {
+      showDraftBanner(false);
+      saveDraftNow();
+    } else if (draftHasContent(localDraftEarly)) {
+      showDraftBanner(true);
+    }
+    if (typeof syncStaySummary === 'function') {
+      try { syncStaySummary(true); } catch (e) {}
+    }
+    if (depositEl && parseFloat(depositEl.value || '0') > 0.0005) depositUserEdited = true;
   }
 
   function selectedRoomRate() {
+    var ovChk = document.getElementById('admin_price_override');
+    var ovInp = document.getElementById('override_nightly_rate');
+    if (ovChk && ovChk.checked && ovInp) {
+      var ov = parseFloat(String(ovInp.value || '').replace(',', '.'));
+      if (isFinite(ov) && ov > 0) return ov;
+    }
     var rt = map[sel.value];
     if (!rt || !rt.type_id) return 0;
     var n = parseFloat(rt.price || '0');
@@ -1213,46 +2068,65 @@
     );
   }
   function stayUnitsFromHours(h) {
-    var fullH = Math.max(1, stayNightPolicy.fullHours || 12);
-    var halfH = Math.max(0, Math.min(fullH, stayNightPolicy.halfHours || 0));
     if (h <= 0) return 0;
-    var full = Math.floor(h / fullH);
-    var rem = h - full * fullH;
-    var units = full;
-    if (rem + 1e-9 >= fullH) units += 1;
-    else if (halfH > 0 && rem + 1e-9 >= halfH) units += 0.5;
-    else if (rem > 1e-9 && full === 0 && halfH === 0) units = 1;
-    return units;
+    // نصف الليلة ملغى — أي مدة موجبة في نفس يوم الفوترة = ليلة كاملة
+    return 1;
+  }
+  function ymdDaysBetween(fromYmd, toYmd) {
+    if (!fromYmd || !toYmd) return 0;
+    var a = String(fromYmd).split('-').map(Number);
+    var b = String(toYmd).split('-').map(Number);
+    if (a.length < 3 || b.length < 3) return 0;
+    var ta = Date.UTC(a[0], a[1] - 1, a[2]);
+    var tb = Date.UTC(b[0], b[1] - 1, b[2]);
+    return Math.round((tb - ta) / 86400000);
+  }
+  function previousNightDeadlineMinutes() {
+    var cutMin = (stayNightPolicy.cutoffH * 60) + stayNightPolicy.cutoffM;
+    var hoursBefore = Math.max(0, Number(stayNightPolicy.fullHours) || 0);
+    return cutMin - (hoursBefore * 60);
+  }
+  function chargesPreviousNight(arr) {
+    if (!arr || !stayNightPolicy.enabled) return false;
+    var mins = arr.getHours() * 60 + arr.getMinutes();
+    return mins < previousNightDeadlineMinutes();
   }
   function billingStartDate() {
     if (!checkIn || !checkIn.value) return '';
     var start = checkIn.value;
+    // ليلة سابقة فقط قبل (الظهر − N ساعات) — مثال 07:59 نعم / 08:01 لا
     var arr = stayArrival();
-    if (!arr) return start;
-    var mins = arr.getHours() * 60 + arr.getMinutes();
-    var cutMin = (stayNightPolicy.cutoffH * 60) + stayNightPolicy.cutoffM;
-    if (mins >= cutMin) return start;
-    var d = new Date(start + 'T12:00:00');
-    d.setDate(d.getDate() - 1);
-    return localYmd(d);
+    if (!arr || !chargesPreviousNight(arr)) return start;
+    var parts = String(start).split('-').map(Number);
+    if (parts.length < 3) return start;
+    var d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+  function earlyMorningExtraNight() {
+    if (!checkIn || !checkIn.value) return false;
+    var arr = stayArrival();
+    return !!(arr && chargesPreviousNight(arr));
   }
   function formatStayUnits(n) {
     if (!n) return '—';
-    if (n === 0.5) return 'نصف ليلة';
     if (n === 1) return '1 ليلة';
-    if (n === 1.5) return 'ليلة ونصف';
     if (n === Math.floor(n)) return n + (n === 1 ? ' ليلة' : ' ليالٍ');
     return n + ' ليلة';
   }
 
   function selectedNights() {
     if (!checkIn || !checkOut || !checkIn.value || !checkOut.value) return 0;
+    if (checkOut.value < checkIn.value) return 0;
+    // إقامة يومية: نفس تاريخ الوصول والمغادرة = ليلة واحدة (أوقات الفندق 14:00/12:00 لا تُلغيها)
+    if (checkOut.value === checkIn.value) return 1;
     var arr = stayArrival();
     var dep = stayDepart();
-    if (!arr || !dep || dep <= arr) return 0;
+    if (!arr || !dep) return 0;
     var billed = billingStartDate() || checkIn.value;
-    var cal = Math.round((new Date(checkOut.value + 'T12:00:00') - new Date(billed + 'T12:00:00')) / 86400000);
+    var cal = ymdDaysBetween(billed, checkOut.value);
     if (cal >= 1) return cal;
+    if (dep <= arr) return 1;
     var hours = (dep.getTime() - arr.getTime()) / 3600000;
     return stayUnitsFromHours(hours);
   }
@@ -1274,7 +2148,7 @@
       info.innerHTML = '<span style="color:#b91c1c">بدون نوع — <a href="/admin/hotel/rooms">إعداد الشقق</a></span>';
       return;
     }
-    var line = (rt.type_name || 'غرفة') + ' — ' + money(rate) + ' د.ل/ليلة'
+    var line = (rt.type_name || 'شقة') + ' — ' + money(rate) + ' د.ل/ليلة'
       + (rt.has_room_price ? ' (سعر خاص)' : '');
     if (nights > 0) {
       line += ' · <strong style="color:#047857">' + nights + ' × ' + money(rate)
@@ -1283,33 +2157,166 @@
     info.innerHTML = line;
   }
 
+  function adminOverrideMode() {
+    var el = document.querySelector('input[name="override_mode"]:checked');
+    return el ? String(el.value || '') : '';
+  }
+  function adminOverrideDiscount(baseRate, nights) {
+    var chk = document.getElementById('admin_price_override');
+    if (!chk || !chk.checked || !(nights > 0) || !(baseRate > 0)) {
+      return { disc: 0, label: '', applyN: 0, special: 0 };
+    }
+    var mode = adminOverrideMode();
+    if (!mode) {
+      return { disc: 0, label: '', applyN: 0, special: 0 };
+    }
+    var nightsInp = document.getElementById('override_apply_nights');
+    var rateInp = document.getElementById('override_nightly_rate');
+    var applyN = parseInt(String((nightsInp && nightsInp.value) || ''), 10);
+    if (mode === 'free_all') applyN = nights;
+    if (!isFinite(applyN) || applyN < 1) {
+      return { disc: 0, label: '', applyN: 0, special: 0 };
+    }
+    if (applyN > nights) applyN = nights;
+    var special = 0;
+    if (mode === 'special') {
+      var rawRate = String((rateInp && rateInp.value) || '').trim();
+      if (!rawRate) {
+        return { disc: 0, label: '', applyN: 0, special: 0 };
+      }
+      special = parseFloat(rawRate.replace(',', '.'));
+      if (!isFinite(special) || special < 0) special = 0;
+      if (special > baseRate) special = baseRate;
+    }
+    var catalogTotal = baseRate * nights;
+    var charged = special * applyN + baseRate * (nights - applyN);
+    var disc = Math.max(0, catalogTotal - charged);
+    var label = 'خصم/إعفاء أدمن';
+    if (mode === 'free_all') label = 'حجز مجاني بالكامل';
+    else if (mode === 'free_nights' || special === 0) label = (applyN === 1 ? 'ليلة مجانية' : (applyN + ' ليالٍ مجانية'));
+    else label = 'سعر خاص على ' + applyN + (applyN === 1 ? ' ليلة' : ' ليالٍ');
+    return { disc: disc, label: label, applyN: applyN, special: special };
+  }
+
+  function quoteStayTotals(nights) {
+    if (!isQuotation || typeof collectQuoteLines !== 'function') return null;
+    var lines = collectQuoteLines();
+    if (!lines.length) return { total: 0, blended: 0, lines: [] };
+    var total = 0;
+    lines.forEach(function (ln) {
+      var rt = map[ln.room_id];
+      var rate = rt ? parseFloat(rt.price || '0') : 0;
+      if (!isFinite(rate) || rate < 0) rate = 0;
+      total += rate * Math.max(0, nights) * ln.qty;
+    });
+    var blended = nights > 0 ? (total / nights) : 0;
+    return { total: total, blended: blended, lines: lines };
+  }
+
   function syncStaySummary(skipDepositAutofill) {
     var nights = selectedNights();
     var rate = selectedRoomRate();
+    var quote = quoteStayTotals(nights);
     var base = rate * nights;
+    if (quote) {
+      base = quote.total;
+    }
+    var adminOv = adminOverrideDiscount(rate, nights);
+    var adminDisc = adminOv.disc || 0;
+    var afterAdmin = Math.max(0, base - adminDisc);
     var discPct = (companyDiscountPct > 0 ? companyDiscountPct : 0) + (tourismDiscountPct > 0 ? tourismDiscountPct : 0);
-    var discAmt = discPct > 0 ? (base * discPct / 100) : 0;
-    var total = Math.max(0, base - discAmt);
+    var discAmt = discPct > 0 ? (afterAdmin * discPct / 100) : 0;
+    var total = Math.max(0, afterAdmin - discAmt);
     var req = requiredAmount(total);
     writeRoomTypeAndLiveTotal(nights, rate, total);
+    if (quote && info) {
+      var bits = (quote.lines || []).map(function (ln) {
+        var rt = map[ln.room_id] || {};
+        var rateN = parseFloat(rt.price || '0') || 0;
+        var lineTotal = rateN * Math.max(0, nights) * ln.qty;
+        return '<div style="display:flex;justify-content:space-between;gap:0.75rem;padding:0.15rem 0">'
+          + '<span>' + (ln.label || 'شقة') + ' × ' + ln.qty + ' — ' + money(rateN) + ' د.ل/ليلة</span>'
+          + '<strong>' + money(lineTotal) + ' د.ل</strong></div>';
+      });
+      var detail = bits.length ? bits.join('') : '<span class="muted">أضف شقة للعرض</span>';
+      info.innerHTML = detail;
+      var reviewLines = document.getElementById('quote-review-lines');
+      if (reviewLines) reviewLines.innerHTML = detail;
+      var liveR = document.getElementById('live-rate');
+      if (liveR) {
+        liveR.textContent = (quote.lines || []).map(function (ln) {
+          var rt = map[ln.room_id] || {};
+          var rateN = parseFloat(rt.price || '0') || 0;
+          return (ln.label || 'شقة') + ' × ' + ln.qty + ' = ' + money(rateN);
+        }).join('  |  ');
+      }
+    }
+    var sameDayHint = document.getElementById('same-day-stay-hint');
+    if (sameDayHint && checkIn && checkOut) {
+      var isSame = !!(checkIn.value && checkOut.value && checkIn.value === checkOut.value);
+      sameDayHint.style.display = isSame ? 'block' : 'none';
+    }
     var hint = document.getElementById('stay-nights-hint');
-    if (hint) hint.textContent = '';
+    if (hint) {
+      if (earlyMorningExtraNight()) {
+        hint.hidden = false;
+        hint.style.display = 'block';
+        var dlH = Math.floor(previousNightDeadlineMinutes() / 60);
+        var dlM = previousNightDeadlineMinutes() % 60;
+        var dlLabel = pad2(dlH) + ':' + pad2(dlM);
+        hint.textContent = 'وصول قبل ' + dlLabel
+          + ' (حد ليلة سابقة قبل ' + (stayNightPolicy.cutoffLabel || '12:00')
+          + ') — تُحتسب ليلة إضافية ليوم التشغيل السابق.';
+      } else {
+        hint.hidden = true;
+        hint.style.display = 'none';
+        hint.textContent = '';
+      }
+    }
     if (nightsEl) nightsEl.textContent = formatStayUnits(nights);
     if (rateEl) rateEl.textContent = money(rate);
     if (totalEl) totalEl.textContent = money(total);
     if (requiredEl) requiredEl.textContent = money(req);
+    var freeAllMode = document.getElementById('override_mode_free_all');
+    var nightsOvInp = document.getElementById('override_apply_nights');
+    if (freeAllMode && freeAllMode.checked && nightsOvInp && nights > 0) {
+      nightsOvInp.value = String(Math.max(1, Math.round(nights)));
+    }
     var baseEl = document.getElementById('booking-base-total');
     var baseRow = document.getElementById('booking-base-row');
+    var adminRow = document.getElementById('booking-admin-override-row');
+    var adminLabel = document.getElementById('booking-admin-override-label');
+    var adminAmtEl = document.getElementById('booking-admin-override-amt');
     var discRow = document.getElementById('booking-discount-row');
     var discPctEl = document.getElementById('booking-discount-pct');
     var discAmtEl = document.getElementById('booking-discount-amt');
     var finalEl = document.getElementById('booking-final-total');
+    var ovHint = document.getElementById('override-live-hint');
     if (baseEl) baseEl.textContent = money(base) + ' د.ل';
     if (finalEl) finalEl.textContent = money(total) + ' د.ل';
+    var showBreak = (adminDisc > 0.0005) || (discAmt > 0.0005);
+    if (baseRow) baseRow.style.display = showBreak ? 'flex' : 'none';
+    if (adminRow) {
+      if (adminDisc > 0.0005) {
+        adminRow.style.display = 'flex';
+        if (adminLabel) adminLabel.textContent = adminOv.label || 'خصم/إعفاء أدمن';
+        if (adminAmtEl) adminAmtEl.textContent = '− ' + money(adminDisc) + ' د.ل';
+      } else {
+        adminRow.style.display = 'none';
+      }
+    }
+    if (ovHint) {
+      if (document.getElementById('admin_price_override') && document.getElementById('admin_price_override').checked) {
+        ovHint.textContent = (adminOv.label || '') + (adminDisc > 0.0005
+          ? (' — يخصم ' + money(adminDisc) + ' د.ل · المتبقي ' + money(total) + ' د.ل')
+          : ' — أدخل السعر أو عدد الليالي لرؤية الخصم');
+      } else {
+        ovHint.textContent = '';
+      }
+    }
     if (discRow) {
       if (discAmt > 0.0005) {
         discRow.style.display = 'flex';
-        if (baseRow) baseRow.style.display = 'flex';
         if (discPctEl) {
           discPctEl.textContent = money(discPct);
           var discLabel = discRow.querySelector('span');
@@ -1320,7 +2327,6 @@
         if (discAmtEl) discAmtEl.textContent = '− ' + money(discAmt) + ' د.ل';
       } else {
         discRow.style.display = 'none';
-        if (baseRow) baseRow.style.display = 'none';
       }
     }
     var cashPaid = cashPaidTotal();
@@ -1410,53 +2416,8 @@
     });
   }
   function loadCompanyAgreementPreview(companyId) {
-    var box = document.getElementById('company-agreement-preview');
-    var meta = document.getElementById('company-agreement-meta');
-    var chips = document.getElementById('company-agreement-chips');
-    var pendingHint = document.getElementById('agr-change-pending');
-    if (!box || !companyId) { hideAgreementPreview(); return; }
-    fetch('/admin/hotel/companies/' + encodeURIComponent(companyId) + '/agreement-preview', {
-      headers: { 'Accept': 'application/json' }
-    })
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        if (!data || !data.ok) { hideAgreementPreview(); return; }
-        agrPreviewServices = data.services || [];
-        agrPreviewCompanyId = String(data.company_id || companyId);
-        if (meta) {
-          meta.textContent = (data.company_name || '')
-            + ' · ' + (data.agreement_name || '')
-            + ' · السداد: ' + (data.payment_terms || '—')
-            + (parseFloat(data.commission_percent || 0) > 0
-              ? ' · عمولة ' + data.commission_percent + '%'
-              : '');
-        }
-        if (chips) {
-          chips.innerHTML = '';
-          agrPreviewServices.forEach(function (s) {
-            var el = document.createElement('div');
-            el.className = 'agr-chip ' + bearerClass(s.bearer);
-            var lim = '';
-            if (s.limit_amount) lim = ' · حد ' + s.limit_amount;
-            el.innerHTML = '<strong>' + (s.name_ar || s.code) + '</strong><br>'
-              + bearerLabel(s.bearer) + lim;
-            chips.appendChild(el);
-          });
-        }
-        if (pendingHint) {
-          var n = parseInt(data.pending_change_requests || 0, 10) || 0;
-          if (n > 0) {
-            pendingHint.hidden = false;
-            pendingHint.textContent = 'يوجد ' + n + ' طلب تعديل معلّق بانتظار موافقة الأدمن.';
-          } else {
-            pendingHint.hidden = true;
-            pendingHint.textContent = '';
-          }
-        }
-        renderAgrChangeItems(agrPreviewServices);
-        box.classList.add('is-open');
-      })
-      .catch(function () { hideAgreementPreview(); });
+    // آلية العقد التفصيلي أُلغيت — الفئات في مربع حساب الشركة هي المصدر
+    hideAgreementPreview();
   }
 
   (function bindAgrChangeRequest() {
@@ -1576,16 +2537,19 @@
           var cn = document.getElementById('company_name');
           var cphone = document.getElementById('company_contact_phone');
           var ccontact = document.getElementById('company_contact_name');
-          if (!isQuotation && !(cn && (cn.value || '').trim())) {
+          if (!(cn && (cn.value || '').trim())) {
             return stepFail('أدخل اسم الشركة أو اخترها من نتائج البحث.', cn);
           }
           if (!(cphone && (cphone.value || '').trim())) {
             return stepFail('أدخل رقم هاتف الشركة.', cphone);
           }
+          if (isQuotation && !(ccontact && (ccontact.value || '').trim())) {
+            return stepFail('أدخل اسم من يحجز. جواز السفر غير مطلوب في العرض.', ccontact);
+          }
           if (ccontact && cn && !(ccontact.value || '').trim()) {
             ccontact.value = (cn.value || '').trim();
           }
-        } else if (!isQuotation) {
+        } else {
           var gn = document.getElementById('guest_name');
           var gp = document.getElementById('guest_phone');
           if (!(gn && (gn.value || '').trim())) {
@@ -1602,8 +2566,14 @@
         return true;
       }
       if (n === 3) {
+        if (isQuotation && typeof syncQuoteLines === 'function') syncQuoteLines();
         var roomSel = document.getElementById('room_id');
-        if (roomSel && !(roomSel.value || '').trim()) {
+        if (isQuotation) {
+          var qLines = (typeof collectQuoteLines === 'function') ? collectQuoteLines() : [];
+          if (!qLines.length) {
+            return stepFail('أضف شقة واحدة على الأقل وحدد العدد.', document.querySelector('.quote-room'));
+          }
+        } else if (roomSel && !(roomSel.value || '').trim()) {
           return stepFail('اختر الشقة.', roomSel);
         }
         if (!checkIn || !(checkIn.value || '').trim()) {
@@ -1612,17 +2582,19 @@
         if (!checkOut || !(checkOut.value || '').trim()) {
           return stepFail('حدد تاريخ المغادرة.', checkOut);
         }
+        if (!isQuotation) {
         var adultsEl = document.getElementById('adults') || form.querySelector('input[name="adults"]');
         var adultsN = parseInt((adultsEl && adultsEl.value) || '', 10);
         if (!adultsEl || !isFinite(adultsN) || adultsN < 1) {
           return stepFail('أدخل عدد النزلاء (بالغون) يدوياً — لا يُفترض 1 تلقائياً.', adultsEl);
+        }
         }
         var nights = selectedNights();
         if (!nights) {
           return stepFail('وقت المغادرة يجب أن يكون بعد وقت الوصول — أو زد المدة إلى نصف ليلة على الأقل (حسب الإعداد).', checkOutTime || checkOut);
         }
         if (!syncRoomType(true)) {
-          return stepFail('الشقة بدون نوع غرفة.', roomSel);
+          return stepFail('الشقة بدون نوع شقة.', roomSel);
         }
         if (!isQuotation) {
           syncPaymentRequired();
@@ -1638,7 +2610,10 @@
             }
             if ((paid + fromWallet) + 0.001 < due) {
               return stepFail(
-                'أكمل الدفع (كاش و/أو مصرف و/أو من الرصيد) قبل المراجعة. المطلوب: ' + money(due) + ' د.ل',
+                'الحد الأدنى للدفع غير مكتمل. ' + prepaymentHintText(
+                  selectedRoomRate() * nights,
+                  due
+                ) + ' المدفوع الآن: ' + money(paid + fromWallet) + ' د.ل',
                 splitPayOn() ? depositCashEl : depositEl
               );
             }
@@ -1654,6 +2629,15 @@
               }
             } else if (paid > 0.0005 && payMethod && !payMethod.value) {
               return stepFail('اختر وسيلة الدفع.', payMethod);
+            }
+            syncBankProofUi();
+            if (bankDepositProofRequired()) {
+              if (!bankProofInput || !bankProofInput.files || !bankProofInput.files.length) {
+                return stepFail(
+                  'أرفق صورة إيصال التحويل / الإيداع المصرفي قبل المتابعة.',
+                  bankProofInput
+                );
+              }
             }
           }
         }
@@ -1707,11 +2691,27 @@
       });
     });
 
-    if (prevBtn) prevBtn.addEventListener('click', function () { showStep(step - 1); });
+    window.__bookingWizardShowStep = function (n) {
+      return showStep(n);
+    };
+
+    function adjacentStep(from, dir) {
+      var n = from + dir;
+      while (isQuotation && n === 2) n += dir;
+      return n;
+    }
+
+    if (prevBtn) prevBtn.addEventListener('click', function () { showStep(adjacentStep(step, -1)); });
     if (nextBtn) nextBtn.addEventListener('click', function () {
-      showStep(step + 1);
+      showStep(adjacentStep(step, 1));
     });
     form.addEventListener('submit', function (e) {
+      // تحقق وثائق النزلاء قبل أي فحص عام — وأرجع لخطوة النزلاء إن نقص شيء
+      if (!isQuotation && !validateStayingGuests()) {
+        e.preventDefault();
+        showStep(2);
+        return;
+      }
       // full check across steps before save
       var bad = null;
       var badStep = 1;
@@ -1769,6 +2769,14 @@
   syncSplitPayUi();
   if (useWalletEl) {
     useWalletEl.addEventListener('change', function () {
+      if (useWalletEl.dataset.locked === '1') {
+        useWalletEl.checked = true;
+        walletOptOut = false;
+        if (skipWalletEl) skipWalletEl.value = '';
+        return;
+      }
+      walletOptOut = !useWalletEl.checked;
+      if (skipWalletEl) skipWalletEl.value = walletOptOut ? '1' : '';
       walletUserEdited = false;
       syncWalletUi(false);
     });
@@ -1801,26 +2809,27 @@
   function ensureCheckoutAfterCheckin() {
     if (!checkIn || !checkOut || !checkIn.value) return;
     checkOut.min = checkIn.value;
-    if (selectedNights() > 0) return;
+    // لا تسمح بمغادرة قبل الوصول — الافتراضي ليلة واحدة (غداً) إن كان فارغاً أو أقدم
     if (!checkOut.value || checkOut.value < checkIn.value) {
-      checkOut.value = checkIn.value;
-    }
-    if (selectedNights() > 0) return;
-    var d = new Date(checkIn.value + 'T12:00:00');
-    d.setDate(d.getDate() + 1);
-    checkOut.value = localYmd(d);
-    if (checkOutTime && !(checkOutTime.value || '').trim()) {
-      checkOutTime.value = stayNightPolicy.defaultOut;
+      var d = new Date(checkIn.value + 'T12:00:00');
+      d.setDate(d.getDate() + 1);
+      checkOut.value = localYmd(d);
+      if (checkOutTime && !(checkOutTime.value || '').trim()) {
+        checkOutTime.value = stayNightPolicy.defaultOut;
+      }
     }
   }
 
   if (checkIn) {
     checkIn.addEventListener('change', function () {
-      if (checkInTime && checkIn.value === stayNightPolicy.today) {
-        var n = new Date();
-        checkInTime.value = pad2(n.getHours()) + ':' + pad2(n.getMinutes());
-      } else if (checkInTime && checkIn.value && checkIn.value !== stayNightPolicy.today) {
-        checkInTime.value = stayNightPolicy.defaultIn;
+      // لا تمسح وقت الوصول الذي أدخله الموظف — عيّن الافتراضي فقط إن كان فارغاً
+      if (checkInTime && !(checkInTime.value || '').trim()) {
+        if (checkIn.value === stayNightPolicy.today) {
+          var n = new Date();
+          checkInTime.value = pad2(n.getHours()) + ':' + pad2(n.getMinutes());
+        } else {
+          checkInTime.value = stayNightPolicy.defaultIn;
+        }
       }
       ensureCheckoutAfterCheckin();
       syncStaySummary();
@@ -1845,37 +2854,148 @@
   ensureCheckoutAfterCheckin();
   syncRoomType();
 
+  function guestDocFileInput(row) {
+    if (!row) return null;
+    return row.querySelector('.staying-guest-doc-file')
+      || row.querySelector('input[type="file"][name^="staying_guest_id_document"]')
+      || row.querySelector('input[name="staying_guest_id_document"]');
+  }
+
+  function clearStayingGuestErrors() {
+    var banner = document.getElementById('staying-guests-step-error');
+    if (banner) {
+      banner.hidden = true;
+      banner.textContent = '';
+    }
+    if (!guestsList) return;
+    guestsList.querySelectorAll('.guest-field-error').forEach(function (el) { el.remove(); });
+    guestsList.querySelectorAll('.is-invalid-field').forEach(function (el) {
+      el.classList.remove('is-invalid-field');
+    });
+    guestsList.querySelectorAll('.staying-guest-doc-wrap.is-doc-missing').forEach(function (el) {
+      el.classList.remove('is-doc-missing');
+    });
+  }
+
+  function showStayingGuestError(msg, inp) {
+    clearStayingGuestErrors();
+    var banner = document.getElementById('staying-guests-step-error');
+    if (banner) {
+      banner.hidden = false;
+      banner.textContent = msg;
+    }
+    if (inp) {
+      inp.classList.add('is-invalid-field');
+      var wrap = inp.closest('.staying-guest-doc-wrap') || inp.closest('div') || inp.parentElement;
+      if (wrap) {
+        if (wrap.classList && wrap.classList.contains('staying-guest-doc-wrap')) {
+          wrap.classList.add('is-doc-missing');
+        }
+        var err = document.createElement('p');
+        err.className = 'guest-field-error';
+        err.setAttribute('role', 'alert');
+        err.textContent = msg;
+        wrap.appendChild(err);
+      }
+      try {
+        if (typeof inp.scrollIntoView === 'function') {
+          inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        inp.focus();
+      } catch (e) {}
+    } else if (banner) {
+      try { banner.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e2) {}
+    }
+    alert(msg);
+    return false;
+  }
+
   function validateStayingGuests() {
     if (!guestsList) return true;
+    clearStayingGuestErrors();
     var rows = guestsList.querySelectorAll('.staying-guest-row');
     var count = 0;
     for (var ri = 0; ri < rows.length; ri++) {
       var row = rows[ri];
-      var name = ((row.querySelector('input[name="staying_guest_name"]') || {}).value || '').trim();
-      var idNum = ((row.querySelector('input[name="staying_guest_id_number"]') || {}).value || '').trim();
-      var idType = ((row.querySelector('select[name="staying_guest_id_type"]') || {}).value || '').trim();
-      var nat = ((row.querySelector('input[name="staying_guest_nationality"]') || {}).value || '').trim();
-      var phone = ((row.querySelector('input[name="staying_guest_phone"]') || {}).value || '').trim();
-      var addr = ((row.querySelector('input[name="staying_guest_address"]') || {}).value || '').trim();
-      var fileInp = row.querySelector('input[name="staying_guest_id_document"]');
-      var hasFile = fileInp && fileInp.files && fileInp.files.length > 0;
-      var hasAny = name || idNum || idType || nat || phone || addr || hasFile;
+      var nameInp = row.querySelector('input[name="staying_guest_name"]');
+      var idNumInp = row.querySelector('input[name="staying_guest_id_number"]');
+      var idTypeSel = row.querySelector('select[name="staying_guest_id_type"]');
+      var natInp = row.querySelector('input[name="staying_guest_nationality"]');
+      var phoneInp = row.querySelector('input[name="staying_guest_phone"]');
+      var addrInp = row.querySelector('input[name="staying_guest_address"]');
+      var fileInp = guestDocFileInput(row);
+      var name = ((nameInp || {}).value || '').trim();
+      var idNum = ((idNumInp || {}).value || '').trim();
+      var idType = ((idTypeSel || {}).value || '').trim();
+      var nat = ((natInp || {}).value || '').trim();
+      var phone = ((phoneInp || {}).value || '').trim();
+      var addr = ((addrInp || {}).value || '').trim();
+      var hasFile = !!(fileInp && fileInp.files && fileInp.files.length > 0);
+      // الجنسية لها قيمة افتراضية — لا تُحسب وحدها كصف مكتمل
+      var hasAny = name || idNum || idType || phone || addr || hasFile;
       if (!hasAny) continue;
       count++;
       var label = 'نزيل ' + count;
-      if (!name) { alert(label + ': الاسم الكامل مطلوب.'); return false; }
-      if (!idNum) { alert(label + ' (' + name + '): رقم الهوية / الجواز مطلوب.'); return false; }
-      if (!idType) { alert(label + ' (' + name + '): نوع الوثيقة مطلوب.'); return false; }
-      if (!nat) { alert(label + ' (' + name + '): الجنسية مطلوبة.'); return false; }
-      if (!phone) { alert(label + ' (' + name + '): الهاتف مطلوب.'); return false; }
-      if (!addr) { alert(label + ' (' + name + '): قادم من مطلوب.'); return false; }
-      if (!hasFile) { alert(label + ' (' + name + '): إرفاق صورة/مسح الوثيقة مطلوب.'); return false; }
+      if (!name) {
+        return showStayingGuestError(
+          'لا يمكن الانتقال — ' + label + ': الاسم الكامل مطلوب.',
+          nameInp
+        );
+      }
+      if (!idNum) {
+        return showStayingGuestError(
+          'لا يمكن الانتقال — ' + label + ' (' + name + '): رقم الهوية / الجواز مطلوب.',
+          idNumInp
+        );
+      }
+      if (!idType) {
+        return showStayingGuestError(
+          'لا يمكن الانتقال — ' + label + ' (' + name + '): نوع الوثيقة مطلوب.',
+          idTypeSel
+        );
+      }
+      if (!nat) {
+        var natVisible = row.querySelector('[data-combobox-input]') || natInp;
+        return showStayingGuestError(
+          'لا يمكن الانتقال — ' + label + ' (' + name + '): الجنسية مطلوبة.',
+          natVisible
+        );
+      }
+      if (!phone) {
+        return showStayingGuestError(
+          'لا يمكن الانتقال — ' + label + ' (' + name + '): الهاتف مطلوب.',
+          phoneInp
+        );
+      }
+      if (!addr) {
+        return showStayingGuestError(
+          'لا يمكن الانتقال — ' + label + ' (' + name + '): حقل «قادم من» مطلوب.',
+          addrInp
+        );
+      }
+      if (!hasFile) {
+        return showStayingGuestError(
+          'لا يمكن الانتقال للخطوة التالية — ' + label + ' (' + name + '): لم يتم إرفاق صورة/مسح الوثيقة. أرفق الملف أولاً ثم اضغط «التالي».',
+          fileInp
+        );
+      }
     }
     if (!count) {
-      alert('أدخل نزيلاً واحداً على الأقل في الشقة مع بياناته كاملة.');
-      return false;
+      return showStayingGuestError(
+        'أدخل نزيلاً واحداً على الأقل مع بياناته كاملة وإرفاق صورة/مسح الوثيقة.',
+        null
+      );
     }
     return true;
+  }
+
+  if (guestsList) {
+    guestsList.addEventListener('change', function (e) {
+      var t = e.target;
+      if (t && t.classList && t.classList.contains('staying-guest-doc-file') && t.files && t.files.length) {
+        clearStayingGuestErrors();
+      }
+    });
   }
 
   form.addEventListener('submit', function (e) {
@@ -1887,9 +3007,14 @@
     }
     syncBookingPayerField();
     syncPaymentRequired();
+    syncBankProofUi();
+    if (!assertBankDepositProofOrAlert()) {
+      e.preventDefault();
+      return;
+    }
     if (!syncRoomType(true)) {
       e.preventDefault();
-      alert('الشقة بدون نوع غرفة.');
+      alert('الشقة بدون نوع شقة.');
       return;
     }
     var nights = selectedNights();
@@ -1903,13 +3028,19 @@
     guestNames.forEach(function (inp) {
       if ((inp.value || '').trim()) hasGuest = true;
     });
-    if (!isQuotation && !validateStayingGuests()) {
+    if (!isQuotation && !hasGuest) {
       e.preventDefault();
+      if (typeof window.__bookingWizardShowStep === 'function') {
+        window.__bookingWizardShowStep(2);
+      }
+      alert('أدخل اسم نزيل واحد على الأقل في الشقة (قسم النزلاء المقيمون).');
       return;
     }
-    if (!hasGuest && isQuotation) {
+    if (!isQuotation && !validateStayingGuests()) {
       e.preventDefault();
-      alert('أدخل اسم نزيل واحد على الأقل في الشقة (قسم النزلاء المقيمون).');
+      if (typeof window.__bookingWizardShowStep === 'function') {
+        window.__bookingWizardShowStep(2);
+      }
       return;
     }
     if (!isQuotation && chargeToCompanyEnabled()) {
@@ -1956,10 +3087,12 @@
       }
       if ((paid + fromWallet) + 0.001 < due) {
         e.preventDefault();
-        var msg = currentGuestType() === 'INDIVIDUAL'
-          ? ('حجز الأفراد يتطلب دفعاً مقدّماً كاملاً: ' + money(due) + ' د.ل (نقداً و/أو من الرصيد)')
-          : ('يجب تغطية ' + money(due) + ' د.ل على الأقل نقداً و/أو من الرصيد (' + effectivePrepPct() + '%).');
-        alert(msg);
+        alert(
+          'الحد الأدنى للدفع غير مكتمل. ' + prepaymentHintText(
+            selectedRoomRate() * nights,
+            due
+          ) + ' المدفوع الآن: ' + money(paid + fromWallet) + ' د.ل'
+        );
         return;
       }
       if (splitPayOn()) {
@@ -1980,7 +3113,196 @@
       }
       // الدفع بالكامل من الرصيد: لا حاجة لوسيلة دفع نقدية/مصرفية
     }
+    var priceOv = document.getElementById('admin_price_override');
+    if (priceOv && priceOv.checked && !isQuotation) {
+      var mode = adminOverrideMode();
+      var ovNights = document.getElementById('override_apply_nights');
+      var ovRate = document.getElementById('override_nightly_rate');
+      var ovCode = document.getElementById('price_override_otp');
+      var stayN = selectedNights();
+      if (!mode) {
+        e.preventDefault();
+        alert('اختر نوع الخصم/الإعفاء، أو ألغِ خيار خصم الأدمن.');
+        return;
+      }
+      var applyN = parseInt(String((ovNights && ovNights.value) || ''), 10);
+      if (mode === 'free_all') applyN = stayN;
+      if (!(stayN > 0)) {
+        e.preventDefault();
+        alert('حدد تواريخ الإقامة أولاً قبل تطبيق خصم الأدمن.');
+        return;
+      }
+      if (!(isFinite(applyN) && applyN >= 1 && applyN <= stayN)) {
+        e.preventDefault();
+        alert('عدد الليالي المشمولة يجب أن يكون بين 1 و ' + stayN + '.');
+        if (ovNights) ovNights.focus();
+        return;
+      }
+      if (mode === 'special') {
+        var ovVal = parseFloat(String((ovRate && ovRate.value) || '').replace(',', '.'));
+        if (!(isFinite(ovVal) && ovVal >= 0)) {
+          e.preventDefault();
+          alert('أدخل السعر الخاص لليلة (أو 0 للإعفاء) أو ألغِ خيار خصم الأدمن.');
+          if (ovRate) ovRate.focus();
+          return;
+        }
+      }
+      {% if not pos_is_admin(request) %}
+      if ({{ 'true' if hotel_price_override_otp_required|default(true) else 'false' }} && !(ovCode && /^\d{6}$/.test(String(ovCode.value || '').trim()))) {
+        e.preventDefault();
+        alert('أدخل رمز موافقة الأدمن المكوّن من 6 أرقام، أو اطلب إرسال الرمز أولاً.');
+        if (ovCode) ovCode.focus();
+        return;
+      }
+      {% endif %}
+    }
   });
+
+  (function setupAdminPriceOverride() {
+    var chk = document.getElementById('admin_price_override');
+    var fields = document.getElementById('admin-price-override-fields');
+    var btn = document.getElementById('request-price-otp-btn');
+    var statusEl = document.getElementById('price-otp-status');
+    var ovInp = document.getElementById('override_nightly_rate');
+    var nightsInp = document.getElementById('override_apply_nights');
+    var rateWrap = document.getElementById('override-rate-wrap');
+    var nightsWrap = document.getElementById('override-apply-nights-wrap');
+    function syncModeUi() {
+      var mode = adminOverrideMode();
+      var stayN = selectedNights() || 1;
+      if (nightsInp && mode === 'free_all') {
+        nightsInp.value = String(Math.max(1, stayN));
+        nightsInp.readOnly = true;
+      } else if (nightsInp) {
+        nightsInp.readOnly = false;
+      }
+      if (rateWrap) rateWrap.style.display = (mode === 'special') ? '' : 'none';
+      if (nightsWrap) nightsWrap.style.opacity = (mode === 'free_all') ? '0.75' : '1';
+      if (ovInp && mode && mode !== 'special') {
+        ovInp.value = '0';
+      }
+    }
+    function syncOv() {
+      if (!fields) return;
+      fields.style.display = (chk && chk.checked) ? 'block' : 'none';
+      syncModeUi();
+      if (typeof syncStaySummary === 'function') syncStaySummary(true);
+    }
+    if (chk) {
+      if (!chk.checked) {
+        document.querySelectorAll('input[name="override_mode"]').forEach(function (r) {
+          r.checked = false;
+        });
+        if (nightsInp) nightsInp.value = '';
+        if (ovInp) ovInp.value = '';
+      }
+      chk.addEventListener('change', syncOv);
+      syncOv();
+    }
+    document.querySelectorAll('input[name="override_mode"]').forEach(function (r) {
+      r.addEventListener('change', function () {
+        syncModeUi();
+        if (typeof syncStaySummary === 'function') syncStaySummary(true);
+      });
+    });
+    if (ovInp) {
+      ovInp.addEventListener('input', function () {
+        if (typeof syncStaySummary === 'function') syncStaySummary(true);
+      });
+    }
+    if (nightsInp) {
+      nightsInp.addEventListener('input', function () {
+        if (typeof syncStaySummary === 'function') syncStaySummary(true);
+      });
+    }
+    if (btn) {
+      btn.addEventListener('click', function () {
+        var roomId = sel && sel.value;
+        var ci = checkIn && checkIn.value;
+        var co = checkOut && checkOut.value;
+        var mode = adminOverrideMode();
+        var rate = ovInp && ovInp.value;
+        var applyN = nightsInp && nightsInp.value;
+        if (!roomId) { alert('اختر الشقة أولاً.'); return; }
+        if (!ci || !co) { alert('حدد تواريخ الوصول والمغادرة أولاً.'); return; }
+        if (mode === 'special' && !(parseFloat(String(rate || '').replace(',', '.')) >= 0)) {
+          alert('أدخل السعر الخاص لليلة (يمكن 0).');
+          if (ovInp) ovInp.focus();
+          return;
+        }
+        if (mode !== 'special') rate = '0';
+        btn.disabled = true;
+        if (statusEl) statusEl.textContent = 'جاري إرسال طلب الموافقة…';
+        var fd = new FormData();
+        fd.append('room_id', roomId);
+        fd.append('check_in', ci);
+        fd.append('check_out', co);
+        fd.append('override_nightly_rate', rate);
+        fd.append('override_mode', mode);
+        fd.append('override_apply_nights', applyN || '1');
+        if (checkInTime && checkInTime.value) fd.append('check_in_time', checkInTime.value);
+        if (checkOutTime && checkOutTime.value) fd.append('check_out_time', checkOutTime.value);
+        var csrf = form && form.querySelector('input[name="csrf_token"]');
+        if (csrf) fd.append('csrf_token', csrf.value);
+        fetch('/admin/hotel/bookings/price-override-otp/request', {
+          method: 'POST',
+          body: fd,
+          headers: { 'Accept': 'application/json' },
+          credentials: 'same-origin'
+        }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+          .then(function (res) {
+            btn.disabled = false;
+            if (!res.j || !res.j.ok) {
+              var err = (res.j && res.j.error) || 'تعذّر إرسال طلب الموافقة.';
+              if (statusEl) statusEl.textContent = err;
+              alert(err);
+              return;
+            }
+            if (statusEl) statusEl.textContent = res.j.message || 'تم إرسال الرمز.';
+            if (res.j.admin_bypass) {
+              alert(res.j.message || 'يمكنك حفظ الحجز مباشرة كمدير نظام.');
+            } else {
+              alert(res.j.message || 'تم إرسال الرمز لواتساب الأدمن.');
+              var codeInp = document.getElementById('price_override_otp');
+              if (codeInp) codeInp.focus();
+            }
+            if (typeof syncStaySummary === 'function') syncStaySummary(true);
+          })
+          .catch(function () {
+            btn.disabled = false;
+            if (statusEl) statusEl.textContent = 'تعذّر الاتصال بالخادم.';
+          });
+      });
+    }
+  })();
+
+  if (form) {
+    form.addEventListener('input', scheduleDraftSave);
+    form.addEventListener('change', scheduleDraftSave);
+    form.addEventListener('submit', function () {
+      try {
+        sessionStorage.setItem('hotel_form_draft_clear_key', draftStorageKey);
+        saveDraftNow();
+      } catch (e) {}
+    });
+  }
+  if (discardDraftLink) {
+    discardDraftLink.addEventListener('click', function () {
+      clearLocalDraft();
+      try { sessionStorage.removeItem('hotel_form_draft_clear_key'); } catch (e) {}
+    });
+  }
+  if (!guestsList) {
+    var localOnly = readLocalDraft();
+    if (!hasServerDraft && localOnly && localOnly.fields) {
+      applyLocalDraftFields(localOnly.fields);
+      if (draftHasContent(localOnly)) showDraftBanner(true);
+    } else if (hasServerDraft) {
+      showDraftBanner(false);
+      saveDraftNow();
+    }
+    if (typeof rebuildQuoteLines === 'function') rebuildQuoteLines();
+  }
 })();
 </script>
 {% endblock %}

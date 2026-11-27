@@ -1,8 +1,20 @@
-﻿{% extends "base.html" %}
+{% extends "base.html" %}
 {% set is_quotation = booking.record_kind.value == 'QUOTATION' %}
 {% block title %}{% if is_quotation %}عرض {{ booking.reference }}{% else %}حجز {{ booking.reference }}{% endif %}{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="/static/hotel_dashboard.css?v=44" />
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=51" />
+<script>
+(function () {
+  try {
+    var q = location.search || '';
+    var clearKey = sessionStorage.getItem('hotel_form_draft_clear_key');
+    if (clearKey && (/[?&]saved=/.test(q) || /[?&]saved=created/.test(q))) {
+      localStorage.removeItem(clearKey);
+      sessionStorage.removeItem('hotel_form_draft_clear_key');
+    }
+  } catch (e) {}
+})();
+</script>
 <script>
 (function () {
   var inited = false;
@@ -17,6 +29,8 @@
     if (card.classList.contains("booking-detail-lifecycle")) return;
     if (card.classList.contains("booking-detail-action-bar")) return;
     if (card.classList.contains("alert")) return;
+    // نماذج القبض/الصرف أزرار أساسية — تبقى ظاهرة وليست داخل طيّة
+    if (card.id === "create-receipt-voucher" || card.id === "create-disbursement-voucher") return;
     card.dataset.bdDone = "1";
     var forceOpen = card.hasAttribute("data-bd-open");
     var title = (card.getAttribute("data-bd-title") || "").trim();
@@ -63,6 +77,19 @@
       if (other) {
         var od = other.tagName === "DETAILS" ? other : other.closest("details.bd-collapse");
         if (od && od !== d) od.open = false;
+      }
+      // إبراز النموذج بعد العكس أو الضغط من أعلى الصفحة
+      try {
+        el.classList.add("booking-detail-action-card--focus");
+        window.setTimeout(function () {
+          try { el.classList.remove("booking-detail-action-card--focus"); } catch (e2) {}
+        }, 2600);
+      } catch (e3) {}
+      var firstInput = el.querySelector("input:not([type=hidden]), select, textarea");
+      if (firstInput) {
+        try { firstInput.focus({ preventScroll: true }); } catch (e4) {
+          try { firstInput.focus(); } catch (e5) {}
+        }
       }
     }
     try { el.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) {}
@@ -112,11 +139,31 @@
       <div class="booking-detail-hero__nav">
         {% if is_quotation %}
         <a class="btn btn-sm" href="/admin/hotel/quotations">← عروض الشركات</a>
+        <a class="btn btn-sm btn-primary" href="/admin/hotel/bookings/{{ booking.id }}/quotation-sheet?print=1" target="_blank" rel="noopener">طباعة / PDF</a>
+        <a class="btn btn-sm" href="/admin/hotel/bookings/{{ booking.id }}/quotation-sheet?share=whatsapp" target="_blank" rel="noopener" style="background:#ecfdf5;border-color:#86efac;color:#166534">واتساب</a>
         {% else %}
         <a class="btn btn-sm" href="/admin/hotel/bookings">← القائمة</a>
         {% endif %}
         <a class="btn btn-sm" href="/hotel/settle">تسوية الغرف</a>
-        {% if booking.room_id and room_charges %}
+        {% if booking.room_id and stale_room_charge_count|default(0) > 0 and can_repair_room_charges|default(false) %}
+        <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-stale" style="margin:0;display:inline"
+              onsubmit="return confirm('فصل {{ stale_room_charge_count }} فاتورة قديمة عن هذا الحجز؟\nالمسوّاة منها يُزال ربطها بالحجز فقط دون إلغاء التسوية.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+          <button type="submit" class="btn btn-sm" style="background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:700">
+            ⚠ إصلاح وجبات قديمة ({{ stale_room_charge_count }})
+          </button>
+        </form>
+        {% endif %}
+        {% if booking.room_id and can_repair_room_charges|default(false) and (folio_pos_count|default(0) > 0) %}
+        <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-all-pos" style="margin:0;display:inline"
+              onsubmit="return confirm('فصل كل فواتير المطعم عن هذا الحجز؟\nستُزال من كشف الحساب ولن تُعاد تلقائياً.\nاستخدم هذا إذا كانت الوجبات لنزيل سابق أو رُبطت خطأ (مثل عشرات الفواتير في نفس الدقيقة).');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+          <button type="submit" class="btn btn-sm" style="background:#fff7ed;border-color:#fb923c;color:#9a3412;font-weight:700">
+            ⚠ فصل كل وجبات المطعم عن الحجز ({{ folio_pos_count }})
+          </button>
+        </form>
+        {% endif %}
+        {% if booking.room_id and (room_charges or folio_pos_rows|default([])) %}
         <a class="btn btn-sm btn-primary" href="/hotel/settle/room/{{ booking.room_id }}">تسوية الشقة</a>
         {% endif %}
       </div>
@@ -124,6 +171,17 @@
       <div class="booking-detail-hero__actions">
         {% if booking.booking_status.value in ('PENDING', 'CONFIRMED', 'CHECKED_IN') %}
         <a class="btn btn-primary" href="#create-receipt-voucher" data-bd-panel="create-receipt-voucher" style="background:#15803d;border-color:#166534">＋ إنشاء إيصال قبض</a>
+        {% endif %}
+        {% if booking.booking_status.value == 'CHECKED_IN' and booking.room_id and folio_scope|default('all') != 'restaurant' %}
+        <a class="btn" href="/laundry?room_id={{ booking.room_id }}&amp;back=/admin/hotel/bookings/{{ booking.id }}" style="background:#ecfdf5;border-color:#5eead4;color:#0f766e">＋ طلب مغسلة</a>
+        <a class="btn" href="#booking-other-purchase" data-bd-panel="booking-other-purchase" style="background:#eff6ff;border-color:#93c5fd;color:#1d4ed8">＋ مشتريات / خدمة أخرى</a>
+        {% endif %}
+        {% if guest_account.amount_credit|default(0)|float > 0.0005 %}
+        <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/credit-to-wallet" style="display:inline;margin:0"
+              onsubmit="return confirm('ترحيل رصيد الحجز ({{ '%.3f'|format(guest_account.amount_credit) }} د.ل) إلى محفظة العميل؟\nبعدها يمكن استخدامه على حجز آخر (مثل الشقة الصحيحة).');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+          <button class="btn" type="submit" style="background:#047857;border-color:#065f46;color:#fff">↗ ترحيل الرصيد → المحفظة</button>
+        </form>
         {% endif %}
         <a class="btn" href="#create-disbursement-voucher" data-bd-panel="create-disbursement-voucher" style="background:#fff7ed;border-color:#fdba74;color:#9a3412">＋ إنشاء إيصال صرف</a>
         <label class="muted" style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.88rem;cursor:pointer;user-select:none">
@@ -138,6 +196,21 @@
         {% else %}
         <a class="btn booking-detail-btn-print" id="booking-print-receipt"
            href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt" target="_blank" rel="noopener">🖨 طباعة إيصال القبض</a>
+        {% endif %}
+        {% if booking.company_customer_id %}
+        <a class="btn booking-detail-btn-print"
+           href="/admin/customers/{{ booking.company_customer_id }}#party-final-invoice"
+           style="background:#f0fdfa;border-color:#0f766e;color:#0f766e">فواتير الشركة المجمّعة</a>
+        {% elif booking.customer_id %}
+        <a class="btn booking-detail-btn-print"
+           href="/admin/customers/{{ booking.customer_id }}#party-final-invoice"
+           style="background:#f0fdfa;border-color:#0f766e;color:#0f766e">فواتير العميل المجمّعة</a>
+        {% endif %}
+        {% if booking.company_customer_id or booking.customer_id %}
+        <a class="btn booking-detail-btn-print"
+           href="/admin/customers/{{ booking.company_customer_id or booking.customer_id }}/party-invoice?filter_mode=booking&booking_id={{ booking.id }}"
+           target="_blank" rel="noopener"
+           style="background:#fff;border-color:#0f766e;color:#0f766e">🖨 فاتورة هذا الحجز ضمن الاسم</a>
         {% endif %}
         {% if hotel_whatsapp_send_url|default('') %}
         {% with wa_booking_id=booking.id, wa_send_url=hotel_whatsapp_send_url, wa_phone=hotel_whatsapp_receipt_phone|default(''), wa_layout='toolbar' %}
@@ -177,19 +250,19 @@
       <div class="booking-detail-room-plate" title="رقم الشقة">
         <span class="booking-detail-room-plate__label">الشقة</span>
         <span class="booking-detail-room-plate__num" dir="ltr">#{{ booking.room.number }}</span>
-        {# لا نُظهر «غرفة 104» / «شقة 104» تحت الرقم — تكرار بلا قيمة (الفندق كله شقق) #}
+        {# لا نُظهر «شقة 104» / «شقة 104» تحت الرقم — تكرار بلا قيمة (الفندق كله شقق) #}
         {% set _unit_name = (booking.room.name_ar or '')|trim %}
         {% set _unit_num = (booking.room.number or '')|trim %}
         {% set _name_is_generic = (
           not _unit_name
           or _unit_name == _unit_num
           or _unit_name == ('غرفة ' ~ _unit_num)
-          or _unit_name == ('غرفة' ~ _unit_num)
+          or _unit_name == ('شقة' ~ _unit_num)
           or _unit_name == ('شقة ' ~ _unit_num)
           or _unit_name == ('شقة' ~ _unit_num)
         ) %}
         {% if _unit_name and not _name_is_generic %}
-        <span class="booking-detail-room-plate__name">{{ _unit_name|replace('غرفة', 'شقة', 1) }}</span>
+        <span class="booking-detail-room-plate__name">{{ _unit_name|replace('شقة', 'شقة', 1) }}</span>
         {% endif %}
       </div>
       {% else %}
@@ -223,19 +296,30 @@
           {% endif %}
           <h1 class="booking-detail-hero__party-name">
             {% if party_is_company %}🏢{% else %}👤{% endif %}
-            {{ party_name }}
+            {% if party_is_company %}
+              {{ booking.company_name or party_name }}
+            {% else %}
+              {{ guest_shown }}
+            {% endif %}
           </h1>
+          {% if party_is_company %}
+          <p class="booking-detail-hero__subline" style="margin:0.15rem 0 0;font-size:0.95rem;font-weight:700;color:#0f172a">
+            النزيل: {{ guest_shown }}
+          </p>
+          {% elif booking.company_name or booking.company_customer_id %}
+          <p class="booking-detail-hero__subline" style="margin:0.15rem 0 0;font-size:0.95rem;font-weight:700;color:#1e40af">
+            الشركة: {{ booking.company_name or 'مرتبط بشركة' }}
+          </p>
+          {% endif %}
           {% if hero_phone %}
           <a class="booking-detail-hero__phone" dir="ltr" href="tel:{{ hero_phone }}">{{ hero_phone }}</a>
           {% endif %}
           <span class="booking-detail-hero__meta">
             {% if party_is_company %}
-            <span class="muted">النزيل المقيم:</span>
-            <strong>{{ guest_shown }}</strong>
             {% if booking.company_contact_name and booking.company_contact_name != guest_shown %}
-            <span class="muted"> · مسؤول الحجز: {{ booking.company_contact_name }}</span>
-            {% endif %}
+            <span class="muted">مسؤول الحجز: {{ booking.company_contact_name }}</span>
             <span class="booking-detail-hero__dot">·</span>
+            {% endif %}
             {% elif primary_guest and booking.guest_name and primary_guest.full_name != booking.guest_name %}
             <span class="muted">الحاجز:</span>
             <strong>{{ booking.guest_name }}</strong>
@@ -244,7 +328,7 @@
             {% endif %}
             {% if is_quotation %}عرض سعر{% else %}حجز{% endif %}
             <span dir="ltr">{{ booking.reference }}</span>
-            · {{ booking.check_in }} → {{ booking.check_out }}
+            · <span dir="ltr">{{ booking.check_in }}{% if booking.check_in_time %} {{ booking.check_in_time }}{% endif %} → {{ booking.check_out }}{% if booking.check_out_time %} {{ booking.check_out_time }}{% endif %}</span>
             <span class="booking-detail-hero__nights">{{ booking.nights }} ليلة</span>
           </span>
         </div>
@@ -270,33 +354,19 @@
           {% if folio %}
           {% set _badge_acc = folio_display_guest if folio_display_guest is defined and folio_display_guest else none %}
           {% set _badge_bal = _badge_acc.balance if _badge_acc else folio.balance %}
-          {% if folio_scope|default('all') == 'all' and folio_slices and guest_account is defined %}
+          {# الشارة الأولى دائماً: المتبقي الكلي الموحّد (إقامة+مطعم+خدمات) — لا مطالبة مجزّأة #}
+          {% if guest_account is defined and guest_account %}
           <span class="booking-detail-badge booking-detail-badge--status" style="background:{% if guest_account.amount_due > 0.0005 %}#fff7ed{% elif guest_account.amount_credit > 0.0005 %}#ecfdf5{% else %}#f1f5f9{% endif %};color:{% if guest_account.amount_due > 0.0005 %}#b45309{% elif guest_account.amount_credit > 0.0005 %}#047857{% else %}#475569{% endif %}">
-            {% if guest_account.amount_due > 0.0005 %}مستحقات: {{ guest_account.amount_due }} د.ل{% elif guest_account.amount_credit > 0.0005 %}رصيد للنزيل: {{ guest_account.amount_credit }} د.ل{% else %}خالص{% endif %}
-          </span>
-          {% if folio_slices.restaurant.total > 0 %}
-          <span class="booking-detail-badge booking-detail-badge--status" style="background:{% if folio_slices.restaurant.balance > 0 %}#fef2f2{% else %}#f1f5f9{% endif %};color:{% if folio_slices.restaurant.balance > 0 %}#b91c1c{% else %}#475569{% endif %}">
-            مطعم {% if folio_slices.restaurant.balance > 0 %}مستحقات: {{ folio_slices.restaurant.balance }} د.ل{% else %}خالص{% endif %}
+            {% if guest_account.amount_due > 0.0005 %}المتبقي الكلي: {{ guest_account.amount_due }} د.ل{% elif guest_account.amount_credit > 0.0005 %}رصيد للنزيل: {{ guest_account.amount_credit }} د.ل{% else %}خالص كلياً{% endif %}
           </span>
           {% endif %}
-          {% elif folio_scope|default('all') == 'all' and folio_slices %}
-          <span class="booking-detail-badge booking-detail-badge--status" style="background:{% if folio_slices.hotel.balance > 0 %}#fff7ed{% elif folio_slices.hotel.balance < 0 %}#ecfdf5{% else %}#f1f5f9{% endif %};color:{% if folio_slices.hotel.balance > 0 %}#b45309{% elif folio_slices.hotel.balance < 0 %}#047857{% else %}#475569{% endif %}">
-            {% if folio_slices.hotel.balance > 0 %}مستحقات الفندق: {{ folio_slices.hotel.balance }} د.ل{% elif folio_slices.hotel.balance < 0 %}رصيد للنزيل: {{ 0 - folio_slices.hotel.balance }} د.ل{% else %}فندق — خالص{% endif %}
+          {% if folio_slices and folio_slices.restaurant.total > 0.0005 %}
+          <span class="booking-detail-badge booking-detail-badge--status" style="background:{% if folio_slices.restaurant.balance > 0 %}#fef2f2{% else %}#f1f5f9{% endif %};color:{% if folio_slices.restaurant.balance > 0 %}#b91c1c{% else %}#475569{% endif %}" title="ضمن الإجمالي الكلي — للإيضاح فقط">
+            منها مطعم {% if folio_slices.restaurant.balance > 0 %}{{ folio_slices.restaurant.balance }} د.ل{% else %}خالص{% endif %}
           </span>
-          {% if folio_slices.restaurant.total > 0 %}
-          <span class="booking-detail-badge booking-detail-badge--status" style="background:{% if folio_slices.restaurant.balance > 0 %}#fef2f2{% else %}#f1f5f9{% endif %};color:{% if folio_slices.restaurant.balance > 0 %}#b91c1c{% else %}#475569{% endif %}">
-            مطعم {% if folio_slices.restaurant.balance > 0 %}{{ folio_slices.restaurant.balance }}{% else %}خالص{% endif %}
-          </span>
-          {% endif %}
-          {% elif folio_scope|default('all') == 'hotel' and folio_slices and folio_slices.restaurant.total > 0.0005 and guest_account is defined %}
-          <span class="booking-detail-badge booking-detail-badge--status" style="background:{% if guest_account.amount_due > 0.0005 %}#fff7ed{% elif guest_account.amount_credit > 0.0005 %}#ecfdf5{% else %}#f1f5f9{% endif %};color:{% if guest_account.amount_due > 0.0005 %}#b45309{% elif guest_account.amount_credit > 0.0005 %}#047857{% else %}#475569{% endif %}">
-            {% if guest_account.amount_due > 0.0005 %}مستحقات (إقامة+مطعم): {{ guest_account.amount_due }} د.ل{% elif guest_account.amount_credit > 0.0005 %}رصيد للنزيل: {{ guest_account.amount_credit }} د.ل{% else %}خالص (إقامة+مطعم){% endif %}
-          </span>
-          {% else %}
+          {% elif folio_scope|default('all') == 'hotel' and not (guest_account is defined and guest_account and guest_account.amount_due > 0.0005) %}
           <span class="booking-detail-badge booking-detail-badge--status" style="background:{% if _badge_bal > 0 %}#fff7ed{% elif _badge_bal < 0 %}#ecfdf5{% else %}#f1f5f9{% endif %};color:{% if _badge_bal > 0 %}#b45309{% elif _badge_bal < 0 %}#047857{% else %}#475569{% endif %}">
-            {% if folio_scope|default('all') == 'restaurant' %}مطعم — {% elif folio_scope|default('all') == 'hotel' %}{% endif %}{% if _badge_bal > 0 %}{% if folio_scope|default('all') == 'hotel' %}مستحقات الفندق: {{ _badge_bal }} د.ل{% else %}المطلوب: {{ _badge_bal }} د.ل{% endif %}
-            {% elif _badge_bal < 0 %}رصيد للنزيل: {{ (0 - _badge_bal) }} د.ل
-            {% else %}{% if folio_scope|default('all') == 'hotel' %}فندق — {% elif folio_scope|default('all') == 'restaurant' %}مطعم — {% endif %}خالص{% endif %}
+            {% if _badge_bal > 0 %}مستحقات الفندق: {{ _badge_bal }} د.ل{% elif _badge_bal < 0 %}رصيد: {{ (0 - _badge_bal) }} د.ل{% else %}فندق — خالص{% endif %}
           </span>
           {% endif %}
           {% endif %}
@@ -314,6 +384,67 @@
           {% endif %}
         </div>
       </div>
+    </div>
+
+    {# ملخص مالي موحّد — الإجمالي الكلي يشمل إقامة + مطعم + مغسلة + مخالفات #}
+    {% set _hero_acc = guest_account if guest_account is defined and guest_account else none %}
+    {% set _hero_due = (_hero_acc.amount_due if _hero_acc else (folio.balance if folio is defined and folio and folio.balance > 0 else 0))|float %}
+    {% set _hero_credit = (_hero_acc.amount_credit if _hero_acc else 0)|float %}
+    {% set _hero_paid = (_hero_acc.total_paid if _hero_acc else (folio.paid if folio is defined and folio else 0))|float %}
+    {% set _hero_total = (_hero_acc.total_charges if _hero_acc else (folio.total if folio is defined and folio else (booking.accommodation_total or 0)))|float %}
+    {% set _hero_stay = (booking.accommodation_total or 0)|float %}
+    {% set _hero_disc = (booking.discount_amount or 0)|float %}
+    {% set _hero_stay_net = (_hero_stay - _hero_disc) if _hero_disc > 0.0005 else _hero_stay %}
+    {% set _hero_rate = (booking.nightly_rate or 0)|float %}
+    {% set _hero_csg = checkout_service_groups|default({'laundry': [], 'violations': [], 'other': []}) %}
+    {% set _hero_rest_n = folio_pos_count|default(0) if folio_pos_count is defined else ((room_charges|length) if room_charges is defined and room_charges else 0) %}
+    {% set _hero_laundry_n = (_hero_csg.laundry|length) if _hero_csg.laundry is defined else 0 %}
+    {% set _hero_viol_n = (_hero_csg.violations|length) if _hero_csg.violations is defined else 0 %}
+    {% set _hero_has_extras = (_hero_total > _hero_stay_net + 0.0005) or (_hero_rest_n > 0) or (_hero_laundry_n > 0) or (_hero_viol_n > 0) %}
+    <div class="booking-detail-hero__finance" aria-label="ملخص مالي للحجز">
+      <div class="booking-detail-hero-kpi">
+        <span class="booking-detail-hero-kpi__lbl">سعر الشقة / الليلة</span>
+        <span class="booking-detail-hero-kpi__val" dir="ltr">{% if booking.stay_rate_parts|length > 1 %}{% for n, r in booking.stay_rate_parts %}{{ n }}×{{ '%.0f'|format(r) }}{% if not loop.last %} + {% endif %}{% endfor %}{% else %}{{ '%.3f'|format(_hero_rate) }} <small>د.ل</small>{% endif %}</span>
+      </div>
+      <div class="booking-detail-hero-kpi">
+        <span class="booking-detail-hero-kpi__lbl">إجمالي الإقامة (قبل الخصم)</span>
+        <span class="booking-detail-hero-kpi__val" dir="ltr">{{ '%.3f'|format(_hero_stay) }} <small>د.ل</small></span>
+        <span class="booking-detail-hero-kpi__hint">{% if booking.stay_rate_parts|length > 1 %}{% for n, r in booking.stay_rate_parts %}{{ n }} × {{ '%.3f'|format(r) }}{% if not loop.last %} + {% endif %}{% endfor %}{% else %}{{ booking.nights }} × {{ '%.3f'|format(_hero_rate) }}{% endif %}</span>
+      </div>
+      {% if _hero_disc > 0.0005 %}
+      <div class="booking-detail-hero-kpi" style="border-color:#fcd34d;background:#fffbeb">
+        <span class="booking-detail-hero-kpi__lbl">خصم / إعفاء أدمن</span>
+        <span class="booking-detail-hero-kpi__val" dir="ltr" style="color:#b45309">− {{ '%.3f'|format(_hero_disc) }} <small>د.ل</small></span>
+        <span class="booking-detail-hero-kpi__hint">صافي الإقامة {{ '%.3f'|format(_hero_stay_net) }} د.ل</span>
+      </div>
+      {% endif %}
+      <div class="booking-detail-hero-kpi booking-detail-hero-kpi--accent">
+        <span class="booking-detail-hero-kpi__lbl">الإجمالي الكلي (المستحق)</span>
+        <span class="booking-detail-hero-kpi__val" dir="ltr">{{ '%.3f'|format(_hero_total) }} <small>د.ل</small></span>
+        <span class="booking-detail-hero-kpi__hint">
+          {% if _hero_has_extras %}صافي الإقامة + مطعم + مغسلة + مخالفات
+          {% elif _hero_disc > 0.0005 %}صافي الإقامة بعد الخصم — لا خدمات إضافية
+          {% else %}إقامة فقط — لا خدمات إضافية بعد{% endif %}
+        </span>
+      </div>
+      {% if not is_quotation %}
+      <div class="booking-detail-hero-kpi">
+        <span class="booking-detail-hero-kpi__lbl">مدفوع على الحجز</span>
+        <span class="booking-detail-hero-kpi__val booking-detail-hero-kpi__val--ok" dir="ltr">{{ '%.3f'|format(_hero_paid) }} <small>د.ل</small></span>
+        <span class="booking-detail-hero-kpi__hint">ما طُبّق على هذا الحجز فقط (لا رصيد المحفظة المتبقي)</span>
+      </div>
+      <div class="booking-detail-hero-kpi {% if _hero_due > 0.0005 %}booking-detail-hero-kpi--debt{% elif _hero_credit > 0.0005 %}booking-detail-hero-kpi--credit{% endif %}">
+        <span class="booking-detail-hero-kpi__lbl">{% if _hero_credit > 0.0005 %}رصيد للنزيل{% else %}المتبقي الكلي{% endif %}</span>
+        <span class="booking-detail-hero-kpi__val {% if _hero_due > 0.0005 %}booking-detail-hero-kpi__val--debt{% elif _hero_credit > 0.0005 %}booking-detail-hero-kpi__val--ok{% endif %}" dir="ltr">
+          {{ '%.3f'|format(_hero_credit if _hero_credit > 0.0005 else _hero_due) }} <small>د.ل</small>
+        </span>
+        {% if _hero_due > 0.0005 %}
+        <span class="booking-detail-hero-kpi__hint">يُحصَّل دفعة واحدة — إقامة وخدمات معاً</span>
+        {% elif _hero_disc > 0.0005 and _hero_due <= 0.0005 %}
+        <span class="booking-detail-hero-kpi__hint">المستحق {{ '%.3f'|format(_hero_total) }} − المدفوع {{ '%.3f'|format(_hero_paid) }}</span>
+        {% endif %}
+      </div>
+      {% endif %}
     </div>
   </header>
 
@@ -371,11 +502,119 @@
       <a class="btn btn-primary booking-action-bar__btn booking-checkin-now-btn" href="#booking-checkin-actions" style="text-align:center">تسكين</a>
       {% endif %}
       {% endif %}
+      {% if st_now in ('PENDING','CONFIRMED','CHECKED_IN') %}
+      <a class="btn booking-action-bar__btn" href="#booking-change-room"
+         style="text-align:center;background:#fff;border-color:#0369a1;color:#0369a1">تبديل الشقة</a>
+      {% endif %}
       {% if st_now == 'CHECKED_IN' %}
-      <a class="btn btn-primary booking-action-bar__btn" href="#checkout-settle" style="text-align:center;background:#0f766e;border-color:#0f766e">مغادرة</a>
+      <button type="button" class="btn btn-primary booking-action-bar__btn" id="open-account-summary"
+              style="background:#0f766e;border-color:#0f766e">مغادرة</button>
+      <button type="button" class="btn booking-action-bar__btn" id="open-account-summary-view"
+              style="background:#fff;border-color:#0f766e;color:#0f766e">ملخص الحساب</button>
+      {% endif %}
+      {% if st_now == 'NO_SHOW' and folio_scope|default('all') != 'restaurant' %}
+      <div style="flex:1 1 100%;padding:0.65rem 0.75rem;margin:0.25rem 0;border:1px solid #fca5a5;border-radius:10px;background:#fef2f2">
+        <strong style="color:#991b1b;display:block;margin-bottom:0.35rem">الحجز معلّم «لم يحضر» — اختر التصحيح المناسب</strong>
+        <p class="muted" style="margin:0 0 0.55rem;font-size:0.82rem;line-height:1.45">
+          غالباً بسبب عدم الضغط على «تسكين» أو «إلغاء» قبل التحويل التلقائي.
+        </p>
+        <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/reactivate-from-no-show"
+              style="display:flex;flex-wrap:wrap;gap:0.45rem;align-items:end;margin-bottom:0.65rem;padding-bottom:0.65rem;border-bottom:1px dashed #fecaca"
+              onsubmit="return confirm('تأكيد: النزيل حضر وسيُعاد الحجز إلى مقيم؟');">
+          <label style="font-size:0.8rem;font-weight:600">مغادرة مخطّطة
+            <input type="date" name="new_check_out" value="{{ booking.check_out }}"
+                   min="{{ booking.check_in }}" style="display:block;margin-top:0.2rem"
+                   title="ليلة واحدة في نفس يوم الوصول مسموحة" />
+          </label>
+          <label style="font-size:0.8rem;font-weight:600;flex:1;min-width:12rem">ملاحظة
+            <input name="reason" placeholder="النزيل ساكن — تصحيح No Show" style="display:block;width:100%;margin-top:0.2rem" />
+          </label>
+          <button class="btn btn-primary" type="submit" style="background:#b91c1c;border-color:#991b1b">النزيل حضر — إعادة تسكين</button>
+        </form>
+        <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/reclassify-no-show-cancelled"
+              style="display:flex;flex-wrap:wrap;gap:0.45rem;align-items:end"
+              onsubmit="return confirm('تأكيد: كان إلغاء فعلي؟ سيُحوَّل إلى ملغى وتُصفَّر الإقامة ليظهر رصيد للتسجيل من إيصال الصرف.');">
+          <label style="font-size:0.8rem;font-weight:600;flex:1;min-width:14rem">ملاحظة الإلغاء
+            <input name="reason" required minlength="3" placeholder="أُلغي أمس وأُرجع المبلغ — تصحيح من No Show"
+                   style="display:block;width:100%;margin-top:0.2rem" />
+          </label>
+          <button class="btn" type="submit" style="background:#fff7ed;border-color:#c2410c;color:#9a3412;font-weight:700">
+            كان إلغاء — تحويل إلى ملغى + فتح الاسترداد
+          </button>
+        </form>
+        <p class="muted" style="margin:0.45rem 0 0;font-size:0.78rem;line-height:1.45">
+          بعد التحويل إلى ملغى: سجّل المبلغ المسترد من «إنشاء إيصال صرف» إن لم يكن مسجّلاً في النظام بعد.
+        </p>
+      </div>
+      {% endif %}
+      {% if st_now in ('CANCELLED','LATE_CANCELLATION') and folio_scope|default('all') != 'restaurant' %}
+      <div style="flex:1 1 100%;padding:0.65rem 0.75rem;margin:0.25rem 0;border:1px solid #fdba74;border-radius:10px;background:#fff7ed">
+        <strong style="color:#9a3412;display:block;margin-bottom:0.35rem">إعادة تفعيل حجز ملغى (تصحيح إداري)</strong>
+        <p class="muted" style="margin:0 0 0.55rem;font-size:0.82rem;line-height:1.45">
+          بعد الإلغاء غالباً صُفِّر سعر الإقامة وتاريخ المغادرة. هنا تعيد الحجز إلى
+          <strong>مؤكّد</strong> (أو <strong>مقيم</strong>)، تضبط المغادرة، وتعيد احتساب الليالي،
+          ويمكن خصم مبلغ من رصيد المحفظة على الحساب.
+        </p>
+        <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/reactivate-from-cancelled"
+              style="display:flex;flex-wrap:wrap;gap:0.55rem;align-items:end"
+              onsubmit="return confirm('تأكيد إعادة تفعيل هذا الحجز الملغى؟');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+          <label style="font-size:0.8rem;font-weight:600">تاريخ المغادرة المطلوب
+            <input type="date" name="new_check_out" required
+                   value="{{ booking.scheduled_check_out or booking.check_out }}"
+                   min="{{ booking.check_in }}" style="display:block;margin-top:0.2rem" />
+          </label>
+          <label style="font-size:0.8rem;font-weight:600">خصم من المحفظة (اختياري)
+            <input type="number" name="wallet_amount" step="0.001" min="0" placeholder="0.000"
+                   style="display:block;margin-top:0.2rem;min-width:8rem" />
+          </label>
+          <label style="font-size:0.8rem;font-weight:600;display:flex;align-items:center;gap:0.35rem;padding-bottom:0.35rem">
+            <input type="checkbox" name="check_in_now" value="1" />
+            تسكين الآن (مقيم)
+          </label>
+          <label style="font-size:0.8rem;font-weight:600;flex:1;min-width:14rem">سبب إعادة التفعيل
+            <input name="reason" required minlength="3"
+                   placeholder="إلغاء بالخطأ — الإقامة على 203 بدل 204"
+                   style="display:block;width:100%;margin-top:0.2rem" />
+          </label>
+          <button class="btn btn-primary" type="submit" style="background:#c2410c;border-color:#9a3412">
+            إعادة تفعيل الحجز
+          </button>
+        </form>
+      </div>
+      {% endif %}
+      {% if st_now == 'CHECKED_OUT' and folio_scope|default('all') != 'restaurant' %}
+      <div style="flex:1 1 100%;padding:0.65rem 0.75rem;margin:0.25rem 0;border:1px solid #93c5fd;border-radius:10px;background:#eff6ff">
+        <strong style="color:#1e3a8a;display:block;margin-bottom:0.35rem">مغادرة بالخطأ؟ أعد فتح الحجز</strong>
+        <p class="muted" style="margin:0 0 0.55rem;font-size:0.82rem;line-height:1.45">
+          يعيد الحالة إلى <strong>مقيم</strong> ويشغّل الشقة. يمكنك تمديد تاريخ المغادرة هنا ثم المتابعة كالمعتاد.
+          «تحرير بطاقة الحجز» لا يغيّر الحالة أو التواريخ المالية.
+        </p>
+        <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/reopen-from-checkout"
+              style="display:flex;flex-wrap:wrap;gap:0.45rem;align-items:end"
+              onsubmit="return confirm('تأكيد إعادة فتح الحجز كمقيم؟');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+          <label style="font-size:0.8rem;font-weight:600">مغادرة جديدة (اختياري)
+            <input type="date" name="new_check_out" value="{{ booking.check_out }}"
+                   min="{{ booking.check_in }}" style="display:block;margin-top:0.2rem"
+                   title="اتركه كما هو أو اختر تاريخاً لاحقاً للتمديد" />
+          </label>
+          <label style="font-size:0.8rem;font-weight:600;flex:1;min-width:12rem">سبب إعادة الفتح
+            <input name="reason" required minlength="3" placeholder="مغادرة بالخطأ — النزيل ما زال مقيماً"
+                   style="display:block;width:100%;margin-top:0.2rem" />
+          </label>
+          <button class="btn btn-primary" type="submit" style="background:#1d4ed8;border-color:#1e40af">إعادة فتح → مقيم</button>
+        </form>
+      </div>
+      {% endif %}
+      {% if st_now in ('PENDING','CONFIRMED','CHECKED_IN','CHECKED_OUT') %}
+      <a class="btn booking-action-bar__btn" href="#booking-card-edit" style="text-align:center;background:#1e3a8a;border-color:#1e40af;color:#fff">تحرير بطاقة الحجز</a>
       {% endif %}
       {% if st_now in ('PENDING','CONFIRMED','CHECKED_IN') %}
       <a class="btn booking-action-bar__btn" href="#create-receipt-voucher" style="background:#15803d;border-color:#166534;color:#fff;text-align:center">تحصيل</a>
+      {% endif %}
+      {% if st_now in ('PENDING','CONFIRMED') %}
+      <a class="btn booking-action-bar__btn" href="#booking-adjust-dates" style="text-align:center;background:#b45309;border-color:#92400e;color:#fff" title="تأجيل أو تقديم تاريخ الوصول قبل التسكين">تغيير موعد الوصول</a>
       {% endif %}
       {% if st_now in ('CONFIRMED','CHECKED_IN') %}
       <a class="btn booking-action-bar__btn" href="#booking-extend-actions" style="text-align:center">تمديد</a>
@@ -383,11 +622,22 @@
       {% if st_now in ('PENDING','CONFIRMED','CHECKED_IN') %}
       <a class="btn booking-action-bar__btn" href="#booking-change-departure" style="text-align:center">تغير موعد المغادرة</a>
       {% endif %}
-      {% if st_now in ('PENDING','CONFIRMED') %}
-      <a class="btn booking-action-bar__btn" href="#booking-adjust-dates" style="text-align:center">تعديل التواريخ</a>
+      {% if can_manage_booking|default(false) and st_now in ('PENDING','CONFIRMED','CHECKED_IN') %}
+      <a class="btn booking-action-bar__btn" href="#booking-correct-rate" style="text-align:center;background:#7c2d12;border-color:#9a3412;color:#fff">تصحيح سعر الحجز</a>
+      {% endif %}
+      {% if can_manage_booking|default(false) and _hero_disc > 0.0005 and st_now not in ('CANCELLED','NO_SHOW','LATE_CANCELLATION') %}
+      <a class="btn booking-action-bar__btn" href="#booking-adjust-discount" style="text-align:center;background:#b45309;border-color:#92400e;color:#fff">إلغاء / تصحيح الإعفاء</a>
       {% endif %}
       {% elif booking.room_id %}
       <a class="btn btn-primary booking-action-bar__btn" href="/hotel/settle/room/{{ booking.room_id }}" style="text-align:center;background:#b45309;border-color:#b45309">تسوية فواتير المطعم</a>
+      {% endif %}
+      {% if booking.room_id and st_now in ('CONFIRMED','CHECKED_IN') and future_booking_url is defined and future_booking_url %}
+      <a class="btn booking-action-bar__btn"
+         href="{{ future_booking_url }}"
+         style="text-align:center;background:#0e7490;border-color:#0f766e;color:#fff"
+         title="حجز نزيل آخر على نفس الشقة بعد مغادرة الحالية — بدون تداخل">
+        📅 حجز مستقبلي لهذه الشقة
+      </a>
       {% endif %}
       {% if pos_is_admin(request) %}
       <a class="btn booking-action-bar__btn" href="#payment-ledger-section" style="text-align:center">الفوليو / حركة الحساب</a>
@@ -408,9 +658,25 @@
     {% if error %}
     <div class="alert" role="alert" style="margin:0 0 0.75rem;background:#fef2f2;border:1px solid #fecaca;color:#991b1b">{{ error }}</div>
     {% endif %}
+    {% set _co_due = (guest_account.amount_due if guest_account is defined and guest_account else 0)|float %}
+    {% if _co_due > 0.0005 %}
+    <div class="alert" role="status" style="margin:0 0 0.75rem;background:#fff7ed;border:1px solid #fdba74;color:#9a3412">
+      <strong>قبل المغادرة — حصّل المتبقي الكلي دفعة واحدة:</strong>
+      <span dir="ltr" style="font-size:1.15rem;font-weight:900">{{ '%.3f'|format(_co_due) }}</span> د.ل
+      <span class="muted" style="display:block;margin-top:0.35rem;font-size:0.84rem;color:#9a3412">
+        يشمل الإقامة والمطعم والمغسلة والمخالفات معاً — لا تطلب مبلغ الإقامة ثم الوجبات على حدة.
+        <a href="#create-receipt-voucher" style="color:#166534;font-weight:800">فتح إيصال القبض بالمبلغ الكامل ←</a>
+      </span>
+    </div>
+    {% endif %}
     {% include "hotel/_company_wallet_pay.html" %}
+    {% include "hotel/_guest_wallet_pay.html" %}
     {% include "hotel/_checkout_actions.html" %}
   </div>
+  {% endif %}
+
+  {% if not is_quotation and booking.booking_status.value in ('CHECKED_IN', 'CHECKED_OUT', 'CONFIRMED', 'PENDING') %}
+  {% include "hotel/_account_summary_dialog.html" %}
   {% endif %}
 
   {% if error %}<div class="alert booking-detail-alert" role="alert">{{ error }}</div>{% endif %}
@@ -471,31 +737,52 @@
   {% endif %}
 
   {% set ns = namespace(success_msg='') %}
-  {% if saved == 'checkout' %}{% set ns.success_msg = 'تم تسجيل المغادرة' %}
+  {% if saved == 'checkout' %}{% set ns.success_msg = 'تم تسجيل المغادرة — يمكنك طباعة الفاتورة النهائية الآن أو البقاء في الصفحة' %}
   {% elif saved == 'violation' %}{% set ns.success_msg = 'تم تسجيل المخالفة على حساب النزيل' %}
+  {% elif saved == 'other_purchase' %}{% set ns.success_msg = 'تم تسجيل المشترى/الخدمة الأخرى على حساب الشقة' %}
   {% elif saved == 'departure_changed' %}{% set ns.success_msg = 'تم تقديم موعد المغادرة وإعادة حساب الإيجار' + ((' — أُلغيت ' + (request.query_params.get('cancelled_nights') or '') + ' ليلة') if request.query_params.get('cancelled_nights') else '') + ((' — ظهر رصيد دائن ' + (request.query_params.get('credit') or '') + ' د.ل يُرجع من إيصال الصرف إن رغبت') if request.query_params.get('credit') and request.query_params.get('credit') not in ('0', '0.0', '0.000') else ((' — المتبقي ' + (request.query_params.get('due') or '') + ' د.ل يُحصَّل من إيصال القبض') if request.query_params.get('due') and request.query_params.get('due') not in ('0', '0.0', '0.000') else '')) %}
   {% elif saved == 'cancel_approval_sent' %}{% set ns.success_msg = 'تم إرسال طلب الإلغاء إلى واتساب الأدمن — بانتظار الموافقة أو الرفض' %}
   {% elif saved == 'auto_night_waived' %}{% set ns.success_msg = 'تم إلغاء الليلة الإضافية التلقائية — السجل محفوظ في التدقيق' %}
   {% elif saved == 'already_out' %}{% set ns.success_msg = 'الحجز مغادر مسبقاً — تم التأكد من تحرير الشقة للتنظيف إن لزم' %}
   {% elif saved == 'created' %}{% set ns.success_msg = 'تم إنشاء الحجز' %}
+  {% elif saved == 'reactivated_from_no_show' %}{% set ns.success_msg = 'تم تصحيح الحالة: النزيل أصبح مقيماً — يمكنك التمديد والمغادرة كالمعتاد' %}
+  {% elif saved == 'reactivated_from_cancelled' %}{% set ns.success_msg = 'تم إعادة تفعيل الحجز الملغى — راجع التواريخ والمبلغ وخصم المحفظة إن وُجد' %}
+  {% elif saved == 'reopened_from_checkout' %}{% set ns.success_msg = 'تم إعادة فتح الحجز: أصبح مقيماً — يمكنك التمديد وتغيير المغادرة ثم تسجيل المغادرة لاحقاً' %}
+  {% elif saved == 'reclassified_cancelled' %}{% set ns.success_msg = 'تم تحويل الحجز من «لم يحضر» إلى ملغى — إن ظهر رصيد للنزيل سجّله من إيصال الصرف أدناه' %}
   {% elif saved == 'follow_up' %}{% set ns.success_msg = 'تم حفظ التذكير / متابعة المطالبة' %}
   {% elif saved == 'claim_wa' %}{% set ns.success_msg = 'تم إرسال مطالبة واتساب للنزيل فعلياً' %}
-  {% elif saved == 'debt_watch' %}{% set ns.success_msg = 'تم تفعيل تتبّع الدين أثناء الإقامة — يظهر في الذمم والشارات حتى التحصيل' %}
-  {% elif saved == 'debt_watch_cleared' %}{% set ns.success_msg = 'تم إيقاف تتبّع الدين' %}
-  {% elif saved == 'debt_collected' %}{% set ns.success_msg = 'تم تحصيل الدين' %}
-  {% elif saved == 'debt_written_off' %}{% set ns.success_msg = 'تم تسجيل الدين كغير قابل للتحصيل (مشطوب) في النظام' %}
+  {% elif saved == 'debt_watch' %}{% set ns.success_msg = 'تم تفعيل تتبّع المستحق أثناء الإقامة — يظهر في الذمم والشارات حتى التحصيل' %}
+  {% elif saved == 'debt_watch_cleared' %}{% set ns.success_msg = 'تم إيقاف تتبّع المستحق' %}
+  {% elif saved == 'debt_collected' %}{% set ns.success_msg = 'تم تحصيل المستحق' %}
+  {% elif saved == 'debt_written_off' %}{% set ns.success_msg = 'تم تسجيل المستحق كغير قابل للتحصيل (مشطوب) في النظام' %}
+  {% elif saved == 'debt_corrected' %}{% set ns.success_msg = 'تم إعفاء المديونية الوهمية دون تسجيل خسارة' %}
   {% elif saved == 'otp_sent' %}{% set ns.success_msg = 'تم إرسال رمز اعتماد الاسترداد إلى مشرف الفندق على واتساب' %}
   {% elif saved == 'refunded' or saved == 'disbursement_created' %}{% set ns.success_msg = 'تم إنشاء إيصال الصرف — يمكنك طباعته من قائمة الإيصالات' %}
   {% elif saved == 'receipt_created' %}{% set ns.success_msg = 'تم إنشاء إيصال القبض — يمكنك طباعته من قائمة الإيصالات' %}
   {% elif saved == 'company_wallet' %}{% set ns.success_msg = 'تم خصم المبلغ من رصيد الشركة وتطبيقه على حساب الإقامة' %}
+  {% elif saved == 'guest_wallet' %}{% set ns.success_msg = 'تم خصم المبلغ من رصيد النزيل وتطبيقه على حساب الحجز' %}
   {% elif saved == 'room_settled' %}{% set ns.success_msg = 'تمت التسوية: حُوِّل المبلغ للمطعم وسُجِّل على حساب الحجز ضمن المستحقات' %}
+    {% elif saved == 'room_charges_detached' %}{% set ns.success_msg = 'تم فصل ' ~ (request.query_params.get('n') or '0') ~ ' فاتورة قديمة عن هذا الحجز (بما فيها المسوّاة إن وُجدت — أُزيل الربط فقط)' %}
+  {% elif saved == 'room_charges_detached_all' %}{% set ns.success_msg = 'تم فصل ' ~ (request.query_params.get('n') or '0') ~ ' فاتورة مطعم عن الحجز — لن تُعاد تلقائياً لكشف الحساب' %}
+  {% elif saved == 'room_charges_voided' %}{% set ns.success_msg = 'تم إلغاء ' ~ (request.query_params.get('n') or '0') ~ ' فاتورة مطعم نهائياً (مع إرجاع المخزون)' %}
+  {% elif saved == 'room_charges_settled' %}{% set ns.success_msg = 'تم تسوية ' ~ (request.query_params.get('n') or '0') ~ ' فاتورة مطعم (فندق→مطعم) — المبلغ يبقى على حساب النزيل' %}
+  {% elif saved == 'room_charge_detached' %}{% set ns.success_msg = 'تم فصل الفاتورة عن الحجز — بقيت على الشقة للتسوية' %}
+  {% elif saved == 'room_charge_voided' %}{% set ns.success_msg = 'تم إلغاء الفاتورة وإزالة تأثيرها من الحساب' %}
+  {% elif saved == 'room_charge_transferred' %}{% set ns.success_msg = 'تم نقل فاتورة المطعم إلى الشقة الصحيحة' %}
   {% elif saved == 'breakfast_settled' %}{% set ns.success_msg = 'تمت تسوية الإفطار: حُوِّل للمطعم وسُجِّل كتكلفة فندق دون إضافته على حساب النزيل' %}
+  {% elif saved == 'laundry' %}{% set ns.success_msg = 'تم إضافة طلب المغسلة على حساب الشقة' + ((' — فاتورة #' + (request.query_params.get('sale_id') or '')) if request.query_params.get('sale_id') else '') %}
+  {% elif saved == 'card_edited' %}{% set ns.success_msg = 'تم حفظ تحرير بطاقة الحجز (بيانات النزلاء/الاتصال) دون تغيير الحسابات' %}
+  {% elif saved == 'discount_adjusted' %}{% set ns.success_msg = 'تم تصحيح خصم/إعفاء الأدمن — راجع المتبقي وتحصيل المحفظة أو إيصال القبض إن لزم' %}
+  {% elif saved == 'rate_corrected' %}{% set ns.success_msg = 'تم تصحيح سعر الليلة على الحجز — راجع إجمالي الإقامة والمتبقي' %}
   {% elif saved == 'credit_to_wallet' %}
-    {% if credit_to_wallet_amount|default(0) %}
-      {% set ns.success_msg = 'تم ترحيل رصيد الدفع الزائد إلى محفظة العميل (' ~ ('%.3f' % credit_to_wallet_amount) ~ ' د.ل)' %}
+    {% set _ctw = credit_to_wallet_amount|default(0) %}
+    {% if not _ctw %}{% set _ctw = (request.query_params.get('credit_to_wallet_amount') or 0)|float %}{% endif %}
+    {% if _ctw %}
+      {% set ns.success_msg = 'تم ترحيل رصيد الدفع الزائد إلى محفظة العميل (' ~ ('%.3f'|format(_ctw)) ~ ' د.ل)' %}
     {% else %}
       {% set ns.success_msg = 'تم ترحيل رصيد الدفع الزائد إلى محفظة العميل' %}
     {% endif %}
+  {% elif saved and 'عكس القبض' in saved %}{% set ns.success_msg = saved %}
   {% elif saved %}{% set ns.success_msg = 'تم' %}
   {% endif %}
   {% if ns.success_msg %}
@@ -504,7 +791,20 @@
       <span class="booking-detail-success__icon">✓</span>
       <div>
       <p class="booking-detail-success__text" style="margin:0">{{ ns.success_msg }}</p>
-      {% if saved == 'receipt_created' and request.query_params.get('payment_id') %}
+      {% if saved and 'عكس القبض' in saved %}
+      <p style="margin:0.45rem 0 0">
+        <a class="btn btn-sm btn-primary" href="#create-receipt-voucher" style="background:#15803d;border-color:#166534">↓ فتح نموذج إيصال القبض الآن</a>
+      </p>
+      {% endif %}
+      {% if saved == 'checkout' %}
+      <p style="margin:0.55rem 0 0;display:flex;flex-wrap:wrap;gap:0.45rem">
+        <a class="btn btn-sm btn-primary" target="_blank" rel="noopener"
+           href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=invoice&pos_details=1">🖨 طباعة الفاتورة النهائية</a>
+        <a class="btn btn-sm" target="_blank" rel="noopener"
+           href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt">🖨 طباعة إيصال القبض</a>
+        <a class="btn btn-sm" href="/admin/hotel/bookings">العودة للقائمة</a>
+      </p>
+      {% elif saved == 'receipt_created' and request.query_params.get('payment_id') %}
       <p style="margin:0.45rem 0 0">
         <a class="btn btn-sm btn-primary" target="_blank" rel="noopener"
            href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt&payment_id={{ request.query_params.get('payment_id') }}">🖨 طباعة إيصال القبض الآن</a>
@@ -535,9 +835,11 @@
   <script>
   (function () {
     var bookingId = {{ booking.id|tojson }};
+    var paymentIds = {{ (request.query_params.get('payment_ids') or '')|tojson }};
     var paymentId = {{ (request.query_params.get('payment_id') or '')|tojson }};
     var url = "/admin/hotel/bookings/" + bookingId + "/receipt?doc=receipt&autoprint=1&return_booking=1";
-    if (paymentId) url += "&payment_id=" + encodeURIComponent(paymentId);
+    if (paymentIds) url += "&payment_ids=" + encodeURIComponent(paymentIds);
+    else if (paymentId) url += "&payment_id=" + encodeURIComponent(paymentId);
     try {
       history.replaceState({}, "", "/admin/hotel/bookings/" + bookingId + "?saved=created");
     } catch (e) { /* ignore */ }
@@ -567,30 +869,16 @@
     {% if _fscope == 'restaurant' %}
     <p class="muted" style="margin:-0.15rem 0 0.75rem;font-size:0.86rem;line-height:1.5">حساب المطعم فقط — فواتير طُلب سدادها من الفندق. إقامة الفندق وخدماته لا تدخل في هذا الكشف.</p>
     {% elif _fscope == 'hotel' %}
-    <p class="muted" style="margin:-0.15rem 0 0.75rem;font-size:0.86rem;line-height:1.5">حساب الفندق — إقامة وخدمات. فواتير المطعم المطلوبة من الحجز تظهر منفصلة ولا تُجمع مع متبقي الإقامة.</p>
-    {% if guest_account is defined and _slices and _slices.restaurant.total > 0.0005 %}
-    <div style="margin:0 0 0.75rem;padding:0.65rem 0.85rem;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;font-size:0.88rem;line-height:1.55">
-      <strong>الرصيد الموحّد (إقامة + مطعم):</strong>
-      {% if guest_account.amount_due > 0.0005 %}
-      مستحقات <strong style="color:#b45309">{{ guest_account.amount_due }} د.ل</strong>
-      {% elif guest_account.amount_credit > 0.0005 %}
-      رصيد للنزيل <strong style="color:#15803d">{{ guest_account.amount_credit }} د.ل</strong>
-      {% else %}
-      <strong style="color:#15803d">خالص</strong>
-      {% endif %}
-      — إقامة {{ _slices.hotel.total }} · مطعم {{ _slices.restaurant.total }} · مدفوع {{ guest_account.total_paid }}
-    </div>
-    {% endif %}
+    <p class="muted" style="margin:-0.15rem 0 0.75rem;font-size:0.86rem;line-height:1.5">كل الحركات بالترتيب: إقامة وخدمات ومدفوعات — الملخص المالي يظهر أعلى الصفحة.</p>
     {% else %}
-    <p class="muted" style="margin:-0.15rem 0 0.75rem;font-size:0.86rem;line-height:1.5">حساب الفندق وحساب المطعم منفصلان — لا يُجمع المتبقي في رقم واحد.</p>
+    <p class="muted" style="margin:-0.15rem 0 0.75rem;font-size:0.86rem;line-height:1.5">حركة الحساب الكاملة بالترتيب الزمني. الأرقام الإجمالية في أعلى الصفحة.</p>
     {% endif %}
-    {% if pa and _show_hotel_folio and (pa.has_company or (folio.guest_total|default(0) > 0 and _fscope != 'all')) %}
+
+    {# ملخص الشركة فقط عند وجودها — بدون بطاقة نزيل مكررة مع رأس الصفحة #}
+    {% if pa and _show_hotel_folio and pa.has_company %}
     {% set c_due = (pa.company.due|default(0))|float %}
     {% set c_credit = (pa.company.credit|default(0))|float %}
-    {% set g_due = (pa.guest.due|default(0))|float %}
-    {% set g_credit = (pa.guest.credit|default(0))|float %}
     <div class="folio-party-grid">
-      {% if pa.has_company %}
       <div class="folio-party-card {% if c_due > 0.0005 %}folio-party-card--debt{% elif c_credit > 0.0005 %}folio-party-card--credit{% else %}folio-party-card--ok{% endif %}">
         <strong class="folio-party-card__title">حساب الشركة</strong>
         <div class="folio-party-card__meta">مستحق {{ pa.company.charges }} · مدفوع {{ pa.company.paid }}</div>
@@ -601,200 +889,56 @@
         </div>
         {% if folio.company_folio and folio.company_folio.lines %}
         <ul class="folio-party-card__lines">
-          {% for line in folio.company_folio.lines[:8] if (line.kind != 'pos') %}
-          <li>{{ line.description }}: {{ line.amount }}</li>
+          {# فواتير المطعم/المغسلة تُعرض فقط في «حركة الحساب» بروابط قابلة للفتح — لا تكرار في مربع الشركة #}
+          {% for line in folio.company_folio.lines %}
+          {% if line.kind not in ('laundry', 'pos') %}
+          <li>
+            {{ line.description }}: {{ line.amount }}
+          </li>
+          {% endif %}
           {% endfor %}
         </ul>
+        <p class="muted" style="margin:0.35rem 0 0;font-size:0.8rem;line-height:1.45">
+          فواتير المطعم والمغسلة تظهر في جدول <a href="#payment-ledger-section">حركة الحساب</a> أدناه مع إمكانية العرض والطباعة.
+        </p>
         {% endif %}
         {% if _fscope != 'restaurant' %}
         <p style="margin:0.45rem 0 0;font-size:0.8rem"><a href="#checkout-settle">خصم من رصيد الشركة أو ترحيل للذمم ←</a></p>
         {% endif %}
       </div>
-      {% endif %}
-      <div class="folio-party-card {% if g_due > 0.0005 %}folio-party-card--debt{% elif g_credit > 0.0005 %}folio-party-card--credit{% else %}folio-party-card--ok{% endif %}">
-        <strong class="folio-party-card__title">حساب النزيل</strong>
-        <div class="folio-party-card__meta">مستحق {{ pa.guest.charges }} · مدفوع {{ pa.guest.paid }}</div>
-        <div class="folio-party-card__bal">
-          {% if g_due > 0.0005 %}عليه {{ pa.guest.due }} د.ل
-          {% elif g_credit > 0.0005 %}رصيد للنزيل: {{ pa.guest.credit }} د.ل
-          {% else %}خالص{% endif %}
-        </div>
-        {% if folio.guest_folio and folio.guest_folio.lines %}
-        <ul class="folio-party-card__lines">
-          {% for line in folio.guest_folio.lines[:8] if (_fscope == 'restaurant' and line.kind == 'pos') or (_fscope != 'restaurant' and line.kind != 'pos') %}
-          <li>{{ line.description }}: {{ line.amount }}</li>
-          {% endfor %}
-        </ul>
-        {% endif %}
-      </div>
     </div>
     {% endif %}
 
-    {# تفصيل كاش / مصرف — يظهر لكل من يرى الحجز (استقبال وغيره) #}
-    {% if payment_means and payment_means.lines and folio_scope|default('all') != 'restaurant' %}
-    <div id="payment-means-box" style="margin:0.85rem 0 0;padding:0.85rem 1rem;background:#f0f9ff;border:1px solid #7dd3fc;border-radius:10px">
-      <h3 style="margin:0 0 0.45rem;font-size:1rem;color:#0c4a6e">تفصيل وسائل الدفع (كاش / مصرف)</h3>
-      <p class="muted" style="margin:0 0 0.65rem;font-size:0.84rem;line-height:1.5">
-        يوضح <strong>كيف دُفع المبلغ</strong> — وليس الإجمالي فقط — حتى يعرف الاستقبال وسيلة الإرجاع الصحيحة.
-      </p>
-      <div style="display:flex;flex-wrap:wrap;gap:0.65rem;margin-bottom:0.75rem">
-        <div style="flex:1;min-width:8.5rem;padding:0.55rem 0.7rem;background:#fff;border:1px solid #bae6fd;border-radius:8px">
-          <div style="font-size:0.78rem;color:#0369a1">كاش (صافي)</div>
-          <div style="font-size:1.15rem;font-weight:800;color:#0f766e" dir="ltr">{{ payment_means.cash_net }} د.ل</div>
-          {% if payment_means.cash_refunded > 0 %}
-          <div class="muted" style="font-size:0.75rem">مدفوع {{ payment_means.cash_paid }} − إرجاع {{ payment_means.cash_refunded }}</div>
-          {% endif %}
-        </div>
-        <div style="flex:1;min-width:8.5rem;padding:0.55rem 0.7rem;background:#fff;border:1px solid #bae6fd;border-radius:8px">
-          <div style="font-size:0.78rem;color:#0369a1">مصرف (صافي)</div>
-          <div style="font-size:1.15rem;font-weight:800;color:#1d4ed8" dir="ltr">{{ payment_means.bank_net }} د.ل</div>
-          {% if payment_means.bank_refunded > 0 %}
-          <div class="muted" style="font-size:0.75rem">مدفوع {{ payment_means.bank_paid }} − إرجاع {{ payment_means.bank_refunded }}</div>
-          {% endif %}
-        </div>
-        {% if payment_means.other_net != 0 %}
-        <div style="flex:1;min-width:8.5rem;padding:0.55rem 0.7rem;background:#fff;border:1px solid #bae6fd;border-radius:8px">
-          <div style="font-size:0.78rem;color:#0369a1">أخرى (صافي)</div>
-          <div style="font-size:1.15rem;font-weight:800" dir="ltr">{{ payment_means.other_net }} د.ل</div>
-        </div>
-        {% endif %}
-        <div style="flex:1;min-width:8.5rem;padding:0.55rem 0.7rem;background:#ecfeff;border:1px solid #67e8f9;border-radius:8px">
-          <div style="font-size:0.78rem;color:#0e7490">الإجمالي الصافي</div>
-          <div style="font-size:1.15rem;font-weight:800" dir="ltr">{{ payment_means.total_net }} د.ل</div>
-        </div>
-      </div>
-      <table style="width:100%;font-size:0.88rem;border-collapse:collapse">
-        <thead>
-          <tr style="background:#e0f2fe;text-align:right">
-            <th style="padding:0.35rem 0.45rem">#</th>
-            <th style="padding:0.35rem 0.45rem">التاريخ</th>
-            <th style="padding:0.35rem 0.45rem">الوسيلة</th>
-            <th style="padding:0.35rem 0.45rem">النوع</th>
-            <th style="padding:0.35rem 0.45rem">المبلغ</th>
-            <th style="padding:0.35rem 0.45rem">مُسترد</th>
-            <th style="padding:0.35rem 0.45rem">المتبقي للصرف</th>
-            <th style="padding:0.35rem 0.45rem">إيصال</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in payment_means.lines %}
-          <tr style="border-top:1px solid #e2e8f0">
-            <td style="padding:0.35rem 0.45rem">{{ row.payment_id }}</td>
-            <td style="padding:0.35rem 0.45rem;font-size:0.82rem">{{ pos_format_dt(row.created_at, '%Y-%m-%d %H:%M') if row.created_at else '—' }}</td>
-            <td style="padding:0.35rem 0.45rem">{{ row.method_label }}</td>
-            <td style="padding:0.35rem 0.45rem">
-              <span style="display:inline-block;padding:0.1rem 0.45rem;border-radius:999px;font-size:0.78rem;font-weight:700;
-                background:{% if row.method_kind == 'CASH' %}#dcfce7{% elif row.method_kind == 'BANK' %}#dbeafe{% else %}#f1f5f9{% endif %};
-                color:{% if row.method_kind == 'CASH' %}#166534{% elif row.method_kind == 'BANK' %}#1e40af{% else %}#475569{% endif %}">
-                {{ row.method_kind_ar }}
-              </span>
-              {% if row.is_deposit %}<span class="muted" style="font-size:0.75rem"> عربون</span>{% endif %}
-            </td>
-            <td style="padding:0.35rem 0.45rem;font-weight:700" dir="ltr">{{ row.amount }}</td>
-            <td style="padding:0.35rem 0.45rem;color:#b91c1c" dir="ltr">{% if row.refunded > 0 %}{{ row.refunded }}{% else %}—{% endif %}</td>
-            <td style="padding:0.35rem 0.45rem;font-weight:800;color:{% if row.remaining > 0 %}#0f766e{% else %}#94a3b8{% endif %}" dir="ltr">{{ row.remaining }}</td>
-            <td style="padding:0.35rem 0.45rem">
-              <a href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt&payment_id={{ row.payment_id }}" target="_blank" rel="noopener" style="font-size:0.82rem">🖨 قبض</a>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
-
-    {% if _show_hotel_folio %}
-    {% set hs = _slices.hotel if _slices else none %}
-    <h3 style="margin:0.85rem 0 0.4rem;font-size:1rem">حساب الفندق — إقامة وخدمات</h3>
-    <table class="booking-detail-table">
-      {% for line in (hs.lines if hs else folio.lines) if (not hs and line.kind != 'pos') or hs %}
-      <tr{% if line.kind == 'hotel_cost' %} style="background:#fff7ed;color:#9a3412"{% elif line.kind == 'violation' %} style="background:#fef2f2;color:#991b1b"{% elif line.folio_side|default('') == 'COMPANY' %} style="background:#eff6ff"{% endif %}>
-        <td>{{ line.description }}{% if line.kind == 'violation' %} <span class="muted" style="font-size:0.78rem;color:#b91c1c">(مخالفة)</span>{% endif %}{% if line.folio_side|default('') == 'COMPANY' %} <span class="muted" style="font-size:0.75rem;color:#1d4ed8">شركة</span>{% endif %}</td>
-        <td style="text-align:left">{% if line.kind == 'hotel_cost' %}—{% else %}{{ line.amount }} د.ل{% endif %}</td>
-      </tr>
-      {% endfor %}
-      <tr><th>إجمالي الفندق</th><th style="text-align:left">{{ (hs.total if hs else folio.total) }} د.ل</th></tr>
-      <tr><td>مدفوع (إقامة/خدمات)</td><td style="text-align:left;color:#16a34a">{{ (hs.paid if hs else folio.paid) }} د.ل</td></tr>
-      {% if hs and hs.amount_credit > 0 %}
-      <tr style="background:#ecfdf5"><td><strong>رصيد للنزيل</strong></td><td style="text-align:left"><strong style="color:#16a34a">+ {{ hs.amount_credit }} د.ل</strong></td></tr>
-      {% elif hs and hs.balance > 0 %}
-      <tr style="background:#fef2f2"><td><strong>مستحقات الفندق</strong></td><td style="text-align:left"><strong style="color:#b91c1c">− {{ hs.balance }} د.ل</strong></td></tr>
-      {% elif acc.amount_credit > 0 and _fscope == 'hotel' %}
-      <tr style="background:#ecfdf5"><td><strong>رصيد للنزيل — قابل للإرجاع</strong></td><td style="text-align:left"><strong style="color:#16a34a">+ {{ acc.amount_credit }} د.ل</strong></td></tr>
-      {% elif not hs and folio.balance > 0 %}
-      <tr style="background:#fef2f2"><td><strong>متبقٍ على الحساب (عليه −)</strong></td><td style="text-align:left"><strong style="color:#b91c1c">− {{ folio.balance }} د.ل</strong></td></tr>
-      {% else %}
-      <tr><td><strong>رصيد الفندق</strong></td><td style="text-align:left"><strong style="color:#15803d">0 — خالص</strong></td></tr>
-      {% endif %}
-    </table>
-    {% endif %}
-
-    {% if _show_rest_folio %}
-    {% set rs = _slices.restaurant if _slices else none %}
+    {% if _show_rest_folio and _slices and _slices.restaurant.lines %}
     <h3 style="margin:1rem 0 0.4rem;font-size:1rem">فواتير المطعم المطلوبة من الفندق</h3>
-    <p class="muted" style="margin:0 0 0.45rem;font-size:0.82rem;line-height:1.5">فواتير نقطة البيع المقيّدة على الحجز/الشقة والتي يُطلب سدادها عبر الفندق. لا تشمل إقامة أو مغسلة أو مخالفات.</p>
+    <p class="muted" style="margin:0 0 0.45rem;font-size:0.82rem;line-height:1.5">فواتير نقطة البيع المقيّدة على الحجز/الشقة والتي يُطلب سدادها عبر الفندق.</p>
     <table class="booking-detail-table">
-      {% if rs and rs.lines %}
-      {% for line in rs.lines %}
+      {% for line in _slices.restaurant.lines %}
       <tr style="background:#fffbeb">
-        <td>{{ line.description }} <span class="muted" style="font-size:0.78rem">(مطعم)</span>{% if line.folio_side|default('') == 'COMPANY' %} <span class="muted" style="font-size:0.75rem;color:#1d4ed8">شركة</span>{% endif %}</td>
+        <td>
+          {% if line.sale_id %}
+          <a href="/pos/receipt/{{ line.sale_id }}?doc=invoice&amp;back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener" title="عرض وطباعة الفاتورة">{{ line.description }}</a>
+          {% else %}
+          {{ line.description }}
+          {% endif %}
+          {% if line.folio_side|default('') == 'COMPANY' %} <span class="muted" style="font-size:0.75rem;color:#1d4ed8">شركة</span>{% endif %}
+        </td>
         <td style="text-align:left">{{ line.amount }} د.ل</td>
       </tr>
       {% endfor %}
-      <tr><th>إجمالي المطلوب للمطعم</th><th style="text-align:left">{{ rs.total }} د.ل</th></tr>
-      {% if rs.balance > 0 %}
-      <tr style="background:#fef2f2"><td><strong>متبقي على فواتير المطعم</strong></td><td style="text-align:left"><strong style="color:#b91c1c">− {{ rs.balance }} د.ل</strong></td></tr>
+      <tr><th>إجمالي المطلوب للمطعم</th><th style="text-align:left">{{ _slices.restaurant.total }} د.ل</th></tr>
+      {% if _slices.restaurant.balance > 0 %}
+      <tr style="background:#fef2f2"><td><strong>متبقي على فواتير المطعم</strong></td><td style="text-align:left"><strong style="color:#b91c1c">− {{ _slices.restaurant.balance }} د.ل</strong></td></tr>
       {% else %}
-      <tr><td><strong>رصيد المطعم</strong></td><td style="text-align:left"><strong style="color:#15803d">0 — لا فواتير مطلوبة</strong></td></tr>
-      {% endif %}
-      {% else %}
-      <tr><td colspan="2" class="muted">لا توجد فواتير مطعم مطلوبة من هذا الحجز.</td></tr>
+      <tr><td><strong>رصيد المطعم</strong></td><td style="text-align:left"><strong style="color:#15803d">0 — لا متبقي</strong></td></tr>
       {% endif %}
     </table>
     {% endif %}
 
-    {% if pa and _fscope == 'restaurant' %}
-    {% set c_due = (pa.company.due|default(0))|float %}
-    {% set c_credit = (pa.company.credit|default(0))|float %}
-    {% set g_due = (pa.guest.due|default(0))|float %}
-    {% set g_credit = (pa.guest.credit|default(0))|float %}
-    <div class="folio-party-grid" style="margin-top:0.85rem">
-      {% if pa.has_company %}
-      <div class="folio-party-card {% if c_due > 0.0005 %}folio-party-card--debt{% elif c_credit > 0.0005 %}folio-party-card--credit{% else %}folio-party-card--ok{% endif %}">
-        <strong class="folio-party-card__title">حساب الشركة — مطعم</strong>
-        <div class="folio-party-card__meta">مطلوب {{ pa.company.charges }}</div>
-        <div class="folio-party-card__bal">
-          {% if c_due > 0.0005 %}عليه {{ pa.company.due }} د.ل
-          {% else %}خالص{% endif %}
-        </div>
-        {% if folio.company_folio and folio.company_folio.lines %}
-        <ul class="folio-party-card__lines">
-          {% for line in folio.company_folio.lines[:8] if line.kind == 'pos' %}
-          <li>{{ line.description }}: {{ line.amount }}</li>
-          {% endfor %}
-        </ul>
-        {% endif %}
-      </div>
-      {% endif %}
-      <div class="folio-party-card {% if g_due > 0.0005 %}folio-party-card--debt{% elif g_credit > 0.0005 %}folio-party-card--credit{% else %}folio-party-card--ok{% endif %}">
-        <strong class="folio-party-card__title">حساب النزيل — مطعم</strong>
-        <div class="folio-party-card__meta">مطلوب {{ pa.guest.charges }}</div>
-        <div class="folio-party-card__bal">
-          {% if g_due > 0.0005 %}عليه {{ pa.guest.due }} د.ل
-          {% else %}خالص{% endif %}
-        </div>
-        {% if folio.guest_folio and folio.guest_folio.lines %}
-        <ul class="folio-party-card__lines">
-          {% for line in folio.guest_folio.lines[:8] if line.kind == 'pos' %}
-          <li>{{ line.description }}: {{ line.amount }}</li>
-          {% endfor %}
-        </ul>
-        {% endif %}
-      </div>
-    </div>
-    {% endif %}
     {% if payment_ledger and folio_scope|default('all') != 'restaurant' %}
-    <div id="payment-ledger-section" style="margin-top:1rem;scroll-margin-top:1rem">
+    {% set _ledger_pos_n = namespace(n=0) %}
+    {% for m in payment_ledger %}{% if m.sale_id %}{% set _ledger_pos_n.n = _ledger_pos_n.n + 1 %}{% endif %}{% endfor %}
+    <div id="payment-ledger-section" style="margin-top:0.35rem;scroll-margin-top:1rem">
       <h3 style="margin:0 0 0.45rem;font-size:1rem">حركة الحساب بالترتيب</h3>
       <p class="muted" style="font-size:0.88rem;margin:0 0 0.65rem">
         مجموع إيصالات القبض المسجّلة: <strong>{{ payments_gross }} د.ل</strong>
@@ -804,10 +948,43 @@
         — صافي المطبّق على الحساب: <strong>{{ folio.paid }} د.ل</strong>
         — المستحق: <strong>{{ folio.total }} د.ل</strong>
       </p>
+      {% if (can_reverse_entry|default(false) or can_repair_room_charges|default(false)) and _ledger_pos_n.n > 0 %}
+      <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-selected" id="ledger-bulk-detach-form" style="margin:0 0 0.55rem">
+        {% include "_csrf_field.html" %}
+        <div style="display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center">
+          <button type="submit" class="btn" id="ledger-bulk-detach-btn" style="background:#fff7ed;border-color:#fb923c;color:#9a3412;font-weight:700"
+                  onclick="var n=document.querySelectorAll('input.ledger-pos-cb[form=&quot;ledger-bulk-detach-form&quot;]:checked').length; if(!n){alert('حدّد فاتورة مطعم واحدة على الأقل.');return false;} return confirm('عكس / فصل '+n+' فاتورة مطعم عن الحجز؟\nتُزال من الكشف والمتبقي يُحدَّث فوراً.');">↩ عكس المحدد (<span id="ledger-pos-selected-n">0</span> / {{ _ledger_pos_n.n }})</button>
+          <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('input.ledger-pos-cb[form=&quot;ledger-bulk-detach-form&quot;]').forEach(function(cb){cb.checked=true}); if(window.__ledgerPosSelUpdate)window.__ledgerPosSelUpdate();">تحديد كل فواتير المطعم</button>
+          <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('input.ledger-pos-cb[form=&quot;ledger-bulk-detach-form&quot;]').forEach(function(cb){cb.checked=false}); if(window.__ledgerPosSelUpdate)window.__ledgerPosSelUpdate();">إلغاء التحديد</button>
+          {% if can_repair_room_charges|default(false) %}
+          <button type="submit" formaction="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-all-pos" class="btn btn-sm"
+                  style="border-color:#dc2626;color:#991b1b"
+                  onclick="return confirm('فصل كل فواتير المطعم عن هذا الحجز دفعة واحدة؟');">↩ عكس الكل</button>
+          {% endif %}
+        </div>
+      </form>
+      <script>
+      (function () {
+        function updateSel() {
+          var n = document.querySelectorAll('input.ledger-pos-cb[form="ledger-bulk-detach-form"]:checked').length;
+          var el = document.getElementById('ledger-pos-selected-n');
+          if (el) el.textContent = String(n);
+        }
+        window.__ledgerPosSelUpdate = updateSel;
+        document.addEventListener('change', function (ev) {
+          if (ev.target && ev.target.classList && ev.target.classList.contains('ledger-pos-cb')) updateSel();
+        });
+        updateSel();
+      })();
+      </script>
+      {% endif %}
       <table>
         <thead>
           <tr>
-            <th>التاريخ</th>
+            {% if (can_reverse_entry|default(false) or can_repair_room_charges|default(false)) and _ledger_pos_n.n > 0 %}
+            <th style="width:2rem"></th>
+            {% endif %}
+            <th>التاريخ والوقت</th>
             <th>البيان</th>
             <th>الوسيلة</th>
             <th>عليه (+)</th>
@@ -819,8 +996,21 @@
         <tbody>
           {% for m in payment_ledger %}
           <tr>
+            {% if (can_reverse_entry|default(false) or can_repair_room_charges|default(false)) and _ledger_pos_n.n > 0 %}
+            <td>
+              {% if m.sale_id %}
+              <input class="ledger-pos-cb" type="checkbox" name="sale_ids" value="{{ m.sale_id }}" form="ledger-bulk-detach-form" />
+              {% endif %}
+            </td>
+            {% endif %}
             <td style="font-size:0.88rem">{{ pos_format_dt(m.created_at, '%Y-%m-%d %H:%M') if m.created_at else '—' }}</td>
-            <td>{{ m.label }}</td>
+            <td>
+              {% if m.sale_id %}
+              <a href="/pos/receipt/{{ m.sale_id }}?doc=invoice&amp;back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener" title="عرض وطباعة الفاتورة">{{ m.label }}</a>
+              {% else %}
+              {{ m.label }}
+              {% endif %}
+            </td>
             <td style="font-size:0.85rem">
               {% if m.method_kind == 'CASH' %}<span style="color:#166534;font-weight:700">كاش</span>
               {% elif m.method_kind == 'BANK' %}<span style="color:#1e40af;font-weight:700">مصرف</span>
@@ -835,12 +1025,75 @@
               {% else %}خالص{% endif %}
             </td>
             <td>
-              {% if m.kind == 'payment' and m.payment_id %}
+              {% if m.sale_id %}
+              <a style="font-size:0.82rem" target="_blank" rel="noopener"
+                 href="/pos/receipt/{{ m.sale_id }}?doc=invoice&amp;back=/admin/hotel/bookings/{{ booking.id }}">🖨 عرض / طباعة</a>
+              {% if can_fix_room_invoice|default(false) and sale_open_charge_ids is defined and m.sale_id in sale_open_charge_ids %}
+              <details style="display:inline-block;margin-inline-start:0.35rem;vertical-align:middle">
+                <summary class="btn" style="font-size:0.75rem;padding:0.15rem 0.4rem;cursor:pointer;border-color:#0ea5e9;background:#f0f9ff;color:#0369a1">نقل شقة</summary>
+                <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/{{ sale_open_charge_ids[m.sale_id] }}/transfer"
+                      style="margin-top:0.35rem;display:grid;gap:0.25rem;min-width:12rem"
+                      onsubmit="return confirm('نقل فاتورة المطعم #{{ m.sale_id }} إلى الشقة المختارة؟');">
+                  {% include "_csrf_field.html" %}
+                  <select name="target_room_id" required style="font-size:0.72rem;padding:0.2rem">
+                    <option value="">— الشقة الصحيحة —</option>
+                    {% for r in occupied_rooms_for_transfer|default([]) %}
+                    {% if r.id != booking.room_id %}
+                    <option value="{{ r.id }}">شقة {{ r.number }}{% if r.guest_name or r.pos_guest_name %} — {{ r.guest_name or r.pos_guest_name }}{% endif %}</option>
+                    {% endif %}
+                    {% endfor %}
+                  </select>
+                  <input name="reason" placeholder="ملاحظة (اختياري)" style="font-size:0.72rem;padding:0.2rem" />
+                  <button type="submit" class="btn btn-sm btn-primary" style="font-size:0.72rem">تأكيد النقل</button>
+                </form>
+              </details>
+              <details style="display:inline-block;margin-inline-start:0.25rem;vertical-align:middle">
+                <summary class="btn" style="font-size:0.75rem;padding:0.15rem 0.4rem;cursor:pointer;border-color:#fca5a5;background:#fef2f2;color:#b91c1c">حذف</summary>
+                <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/{{ sale_open_charge_ids[m.sale_id] }}/void"
+                      style="margin-top:0.35rem;display:grid;gap:0.25rem;min-width:11rem"
+                      onsubmit="return confirm('حذف فاتورة المطعم #{{ m.sale_id }} من الحساب نهائياً؟ يُعاد المخزون.');">
+                  {% include "_csrf_field.html" %}
+                  <input name="reason" required minlength="3" placeholder="سبب الحذف *" style="font-size:0.72rem;padding:0.2rem" />
+                  <button type="submit" class="btn btn-sm btn-danger" style="font-size:0.72rem">تأكيد الحذف</button>
+                </form>
+              </details>
+              {% endif %}
+              {% if can_reverse_entry|default(false) or can_repair_room_charges|default(false) %}
+              <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/pos-sales/{{ m.sale_id }}/detach"
+                    style="display:inline;margin-inline-start:0.35rem"
+                    onsubmit="return confirm('عكس / فصل فاتورة #{{ m.sale_id }} عن هذا الحجز؟\nتُزال من كشف الحساب ويُحدَّث المتبقي.\n(فاتورة المطعم نفسها لا تُلغى — فقط الربط بالحجز)');">
+                {% include "_csrf_field.html" %}
+                <input type="hidden" name="reason" value="عكس فاتورة مطعم من حركة الحساب — فصل عن الحجز" />
+                <button type="submit" class="btn" style="font-size:0.75rem;padding:0.15rem 0.4rem;border-color:#f59e0b;background:#fff7ed;color:#9a3412">↩ عكس</button>
+              </form>
+              {% endif %}
+              {% elif m.kind == 'payment' and m.payment_id %}
               <a style="font-size:0.82rem" target="_blank" rel="noopener"
                  href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt&payment_id={{ m.payment_id }}">🖨 قبض</a>
+              {% if m.proof_filename %}
+              · <a style="font-size:0.82rem" href="/admin/hotel/bookings/{{ booking.id }}/payment-proof?payment_id={{ m.payment_id }}">🪪 إيداع</a>
+              {% endif %}
+              {% if can_reverse_entry|default(false) %}
+              <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/payments/{{ m.payment_id }}/reverse"
+                    style="display:inline;margin-inline-start:0.35rem"
+                    onsubmit="return confirm('عكس هذا القبض؟ سيُلغى أثره من الحجز والقيود.');">
+                {% include "_csrf_field.html" %}
+                <input type="hidden" name="reason" value="عكس قبض من صفحة الحجز" />
+                <button type="submit" class="btn" style="font-size:0.75rem;padding:0.15rem 0.4rem;border-color:#f59e0b;background:#fff7ed;color:#9a3412">↩ عكس</button>
+              </form>
+              {% endif %}
               {% elif m.kind == 'refund' and m.refund_id %}
               <a style="font-size:0.82rem;color:#c2410c" target="_blank" rel="noopener"
                  href="/admin/hotel/bookings/{{ booking.id }}/refunds/{{ m.refund_id }}/voucher">🖨 صرف</a>
+              {% if can_reverse_entry|default(false) %}
+              <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/refunds/{{ m.refund_id }}/reverse"
+                    style="display:inline;margin-inline-start:0.35rem"
+                    onsubmit="return confirm('عكس هذا الاسترداد؟ سيُستعاد رصيد الحجز ويُلغى القيد.');">
+                {% include "_csrf_field.html" %}
+                <input type="hidden" name="reason" value="عكس استرداد من صفحة الحجز" />
+                <button type="submit" class="btn" style="font-size:0.75rem;padding:0.15rem 0.4rem;border-color:#f59e0b;background:#fff7ed;color:#9a3412">↩ عكس</button>
+              </form>
+              {% endif %}
               {% else %}
               <span class="muted">—</span>
               {% endif %}
@@ -850,14 +1103,86 @@
         </tbody>
       </table>
     </div>
+    {% elif folio_scope|default('all') != 'restaurant' %}
+    <p class="muted" style="margin:0.5rem 0 0">لا توجد حركات مسجّلة على هذا الحجز بعد.</p>
+    {% endif %}
+
+    {% if breakfast_hotel_costs and folio_scope|default('all') != 'restaurant' %}
+    <div id="breakfast-hotel-costs" style="margin-top:1rem;padding:0.75rem 0.9rem;background:#f8fafc;border:1px dashed #94a3b8;border-radius:10px">
+      <h3 style="margin:0 0 0.35rem;font-size:0.98rem;color:#334155">وجبات الإفطار (تكلفة فندق — ليست على النزيل)</h3>
+      <p class="muted" style="margin:0 0 0.55rem;font-size:0.82rem;line-height:1.5">
+        تُسجَّل هنا للمرجعية فقط ولا تدخل في حركة الحساب أو الفاتورة النهائية أو رصيد النزيل.
+      </p>
+      <table class="booking-detail-table" style="margin:0">
+        <thead>
+          <tr>
+            <th>البيان</th>
+            <th>الحالة</th>
+            <th style="text-align:left">المبلغ</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in breakfast_hotel_costs %}
+          <tr>
+            <td>{{ row.label }}</td>
+            <td>
+              {% if row.status == 'pending' %}
+              <span style="color:#c2410c;font-size:0.82rem">معلّق — بانتظار التسوية</span>
+              {% else %}
+              <span style="color:#64748b;font-size:0.82rem">مسوّى كتكلفة فندق</span>
+              {% endif %}
+            </td>
+            <td style="text-align:left">{{ '%.3f' % row.amount }} د.ل</td>
+            <td>
+              {% if row.sale_id %}
+              <a class="btn" style="font-size:0.78rem;padding:0.15rem 0.45rem"
+                 href="/pos/receipt/{{ row.sale_id }}?doc=invoice&amp;back=/admin/hotel/bookings/{{ booking.id }}"
+                 target="_blank" rel="noopener">عرض</a>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+          <tr>
+            <th colspan="2">إجمالي تكلفة الإفطار (فندق)</th>
+            <th style="text-align:left">{{ '%.3f' % breakfast_hotel_cost_total }} د.ل</th>
+            <th></th>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if _fscope == 'restaurant' %}
+    {% set rs = _slices.restaurant if _slices else none %}
+    <h3 style="margin:0.5rem 0 0.4rem;font-size:1rem">فواتير المطعم المطلوبة من الفندق</h3>
+    <table class="booking-detail-table">
+      {% if rs and rs.lines %}
+      {% for line in rs.lines %}
+      <tr style="background:#fffbeb">
+        <td>
+          {% if line.sale_id %}
+          <a href="/pos/receipt/{{ line.sale_id }}?doc=invoice&amp;back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener" title="عرض وطباعة الفاتورة">{{ line.description }}</a>
+          {% else %}
+          {{ line.description }}
+          {% endif %}
+        </td>
+        <td style="text-align:left">{{ line.amount }} د.ل</td>
+      </tr>
+      {% endfor %}
+      <tr><th>إجمالي المطلوب للمطعم</th><th style="text-align:left">{{ rs.total }} د.ل</th></tr>
+      {% else %}
+      <tr><td colspan="2" class="muted">لا توجد فواتير مطعم مطلوبة من هذا الحجز.</td></tr>
+      {% endif %}
+    </table>
     {% endif %}
   </div>
 
   {% if folio_scope|default('all') != 'restaurant' and (booking.booking_status.value in ('CHECKED_IN', 'CHECKED_OUT') or guest_account.amount_due > 0) %}
-  <div class="card bd-collapsible" data-bd-title="تتبّع الدين والمطالبة" style="margin:0.75rem 0 0;background:#fff7ed;border-color:#fdba74" id="booking-follow-up-card">
-    <h2 style="margin:0 0 0.4rem;font-size:1.02rem;color:#9a3412">تتبّع الدين والمطالبة</h2>
+  <div class="card bd-collapsible" data-bd-title="تتبّع المستحق والمطالبة" style="margin:0.75rem 0 0;background:#fff7ed;border-color:#fdba74" id="booking-follow-up-card">
+    <h2 style="margin:0 0 0.4rem;font-size:1.02rem;color:#9a3412">تتبّع المستحق والمطالبة</h2>
     <p class="muted" style="margin:0 0 0.75rem;font-size:0.84rem;line-height:1.5">
-      إذا وعد الزبون بالسداد لاحقاً (أو مدّد الإقامة دون دفع)، سجّل التتبّع ليبقى الدين أمام الاستقبال في
+      إذا وعد الزبون بالسداد لاحقاً (أو مدّد الإقامة دون دفع)، سجّل التتبّع ليبقى المستحق أمام الاستقبال في
       <a href="/admin/hotel/debts">صفحة الذمم</a> وعلى الشارات حتى التحصيل.
       يمكن أيضاً إرسال مطالبة واتساب يومياً حتى السداد.
     </p>
@@ -873,7 +1198,7 @@
           ملاحظة للموظفين (اختياري)
           <input name="note" placeholder="مثال: وعد بالدفع غداً — لن يغادر الآن" value="{{ booking.follow_up_note or '' }}" />
         </label>
-        <button class="btn btn-primary" type="submit" style="background:#dc2626;border-color:#b91c1c">🔔 تتبّع كدين حتى التحصيل</button>
+        <button class="btn btn-primary" type="submit" style="background:#dc2626;border-color:#b91c1c">🔔 تتبّع كمستحق حتى التحصيل</button>
       </form>
       {% else %}
       <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/debt-watch" style="margin:0.35rem 0 0;display:inline">
@@ -924,6 +1249,10 @@
   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap">
     <div>
       <h2 style="margin:0;font-size:1.05rem">متابعة عرض السعر</h2>
+      <p style="margin:0.55rem 0 0;display:flex;gap:0.4rem;flex-wrap:wrap">
+        <a class="btn btn-sm btn-primary" href="/admin/hotel/bookings/{{ booking.id }}/quotation-sheet?print=1" target="_blank" rel="noopener">طباعة / PDF</a>
+        <a class="btn btn-sm" href="/admin/hotel/bookings/{{ booking.id }}/quotation-sheet?share=whatsapp" target="_blank" rel="noopener" style="background:#ecfdf5;border-color:#86efac;color:#166534">إرسال واتساب</a>
+      </p>
       <p style="margin:0.35rem 0 0">
         الحالة: <strong style="color:{{ qcolor }}">{{ quotation_status_label(booking.quotation_status) }}</strong>
         {% if booking.quotation_valid_until %} · صالح حتى: <strong>{{ booking.quotation_valid_until }}</strong>{% endif %}
@@ -947,7 +1276,7 @@
   <h3 style="margin:0 0 0.5rem;font-size:0.95rem">تحويل إلى حجز فعلي</h3>
   <p class="muted" style="margin:0 0 0.65rem;font-size:0.85rem">{{ prepayment_percent_label }} — سجّل الدفع المطلوب ليصبح حجزاً مؤكداً.</p>
   <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/convert-quotation" class="row" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap" id="convert-quotation-form">
-    {% set prep_pct = prepayment_percent | default(100) %}
+    {% set prep_pct = prepayment_percent | default(0, true) %}
     {% set due_total = booking.accommodation_total - (booking.discount_amount or 0) %}
     {% set req_pay = (due_total * prep_pct / 100) if prep_pct > 0 else 0 %}
     <div id="convert-payment-fields"{% if prep_pct == 0 %} hidden{% endif %}>
@@ -957,7 +1286,7 @@
       <label style="font-size:0.88rem">وسيلة الدفع{% if prep_pct > 0 %} *{% endif %}
         <select name="pay_method_id" id="convert-pay-method" {% if prep_pct > 0 %}required{% endif %} style="display:block;margin-top:0.15rem">
           <option value="">— اختر —</option>
-          {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
+          {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>{% endfor %}
         </select>
       </label>
     </div>
@@ -969,6 +1298,36 @@
 {% endif %}
 
 {% if not is_quotation and booking.booking_status.value in ('PENDING','CONFIRMED') %}
+{% set _same_day_stay = booking.check_in == booking.check_out %}
+{% set _departed_due = booking.check_out <= today %}
+{% if _same_day_stay or _departed_due %}
+<div class="card" style="margin:0.75rem 0;border-color:#f59e0b;background:#fffbeb">
+  <p style="margin:0 0 0.5rem;font-weight:700;color:#9a3412">
+    {% if _same_day_stay %}إقامة يومية (وصول ومغادرة في {{ booking.check_in }}) — ليلة واحدة.{% else %}موعد المغادرة حان أو فات والحجز ما زال «مؤكد» دون تسكين.{% endif %}
+  </p>
+  <p class="muted" style="margin:0 0 0.65rem;font-size:0.88rem;line-height:1.55">
+    إذا ما زال النزيل مقيماً: اضغط <strong>تسكين</strong> أدناه — تواريخ الحجز تبقى كما هي ويُسجَّل وقت الإجراء الآن.
+    إذا سكن وغادر فعلاً دون إنهاء الإجراء في المنظومة، استخدم الزر أدناه:
+    يسجّل <strong>التسكين ثم المغادرة</strong> دفعة واحدة (يعمل حتى لو ظهرت الشقة «تحتاج تنظيف»).
+    الفائض يُرحَّل للمحفظة افتراضياً.
+    إذا لم يأتِ وطلب موعداً جديداً: استخدم
+    <a href="#booking-adjust-dates"><strong>تغيير موعد الوصول</strong></a>
+    ثم أكّد واسكن.
+  </p>
+  <div class="row" style="gap:0.5rem;flex-wrap:wrap;align-items:center">
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/complete-departed-stay"
+        onsubmit="return confirm('تأكيد: النزيل سكن وغادر — تسجيل تسكين ومغادرة الآن؟');"
+        style="margin:0">
+    {% include "_csrf_field.html" %}
+    <input type="hidden" name="credit_disposition" value="wallet" />
+    <button class="btn btn-primary" type="submit" style="background:#b45309;border-color:#92400e">
+      النزيل غادر — إنهاء الإقامة الآن
+    </button>
+  </form>
+  <a class="btn" href="#booking-adjust-dates">تغيير الموعد أولاً</a>
+  </div>
+</div>
+{% endif %}
 <div class="card booking-detail-actions-card bd-collapsible" id="booking-checkin-actions" data-bd-title="إجراءات الحجز (تسكين / تمديد)" data-bd-open>
   <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap">
     <div>
@@ -993,6 +1352,11 @@
             <span class="booking-checkin-form__lbl">تاريخ التسكين</span>
             <strong dir="ltr">{{ booking.check_in }}</strong>
             <span class="muted">من إنشاء الحجز — لا يُطلب إدخاله يدوياً</span>
+            {% if booking.check_in < today %}
+            <span class="muted" style="display:block;color:#9a3412;margin-top:0.2rem">
+              التسكين المتأخر مسموح: تبقى تواريخ الحجز كما هي، ويُسجَّل وقت الإجراء الآن فقط.
+            </span>
+            {% endif %}
           </div>
           <div class="booking-checkin-form__date">
             <span class="booking-checkin-form__lbl">المغادرة</span>
@@ -1005,7 +1369,10 @@
           <div class="booking-checkin-form__more-body">
             <label class="booking-checkin-form__field">
               تاريخ وصول مختلف
-              <input type="date" name="actual_arrival" min="{{ today }}" max="{{ booking.check_out }}" />
+              {% set _arr_max = today if today > booking.check_out else booking.check_out %}
+              <input type="date" name="actual_arrival"
+                     min="{{ booking.check_in }}"
+                     max="{{ _arr_max }}" />
             </label>
             <label class="booking-checkin-form__field">
               وقت الوصول
@@ -1176,7 +1543,7 @@
     <div class="checkout-desk-panel">
       <div class="checkout-desk-panel__head">
         <div>
-          <p class="checkout-desk-panel__title">ملخص الغرفة والنزيل قبل المغادرة</p>
+          <p class="checkout-desk-panel__title">ملخص الشقة والنزيل قبل المغادرة</p>
           <p class="muted" style="margin:0.2rem 0 0;font-size:0.84rem;line-height:1.45">
             حساب مختصر + فواتير المطعم والمغسلة (قابلة للعرض/إعادة الطباعة) + تسجيل مخالفات التلف أو الفقدان
           </p>
@@ -1197,7 +1564,7 @@
               {% endif %}
             </div>
             <div class="muted" style="font-size:0.8rem" dir="ltr">
-              {{ booking.check_in }} → {{ booking.check_out }}
+              {{ booking.check_in }}{% if booking.check_in_time %} {{ booking.check_in_time }}{% endif %} → {{ booking.check_out }}{% if booking.check_out_time %} {{ booking.check_out_time }}{% endif %}
               · ref {{ booking.reference }}
             </div>
           </div>
@@ -1214,7 +1581,7 @@
         </div>
         <div class="checkout-desk-kpi">
           <span class="checkout-desk-kpi__lbl">سعر الليلة</span>
-          <span class="checkout-desk-kpi__val">{{ '%.3f'|format((booking.nightly_rate or 0)|float) }}</span>
+          <span class="checkout-desk-kpi__val">{% if booking.stay_rate_parts|length > 1 %}{% for n, r in booking.stay_rate_parts %}{{ n }}×{{ '%.0f'|format(r) }}{% if not loop.last %} + {% endif %}{% endfor %}{% else %}{{ '%.3f'|format((booking.nightly_rate or 0)|float) }}{% endif %}</span>
         </div>
         <div class="checkout-desk-kpi">
           <span class="checkout-desk-kpi__lbl">إجمالي الإقامة</span>
@@ -1265,7 +1632,7 @@
             <thead>
               <tr>
                 <th>رقم الفاتورة</th>
-                <th>التاريخ</th>
+                <th>التاريخ والوقت</th>
                 <th>الإجمالي</th>
                 <th>متبقي</th>
                 <th></th>
@@ -1308,6 +1675,7 @@
             <thead>
               <tr>
                 <th>رقم الفاتورة</th>
+                <th>الوقت</th>
                 <th>الوصف</th>
                 <th>الكمية</th>
                 <th>الإجمالي</th>
@@ -1324,6 +1692,7 @@
                   <span class="muted" title="مسجّل على الحجز دون فاتورة POS">خدمة #{{ svc.id }}</span>
                   {% endif %}
                 </td>
+                <td dir="ltr" style="white-space:nowrap">{{ pos_format_dt(svc.created_at, '%Y-%m-%d %H:%M') if svc.created_at else '—' }}</td>
                 <td>{{ svc.name_ar }}{% if svc.notes %} <span class="muted" style="font-size:0.82rem">({{ svc.notes }})</span>{% endif %}</td>
                 <td dir="ltr">{{ svc.quantity }}</td>
                 <td dir="ltr" style="font-weight:800;font-variant-numeric:tabular-nums">{{ '%.3f'|format((svc.line_total or 0)|float) }}</td>
@@ -1370,6 +1739,9 @@
                 <td>
                   {% if svc.sale_id %}
                   <a class="btn btn-sm" href="/pos/receipt/{{ svc.sale_id }}?back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener">عرض</a>
+                  {% endif %}
+                  {% if svc.invoice_filename %}
+                  <a class="btn btn-sm" href="/admin/hotel/bookings/{{ booking.id }}/service-invoice?service_id={{ svc.id }}" target="_blank" rel="noopener">صورة الفاتورة</a>
                   {% endif %}
                 </td>
               </tr>
@@ -1465,21 +1837,14 @@
         <label style="display:block;font-size:0.86rem;margin-bottom:0.35rem">
           <input type="radio" name="balance_mode" value="debt" checked /> ترحيل المتبقي إلى <strong>ذمم الحجوزات</strong> لتحرير الشقة والتحصيل لاحقاً (افتراضي)
         </label>
-        {% if can_checkout_write_off|default(false) %}
-        <label style="display:block;font-size:0.86rem;margin-bottom:0.45rem;padding:0.45rem 0.55rem;background:#fef2f2;border:1px solid #fecaca;border-radius:8px">
-          <input type="radio" name="balance_mode" value="write_off" id="balance-mode-write-off" />
-          <strong style="color:#991b1b">مدير النظام فقط:</strong>
-          مغادرة وتسجيل المتبقي كـ<strong>دين غير قابل للتحصيل</strong> (مسجّل ومشطوب في النظام)
-        </label>
         <p class="muted" style="margin:0 0 0.45rem;font-size:0.8rem;line-height:1.45">
-          خيار «مغادرة مع متبقٍ بدون سجل دين» أُلغي. الشطب الإداري يبقى أثراً في سجل ديون الحجز (حالة: مُشطوب / غير قابل للتحصيل).
+          عند وجود متبقٍ: حصّل المبلغ أو رحّله إلى الذمم. الشطب غير متاح من شاشة المغادرة.
         </p>
-        {% endif %}
         <input type="hidden" name="post_as_debt" id="post_as_debt" value="on" />
         <input type="hidden" name="allow_balance" id="allow_balance" value="" />
         <input type="hidden" name="write_off_balance" id="write_off_balance" value="" />
         <label id="debt-note-label" style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.82rem;max-width:420px;margin-bottom:0.35rem">
-          <span id="debt-note-title">ملاحظة الدين (اختياري)</span>
+          <span id="debt-note-title">ملاحظة المستحق (اختياري)</span>
           <input name="debt_note" id="debt_note_input" placeholder="مثال: وعد بالدفع لاحقاً" />
         </label>
         <div id="debt-reminder-wrap" style="display:flex;flex-wrap:wrap;gap:0.55rem;align-items:flex-end;margin-bottom:0.25rem">
@@ -1497,24 +1862,16 @@
         </p>
       </div>
 
-      <div id="credit-settle-box" style="margin-top:0.75rem;padding:0.75rem;background:#ecfdf5;border:1px solid #86efac;border-radius:8px{% if guest_account.amount_credit <= 0 %};display:none{% endif %}">
+      <div id="credit-settle-box" style="margin-top:0.75rem;padding:0.75rem;background:#ecfdf5;border:1px solid #86efac;border-radius:8px{% if (checkout_guest_account.amount_credit if checkout_guest_account is defined and checkout_guest_account else guest_account.amount_credit) <= 0 %};display:none{% endif %}">
         <div style="font-weight:800;color:#166534;margin-bottom:0.35rem">
-          فائض قابل للإرجاع عند المغادرة:
-          <span id="credit-settle-amt" dir="ltr">{{ '%.3f'|format(guest_account.amount_credit or 0) }}</span> د.ل
+          فائض عند المغادرة:
+          <span id="credit-settle-amt" dir="ltr">{{ '%.3f'|format((checkout_guest_account.amount_credit if checkout_guest_account is defined and checkout_guest_account else guest_account.amount_credit) or 0) }}</span> د.ل
         </div>
-        <p style="margin:0 0 0.55rem;font-size:0.88rem;line-height:1.55;color:#14532d">
-          يُسترد نقداً الآن بإيصال صرف. لا يُرحَّل إلى المحفظة.
+        <p style="margin:0;font-size:0.88rem;line-height:1.55;color:#14532d">
+          سيُرحَّل تلقائياً إلى <strong>المحفظة</strong> عند تسجيل المغادرة.
+          الاسترداد النقدي لاحقاً من صفحة المحفظة — وليس من الحجز.
         </p>
-        <input type="hidden" name="credit_disposition" value="refund" />
-        <div id="credit-refund-method-wrap" style="margin-top:0.45rem">
-          <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.82rem;max-width:280px">
-            وسيلة صرف الاسترداد
-            <select name="credit_refund_method_id" id="credit_refund_method_id">
-              <option value="">— اختر —</option>
-              {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
-            </select>
-          </label>
-        </div>
+        <input type="hidden" name="credit_disposition" value="wallet" />
       </div>
     </form>
   </div>
@@ -1528,17 +1885,14 @@
     var form = document.getElementById('checkout-form');
     var creditBox = document.getElementById('credit-settle-box');
     var creditAmtEl = document.getElementById('credit-settle-amt');
-    var creditRefundWrap = document.getElementById('credit-refund-method-wrap');
-    var pageCredit = {{ (guest_account.amount_credit or 0)|float }};
+    var pageCredit = {{ ((checkout_guest_account.amount_credit if checkout_guest_account is defined and checkout_guest_account else guest_account.amount_credit) or 0)|float }};
     var lastCredit = pageCredit;
     function money(v) { return Number(v || 0).toFixed(3); }
     function setCreditUi(credit) {
       lastCredit = Number(credit || 0);
       if (creditAmtEl) creditAmtEl.textContent = money(lastCredit);
       if (!creditBox) return;
-      var show = pageCredit > 0.001 && lastCredit > 0.001;
-      creditBox.style.display = show ? 'block' : 'none';
-      if (creditRefundWrap) creditRefundWrap.style.display = show ? 'block' : 'none';
+      creditBox.style.display = lastCredit > 0.001 ? 'block' : 'none';
     }
     async function loadPreview() {
       if (!depInp || !depInp.value) return;
@@ -1590,26 +1944,18 @@
     if (btn) btn.addEventListener('click', loadPreview);
     if (depInp) depInp.addEventListener('change', function () { if (previewBox.style.display !== 'none') loadPreview(); });
     (function syncBalanceModeUi() {
-      var noteTitle = document.getElementById('debt-note-title');
-      var noteInput = document.getElementById('debt_note_input');
       var remWrap = document.getElementById('debt-reminder-wrap');
       var remHint = document.getElementById('debt-reminder-hint');
       function apply() {
         if (!form) return;
         var mode = (form.querySelector('input[name="balance_mode"]:checked') || {}).value || 'debt';
-        var isWriteOff = mode === 'write_off';
         var isDebt = mode === 'debt';
         var debtFld = document.getElementById('post_as_debt');
         var allowFld = document.getElementById('allow_balance');
         var writeOffFld = document.getElementById('write_off_balance');
         if (debtFld) debtFld.value = isDebt ? 'on' : '';
         if (allowFld) allowFld.value = '';
-        if (writeOffFld) writeOffFld.value = isWriteOff ? 'on' : '';
-        if (noteTitle) noteTitle.textContent = isWriteOff ? 'سبب الشطب (إلزامي)' : 'ملاحظة الدين (اختياري)';
-        if (noteInput) {
-          noteInput.placeholder = isWriteOff ? 'مثال: نزيل غادر بلا سداد — شطب إداري' : 'مثال: وعد بالدفع لاحقاً';
-          noteInput.required = isWriteOff;
-        }
+        if (writeOffFld) writeOffFld.value = '';
         if (remWrap) remWrap.style.display = isDebt ? '' : 'none';
         if (remHint) remHint.style.display = isDebt ? '' : 'none';
       }
@@ -1620,37 +1966,14 @@
       }
       apply();
     })();
-    if (form) form.addEventListener('submit', function (e) {
+    if (form) form.addEventListener('submit', function () {
       var mode = (form.querySelector('input[name="balance_mode"]:checked') || {}).value || 'debt';
       var debtFld = document.getElementById('post_as_debt');
       var allowFld = document.getElementById('allow_balance');
       var writeOffFld = document.getElementById('write_off_balance');
       if (debtFld) debtFld.value = mode === 'debt' ? 'on' : '';
       if (allowFld) allowFld.value = '';
-      if (writeOffFld) writeOffFld.value = mode === 'write_off' ? 'on' : '';
-      if (mode === 'write_off') {
-        var noteEl = document.getElementById('debt_note_input');
-        var note = ((noteEl && noteEl.value) || '').trim();
-        if (note.length < 3) {
-          e.preventDefault();
-          alert('أدخل سبب الشطب (3 أحرف على الأقل) عند تسجيل دين غير قابل للتحصيل.');
-          if (noteEl) noteEl.focus();
-          return;
-        }
-        if (!confirm('تأكيد: تسجيل المتبقي كدين غير قابل للتحصيل (مشطوب في النظام)؟')) {
-          e.preventDefault();
-          return;
-        }
-      }
-      if (pageCredit > 0.001) {
-        var pm = document.getElementById('credit_refund_method_id');
-        if (!pm || !pm.value) {
-          e.preventDefault();
-          alert('يوجد فائض (' + money(Math.max(lastCredit, pageCredit)) + ' د.ل) يُسترد نقداً.\nاختر وسيلة صرف الاسترداد (كاش أو مصرف).');
-          if (creditBox) creditBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          return;
-        }
-      }
+      if (writeOffFld) writeOffFld.value = '';
     });
     /* لا تُحمَّل المعاينة تلقائياً — كانت تمنع المغادرة إن حُسب فائض بالخطأ */
   })();
@@ -1678,8 +2001,8 @@
       <p class="muted" style="margin:0.3rem 0 0;font-size:0.8rem;line-height:1.55">
         <strong>محفظة:</strong> {{ customer_balance.wallet_credit }} د.ل
         · <strong>أرصدة حجوزات أخرى</strong>: {{ customer_balance.hotel_credit|default(0) }} د.ل
-        · دين مطعم {{ customer_balance.restaurant_debt }}
-        · دين فندق {{ customer_balance.hotel_debt }}
+        · مستحق مطعم {{ customer_balance.restaurant_debt }}
+        · مستحق فندق {{ customer_balance.hotel_debt }}
       </p>
       {% if booking.customer_id %}
       <p class="muted" style="margin:0.35rem 0 0;font-size:0.78rem">
@@ -1690,6 +2013,9 @@
     {% endif %}
     {% if booking.guest_type.value == 'COMPANY' %}
     <p><strong>{{ booking.company_name or booking.guest_name }}</strong> <span class="muted">(شركة)</span></p>
+    {% if booking.guest_name and booking.guest_name != booking.company_name %}
+    <p style="margin:0.2rem 0"><span class="muted">النزيل:</span> <strong>{{ booking.guest_name }}</strong></p>
+    {% endif %}
     <p class="muted" style="margin:0.25rem 0">{{ booking.company_contact_phone or booking.guest_phone or '' }}</p>
     {% if booking.company_contact_email or booking.guest_email %}
     <p class="muted">البريد الإلكتروني: {{ booking.company_contact_email or booking.guest_email }}</p>
@@ -1701,6 +2027,9 @@
     <p><strong>{{ booking.guest_name }}</strong>
       {% if booking.guest_phone or booking.guest_email %}<br>{{ booking.guest_phone or '' }}{% if booking.guest_email %} · {{ booking.guest_email }}{% endif %}{% endif %}
     </p>
+    {% if booking.company_name %}
+    <p style="margin:0.2rem 0;color:#1e40af"><span class="muted">الشركة:</span> <strong>{{ booking.company_name }}</strong></p>
+    {% endif %}
     {% if not is_quotation and (booking.guest_id_number or booking.guest_nationality) %}
     <p class="muted" style="font-size:0.88rem">
       الهوية: {{ booking.guest_id_number or '—' }}
@@ -1711,7 +2040,11 @@
     {% endif %}
     <div style="margin:0.65rem 0;padding:0.55rem 0.65rem;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px">
       <div style="font-weight:700;color:#9a3412;margin-bottom:0.35rem">النزلاء المقيمون في الشقة</div>
+      <p class="muted" style="margin:0 0 0.5rem;font-size:0.8rem;line-height:1.5">
+        لمراجعة صورة/مسح الهوية (التاريخ، الصلاحية…) اضغط <strong>🪪 عرض</strong> بجانب كل نزيل.
+      </p>
       {% if booking.guests %}
+      {% set guest_doc_allow_upload = true %}
       <table style="width:100%;font-size:0.88rem">
         <thead>
           <tr>
@@ -1729,13 +2062,18 @@
             <td>{{ g.id_number or '—' }}{% if g.id_type %} · {{ g.id_type }}{% endif %}</td>
             <td>{{ g.nationality or '—' }}</td>
             <td>{{ g.phone or '—' }}</td>
-            <td>{% if g.id_document_filename %}<a href="{{ guest_id_document_url(g.id_document_filename) }}" target="_blank" rel="noopener">عرض 📎</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+            <td>{% include "_guest_id_document_link.html" %}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
       {% else %}
       <p class="muted" style="margin:0">لا توجد أسماء نزلاء مسجّلة — يُستخدم اسم جهة الحجز أعلاه.</p>
+      {% endif %}
+      {% if not is_quotation and booking.booking_status.value in ('PENDING','CONFIRMED','CHECKED_IN','CHECKED_OUT') %}
+      <p style="margin:0.65rem 0 0">
+        <a class="btn btn-sm" href="#booking-card-edit" style="background:#1e3a8a;border-color:#1e40af;color:#fff">✏️ تحرير / إضافة نزيل</a>
+      </p>
       {% endif %}
     </div>
     {% if booking.scheduled_check_out and booking.scheduled_check_out != booking.check_out %}
@@ -1747,12 +2085,12 @@
     </p>
     {% endif %}
   </div>
+
   {% if folio_scope|default('all') != 'restaurant' %}
-  <div class="booking-detail-finance-stack">
   <div class="card booking-detail-card booking-detail-card--account bd-collapsible" data-bd-title="حساب الشركة والنزيل">
     <h2 style="margin-top:0">حساب الشركة والنزيل</h2>
     <p class="muted" style="margin:0 0 0.55rem;font-size:0.82rem;line-height:1.5">
-      كل إضافة أو خصم تُطبَّق فوراً على حساب الشركة أو حساب النزيل. الفائض يُحتسب على أي مستحق جديد، وعند المغادرة يُسترد نقداً — دون ترحيل إلى المحفظة.
+      كل إضافة أو خصم تُطبَّق فوراً على حساب الشركة أو حساب النزيل. الفائض يُحتسب على أي مستحق جديد، وعند المغادرة يُرحَّل إلى المحفظة — والاسترداد النقدي من صفحة المحفظة.
     </p>
     <table class="booking-detail-table">
       <tr><td>إجمالي المستحقات (كل الرسوم)</td><td style="text-align:left">{{ guest_account.total_charges }} د.ل</td></tr>
@@ -1786,8 +2124,17 @@
       </tr>
     </table>
     {% include "hotel/_company_wallet_pay.html" %}
+    {% include "hotel/_guest_wallet_pay.html" %}
     {% if guest_account.amount_credit > 0 %}
-    <p class="muted" style="margin:0.55rem 0 0;font-size:0.88rem">فائض — أي فاتورة/تمديد جديد يُخصم منه فوراً. عند المغادرة يُسترد نقداً بإيصال صرف.</p>
+    <p class="muted" style="margin:0.55rem 0 0;font-size:0.88rem">فائض — أي فاتورة/تمديد جديد يُخصم منه فوراً. عند المغادرة يُرحَّل إلى المحفظة.</p>
+    {% if booking.booking_status.value in ('CANCELLED', 'LATE_CANCELLATION', 'NO_SHOW', 'CHECKED_OUT') %}
+    <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/credit-to-wallet" style="margin:0.65rem 0 0"
+          onsubmit="return confirm('ترحيل {{ '%.3f'|format(guest_account.amount_credit) }} د.ل إلى محفظة العميل لاستخدامه على حجز آخر؟');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <button class="btn btn-sm" type="submit" style="background:#047857;border-color:#065f46;color:#fff">↗ ترحيل الرصيد إلى المحفظة</button>
+      <span class="muted" style="font-size:0.82rem;margin-inline-start:0.4rem">مطلوب عند إلغاء حجز بشقة خاطئة ثم الحجز في شقة أخرى</span>
+    </form>
+    {% endif %}
     {% elif guest_account.amount_due > 0 %}
     <p style="margin:0.55rem 0 0;font-size:0.9rem;color:#b91c1c;font-weight:700">
       متبقٍ — يلزم تحصيل من حساب الشركة أو النزيل قبل اعتبار الحساب خالصاً.
@@ -1796,20 +2143,211 @@
     <p class="muted" style="margin:0.55rem 0 0;font-size:0.88rem">حساب هذا الحجز مُسوّى (رصيد صفر).</p>
     {% endif %}
   </div>
-  </div>
   {% endif %}
 </div>
 
+  {% if not is_quotation and folio_scope|default('all') != 'restaurant' and booking.booking_status.value in ('PENDING','CONFIRMED','CHECKED_IN','CHECKED_OUT') %}
+  <div class="card bd-collapsible" id="booking-card-edit" data-bd-title="تحرير بطاقة الحجز" style="margin-top:1rem;scroll-margin-top:1rem;border-color:#93c5fd;background:#f8fbff">
+    <h2 style="margin:0 0 0.35rem;font-size:1.05rem;color:#1e3a8a">تحرير بطاقة الحجز</h2>
+    <p class="muted" style="margin:0 0 0.75rem;font-size:0.84rem;line-height:1.55">
+      صحّح الاسم أو الهاتف، أرفق جواز/هوية، أو أضف نزيلاً مقيماً إضافياً (متطلبات أمنية).
+      <strong>لا يغيّر هذا الإجراء الأسعار أو المدفوعات أو التواريخ أو حركة الحساب.</strong>
+    </p>
+    <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/edit-card" enctype="multipart/form-data" id="booking-card-edit-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.65rem;margin-bottom:0.85rem">
+        {% if booking.guest_type.value == 'COMPANY' %}
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.85rem">اسم الشركة
+          <input class="input" name="company_name" value="{{ booking.company_name or booking.guest_name or '' }}" required />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.85rem">اسم النزيل (جهة الحجز)
+          <input class="input" name="guest_name" value="{{ booking.guest_name or '' }}" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.85rem">جهة اتصال الشركة
+          <input class="input" name="company_contact_name" value="{{ booking.company_contact_name or '' }}" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.85rem">هاتف الشركة
+          <input class="input" name="company_contact_phone" dir="ltr" value="{{ booking.company_contact_phone or booking.guest_phone or '' }}" />
+        </label>
+        <input type="hidden" name="guest_phone" value="{{ booking.guest_phone or '' }}" />
+        {% else %}
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.85rem">اسم جهة الحجز / النزيل
+          <input class="input" name="guest_name" value="{{ booking.guest_name or '' }}" required />
+        </label>
+        {% if booking.company_name or booking.company_customer_id %}
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.85rem">الشركة التابعة
+          <input class="input" name="company_name" value="{{ booking.company_name or '' }}" />
+        </label>
+        {% endif %}
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.85rem">هاتف التواصل
+          <input class="input" name="guest_phone" dir="ltr" value="{{ booking.guest_phone or '' }}" />
+        </label>
+        {% endif %}
+      </div>
+
+      <div style="font-weight:800;margin:0 0 0.45rem;color:#9a3412">النزلاء المقيمون في الشقة</div>
+      <p class="muted" style="margin:0 0 0.55rem;font-size:0.8rem">كل مقيم يجب أن تظهر بياناته ووثيقته. للنزيل الجديد أرفق صورة الجواز/الهوية.</p>
+      {% set _id_types = guest_id_types|default(['جواز سفر', 'بطاقة شخصية', 'كتيب عائلة', 'وثيقة زواج']) %}
+      {% set _nats = nationalities|default(['ليبيا']) %}
+      {% set _def_nat = default_nationality|default('ليبيا') %}
+      <div id="card-edit-guests" style="display:flex;flex-direction:column;gap:0.65rem"
+           data-default-nationality="{{ _def_nat }}">
+        {% if booking.guests %}
+        {% for g in booking.guests %}
+        {% set cur_type = g.id_type or 'جواز سفر' %}
+        {% set cur_nat = g.nationality or _def_nat %}
+        <div class="card-edit-guest-row" style="border:1px solid #e2e8f0;border-radius:10px;padding:0.65rem;background:#fff">
+          <input type="hidden" name="staying_guest_id" value="{{ g.id }}" />
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.45rem">
+            <label style="font-size:0.8rem">الاسم الكامل
+              <input class="input" name="staying_guest_name" value="{{ g.full_name }}" required />
+            </label>
+            <label style="font-size:0.8rem">رقم الهوية/الجواز
+              <input class="input" name="staying_guest_id_number" value="{{ g.id_number or '' }}" required />
+            </label>
+            <label style="font-size:0.8rem">نوع الوثيقة
+              <select class="input" name="staying_guest_id_type" required>
+                {% for t in _id_types %}
+                <option value="{{ t }}" {% if cur_type == t %}selected{% endif %}>{{ t }}</option>
+                {% endfor %}
+                {% if cur_type and cur_type not in _id_types %}
+                <option value="{{ cur_type }}" selected>{{ cur_type }}</option>
+                {% endif %}
+              </select>
+            </label>
+            <label style="font-size:0.8rem">الجنسية
+              <select class="input" name="staying_guest_nationality" required>
+                {% for nat in _nats %}
+                <option value="{{ nat }}" {% if cur_nat == nat %}selected{% endif %}>{{ nat }}</option>
+                {% endfor %}
+                {% if cur_nat and cur_nat not in _nats %}
+                <option value="{{ cur_nat }}" selected>{{ cur_nat }}</option>
+                {% endif %}
+              </select>
+            </label>
+            <label style="font-size:0.8rem">الهاتف
+              <input class="input" name="staying_guest_phone" dir="ltr" value="{{ g.phone or '' }}" required />
+            </label>
+            <label style="font-size:0.8rem">قادم من
+              <input class="input" name="staying_guest_address" value="{{ g.address or '' }}" required />
+            </label>
+            <label style="font-size:0.8rem">وثيقة {% if g.id_document_filename %}<span style="color:#15803d">(مرفقة ✓)</span>{% else %}<span style="color:#b91c1c">(مطلوبة)</span>{% endif %}
+              <input class="input" type="file" name="staying_guest_id_document_{{ loop.index0 }}" accept="image/*,.pdf" {% if not g.id_document_filename %}required{% endif %} />
+            </label>
+          </div>
+        </div>
+        {% endfor %}
+        {% else %}
+        {% set cur_type = booking.guest_id_type or 'جواز سفر' %}
+        {% set cur_nat = booking.guest_nationality or _def_nat %}
+        <div class="card-edit-guest-row" style="border:1px solid #e2e8f0;border-radius:10px;padding:0.65rem;background:#fff">
+          <input type="hidden" name="staying_guest_id" value="" />
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.45rem">
+            <label style="font-size:0.8rem">الاسم الكامل
+              <input class="input" name="staying_guest_name" value="{{ booking.guest_name or '' }}" required />
+            </label>
+            <label style="font-size:0.8rem">رقم الهوية/الجواز
+              <input class="input" name="staying_guest_id_number" value="{{ booking.guest_id_number or '' }}" required />
+            </label>
+            <label style="font-size:0.8rem">نوع الوثيقة
+              <select class="input" name="staying_guest_id_type" required>
+                {% for t in _id_types %}
+                <option value="{{ t }}" {% if cur_type == t %}selected{% endif %}>{{ t }}</option>
+                {% endfor %}
+                {% if cur_type and cur_type not in _id_types %}
+                <option value="{{ cur_type }}" selected>{{ cur_type }}</option>
+                {% endif %}
+              </select>
+            </label>
+            <label style="font-size:0.8rem">الجنسية
+              <select class="input" name="staying_guest_nationality" required>
+                {% for nat in _nats %}
+                <option value="{{ nat }}" {% if cur_nat == nat %}selected{% endif %}>{{ nat }}</option>
+                {% endfor %}
+                {% if cur_nat and cur_nat not in _nats %}
+                <option value="{{ cur_nat }}" selected>{{ cur_nat }}</option>
+                {% endif %}
+              </select>
+            </label>
+            <label style="font-size:0.8rem">الهاتف
+              <input class="input" name="staying_guest_phone" dir="ltr" value="{{ booking.guest_phone or '' }}" required />
+            </label>
+            <label style="font-size:0.8rem">قادم من
+              <input class="input" name="staying_guest_address" value="{{ booking.guest_address or '' }}" required />
+            </label>
+            <label style="font-size:0.8rem">وثيقة (مطلوبة)
+              <input class="input" type="file" name="staying_guest_id_document_0" accept="image/*,.pdf" required />
+            </label>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+      <template id="card-edit-id-type-opts">
+        {% for t in _id_types %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+      </template>
+      <template id="card-edit-nationality-opts">
+        {% for nat in _nats %}<option value="{{ nat }}">{{ nat }}</option>{% endfor %}
+      </template>
+      <div style="margin:0.65rem 0;display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center">
+        <button type="button" class="btn" id="card-edit-add-guest" style="background:#0f766e;border-color:#0f766e;color:#fff">+ إضافة نزيل مقيم</button>
+        <button type="submit" class="btn btn-primary">حفظ التعديلات</button>
+        <span class="muted" style="font-size:0.78rem">يُسجَّل في سجل التدقيق دون تأثير محاسبي.</span>
+      </div>
+    </form>
+  </div>
+  <script>
+  (function () {
+    var list = document.getElementById('card-edit-guests');
+    var btn = document.getElementById('card-edit-add-guest');
+    if (!list || !btn) return;
+    function optsHtml(tplId, selected) {
+      var tpl = document.getElementById(tplId);
+      if (!tpl) return '';
+      var html = tpl.innerHTML;
+      if (!selected) return html;
+      var needle = 'value="' + selected.replace(/"/g, '&quot;') + '"';
+      if (html.indexOf(needle) >= 0) {
+        return html.replace(needle, needle + ' selected');
+      }
+      return html + '<option value="' + selected.replace(/"/g, '&quot;') + '" selected>' + selected + '</option>';
+    }
+    btn.addEventListener('click', function () {
+      var idx = list.querySelectorAll('.card-edit-guest-row').length;
+      var defNat = list.getAttribute('data-default-nationality') || 'ليبيا';
+      var wrap = document.createElement('div');
+      wrap.className = 'card-edit-guest-row';
+      wrap.style.cssText = 'border:1px solid #e2e8f0;border-radius:10px;padding:0.65rem;background:#fff';
+      wrap.innerHTML =
+        '<input type="hidden" name="staying_guest_id" value="" />' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.45rem">' +
+        '<label style="font-size:0.8rem">الاسم الكامل<input class="input" name="staying_guest_name" required /></label>' +
+        '<label style="font-size:0.8rem">رقم الهوية/الجواز<input class="input" name="staying_guest_id_number" required /></label>' +
+        '<label style="font-size:0.8rem">نوع الوثيقة<select class="input" name="staying_guest_id_type" required>' +
+        optsHtml('card-edit-id-type-opts', 'جواز سفر') + '</select></label>' +
+        '<label style="font-size:0.8rem">الجنسية<select class="input" name="staying_guest_nationality" required>' +
+        optsHtml('card-edit-nationality-opts', defNat) + '</select></label>' +
+        '<label style="font-size:0.8rem">الهاتف<input class="input" name="staying_guest_phone" dir="ltr" required /></label>' +
+        '<label style="font-size:0.8rem">قادم من<input class="input" name="staying_guest_address" required /></label>' +
+        '<label style="font-size:0.8rem">وثيقة (مطلوبة)<input class="input" type="file" name="staying_guest_id_document_' + idx + '" accept="image/*,.pdf" required /></label>' +
+        '</div>';
+      list.appendChild(wrap);
+      wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  })();
+  </script>
+  {% endif %}
+
+
 {% if not is_quotation and folio_scope|default('all') != 'restaurant' and booking_debts %}
-<div class="card bd-collapsible" data-bd-title="ديون الحجز" style="margin-top:1rem;background:#fff7ed;border-color:#fed7aa">
-  <h2 style="margin-top:0">ديون الحجز</h2>
+<div class="card bd-collapsible" data-bd-title="مستحقات الحجز" style="margin-top:1rem;background:#fff7ed;border-color:#fed7aa">
+  <h2 style="margin-top:0">مستحقات الحجز</h2>
   <table>
     <thead>
       <tr>
         <th>المبلغ</th>
         <th>الحالة</th>
         <th>السبب</th>
-        <th>التاريخ</th>
+        <th>التاريخ والوقت</th>
         <th>إجراء</th>
       </tr>
     </thead>
@@ -1826,6 +2364,7 @@
           {% if d.status.value == 'OPEN' %}<span style="color:#b45309;font-weight:700">مفتوح</span>
           {% elif d.status.value == 'COLLECTED' %}<span style="color:#16a34a">مُحصَّل</span>
           {% elif d.status.value == 'WRITTEN_OFF' %}<span style="color:#6b7280;font-weight:700">غير قابل للتحصيل (مشطوب)</span>
+          {% elif d.status.value == 'CORRECTED' %}<span style="color:#0f766e;font-weight:700">مُصحَّح (بدون خسارة)</span>
           {% else %}<span style="color:#6b7280">{{ d.status.value }}</span>{% endif %}
         </td>
         <td>{{ d.reason or '—' }}{% if d.write_off_reason %}<br><span class="muted">{{ d.write_off_reason }}</span>{% endif %}</td>
@@ -1835,13 +2374,17 @@
           <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/debts/{{ d.id }}/collect" class="row" style="gap:0.35rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:0.35rem">
             <input name="amount" type="number" step="0.001" min="0.001" value="{{ d.amount_remaining if d.amount_remaining is not none else d.amount }}" style="width:6.5rem" title="مبلغ التحصيل" />
             <select name="payment_method_id" required>
-              {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
+              {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>{% endfor %}
             </select>
             <button class="btn btn-primary" type="submit">تحصيل</button>
           </form>
           <a class="btn btn-sm" href="/admin/hotel/debts">متابعة من قائمة الذمم</a>
           {% if can_write_off_debt|default(false) %}
-          <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/debts/{{ d.id }}/write-off" class="row" style="gap:0.35rem;align-items:flex-end;flex-wrap:wrap;margin-top:0.35rem" onsubmit="return confirm('شطب الدين كغير قابل للتحصيل (خسارة مسجّلة)؟');">
+          <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/debts/{{ d.id }}/correct" class="row" style="gap:0.35rem;align-items:flex-end;flex-wrap:wrap;margin-top:0.35rem" onsubmit="return confirm('إعفاء المديونية الوهمية دون تسجيل خسارة؟');">
+            <input name="reason" required minlength="4" placeholder="سبب التصحيح (نزيل غادر بلا دين…)" style="min-width:180px" />
+            <button class="btn" type="submit" style="background:#b45309;border-color:#92400e;color:#fff">إعفاء بدون خسارة</button>
+          </form>
+          <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/debts/{{ d.id }}/write-off" class="row" style="gap:0.35rem;align-items:flex-end;flex-wrap:wrap;margin-top:0.35rem" onsubmit="return confirm('شطب المستحق كغير قابل للتحصيل (خسارة مسجّلة)؟');">
             <input name="reason" required minlength="3" placeholder="سبب الشطب (إلزامي)" style="min-width:160px" />
             <button class="btn" type="submit" style="color:#b91c1c">شطب — غير قابل للتحصيل</button>
           </form>
@@ -1855,34 +2398,134 @@
 </div>
 {% endif %}
 
-<div class="card bd-collapsible" data-bd-title="طلبات المطعم على هذا الحجز" style="margin-top:1rem">
+{% set _has_folio_pos = (room_charges|length if room_charges else 0) + (folio_pos_rows|length if folio_pos_rows is defined and folio_pos_rows else 0) %}
+<div class="card bd-collapsible" id="booking-room-charges" data-bd-title="طلبات المطعم على هذا الحجز" style="margin-top:1rem">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap">
     <h2 style="margin:0">طلبات المطعم على هذا الحجز</h2>
-    {% if booking.room_id and room_charges %}
+    <div style="display:flex;gap:0.4rem;flex-wrap:wrap">
+    {% if can_repair_room_charges|default(false) and stale_room_charge_count|default(0) > 0 %}
+    <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-stale" style="margin:0"
+          onsubmit="return confirm('فصل {{ stale_room_charge_count }} فاتورة قديمة عن هذا الحجز؟\nالمسوّاة منها يُزال ربطها فقط — المفتوحة تبقى على الشقة للتسوية أو الإلغاء من عمود الإدارة.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <button type="submit" class="btn" style="background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:700">
+        ⚠ فصل {{ stale_room_charge_count }} وجبة قديمة
+      </button>
+    </form>
+    {% endif %}
+    {% if can_repair_room_charges|default(false) and _has_folio_pos > 0 %}
+    <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-all-pos" style="margin:0"
+          onsubmit="return confirm('فصل كل فواتير المطعم عن هذا الحجز؟\nستُزال من كشف الحساب ولن تُعاد تلقائياً.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <button type="submit" class="btn" style="background:#fff7ed;border-color:#fb923c;color:#9a3412;font-weight:700">
+        ⚠ فصل كل وجبات المطعم ({{ folio_pos_count|default(_has_folio_pos) }})
+      </button>
+    </form>
+    {% endif %}
+    {% if booking.room_id and _has_folio_pos > 0 %}
     <a class="btn btn-primary" href="/hotel/settle/room/{{ booking.room_id }}">تسوية</a>
     {% endif %}
+    </div>
   </div>
-  {% if room_charges %}
+  {% if can_repair_room_charges|default(false) and stale_room_charge_count|default(0) > 0 %}
+  <p class="muted" style="margin:0.65rem 0 0;font-size:0.84rem;line-height:1.55;background:#fffbeb;padding:0.55rem 0.65rem;border-radius:8px;border:1px solid #fde68a">
+    <strong>مدير النظام:</strong> بعض الفواتير تاريخها <strong>قبل التسكين الفعلي</strong> — غالباً فواتير قديمة على الشقة
+    رُبطت تلقائياً. «فصل وجبات قديمة» يُخرجها. إن بقيت وجبات خاطئة داخل أيام الإقامة استخدم «فصل كل وجبات المطعم».
+  </p>
+  {% elif can_repair_room_charges|default(false) and _has_folio_pos > 0 %}
+  <p class="muted" style="margin:0.65rem 0 0;font-size:0.84rem;line-height:1.55;background:#fff7ed;padding:0.55rem 0.65rem;border-radius:8px;border:1px solid #fed7aa">
+    <strong>مدير النظام:</strong>
+    {% if folio_pos_rows|default([]) %}
+    تظهر فواتير في كشف الحساب بلا صف «طلب مطعم» (ربط عبر رقم الحجز فقط) — اخترها بالأسفل ثم «فصل المحدد»، أو «فصل الكل».
+    {% else %}
+    إن كانت هذه الوجبات لنزيل سابق أو بالخطأ: اضغط <strong>فصل كل وجبات المطعم</strong> أو اختر فواتير محددة ثم فصلها من كشف الحساب (بدون إعادة ربط تلقائي).
+    {% endif %}
+  </p>
+  {% endif %}
+  {% if _has_folio_pos > 0 %}
+  {% if can_repair_room_charges|default(false) %}
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-selected" id="detach-selected-pos-form" style="margin:0"
+        onsubmit="return confirm('فصل الفواتير المحددة عن هذا الحجز؟\nتُزال من كشف الحساب فقط — الفاتورة تبقى في المطعم ولن تُلغى محاسبياً.');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+    <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin:0.65rem 0 0.35rem">
+      <button type="submit" class="btn btn-sm" style="background:#fee2e2;border-color:#f87171;color:#991b1b;font-weight:700">
+        فصل المحدد عن الحجز
+      </button>
+      <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('input.detach-pos-cb').forEach(function(cb){cb.checked=true})">تحديد الكل</button>
+      <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('input.detach-pos-cb').forEach(function(cb){cb.checked=false})">إلغاء التحديد</button>
+      <span class="muted" style="font-size:0.8rem">الفصل = إزالة من حساب الحجز (ليس إلغاء فاتورة المخزون)</span>
+    </div>
+  </form>
+  <div style="margin:0.35rem 0 0.75rem;padding:0.65rem;border:1px solid #fecaca;border-radius:10px;background:#fef2f2">
+    <div style="font-weight:700;color:#991b1b;margin-bottom:0.4rem;font-size:0.88rem">إجراءات جماعية (مدير النظام)</div>
+    <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/void-selected" style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;margin:0 0 0.55rem"
+          onsubmit="if(!window.__copyDetachSaleIds(this)){alert('حدّد فاتورة واحدة على الأقل.');return false;} return confirm('إلغاء الفواتير المحددة نهائياً؟\nيُعاد المخزون وتُحذف من الحساب.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <input name="reason" required placeholder="سبب الإلغاء الجماعي" style="min-width:12rem;font-size:0.8rem;padding:0.25rem 0.4rem" />
+      <button type="submit" class="btn btn-sm btn-danger" style="font-weight:700">حذف/إلغاء المحدد</button>
+    </form>
+    <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/settle-selected" style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;margin:0"
+          onsubmit="if(!window.__copyDetachSaleIds(this)){alert('حدّد فاتورة واحدة على الأقل.');return false;} return confirm('تسوية المحدد فندق→مطعم؟\nتُقفل في المطعم وتبقى مستحقة على النزيل.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <input name="bank_ref" required placeholder="مرجع تحويل توا" style="min-width:10rem;font-size:0.8rem;padding:0.25rem 0.4rem" />
+      {% if hotel_settle_source_methods|default([]) %}
+      <select name="from_payment_method_id" style="font-size:0.8rem;padding:0.25rem 0.4rem">
+        <option value="">خزينة تلقائية</option>
+        {% for pm in hotel_settle_source_methods %}
+        <option value="{{ pm.id }}">{{ pm.name_ar or pm.name or ('#' ~ pm.id) }}</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+      <button type="submit" class="btn btn-sm" style="background:#dbeafe;border-color:#3b82f6;color:#1e3a8a;font-weight:700">تسوية المحدد</button>
+      <span class="muted" style="font-size:0.75rem">التسوية ≠ حذف — التحويل للمطعم ثم التحصيل من النزيل</span>
+    </form>
+  </div>
+  <script>
+  window.__copyDetachSaleIds = function(form) {
+    form.querySelectorAll('input[name="sale_ids"][data-bulk-copy]').forEach(function(el){ el.remove(); });
+    var n = 0;
+    document.querySelectorAll('input.detach-pos-cb:checked').forEach(function(cb){
+      var h = document.createElement('input');
+      h.type = 'hidden';
+      h.name = 'sale_ids';
+      h.value = cb.value;
+      h.setAttribute('data-bulk-copy', '1');
+      form.appendChild(h);
+      n += 1;
+    });
+    return n > 0;
+  };
+  </script>
+  {% endif %}
   <table style="margin-top:0.75rem">
     <thead>
       <tr>
+        {% if can_repair_room_charges|default(false) %}<th style="width:2.2rem"></th>{% endif %}
         <th>#الفاتورة</th>
-        <th>التاريخ</th>
+        <th>التاريخ والوقت</th>
         <th>الأصناف</th>
         <th>ملاحظة</th>
         <th>الإجمالي</th>
         <th>مدفوع</th>
         <th>متبقي</th>
         <th>الحالة</th>
+        {% if can_repair_room_charges|default(false) %}<th>إصلاح (أدمن)</th>{% endif %}
+        {% if can_fix_room_invoice|default(false) and not can_repair_room_charges|default(false) %}<th>نقل / حذف</th>{% endif %}
       </tr>
     </thead>
     <tbody>
       {% for c in room_charges %}
-      <tr>
+      {% set _stale = charge_is_stale.get(c.id, false) if charge_is_stale is defined else false %}
+      <tr{% if _stale %} style="background:#fffbeb"{% endif %}>
+        {% if can_repair_room_charges|default(false) %}
+        <td><input class="detach-pos-cb" type="checkbox" name="sale_ids" value="{{ c.sale_id }}" form="detach-selected-pos-form" /></td>
+        {% endif %}
         <td>
           <a class="checkout-invoice-link" href="/pos/receipt/{{ c.sale_id }}?back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener" title="عرض وإعادة طباعة">#{{ c.sale_id }}</a>
+          {% if _stale %}<div style="font-size:0.72rem;color:#b45309;font-weight:700">⚠ قبل الوصول</div>{% endif %}
         </td>
-        <td style="font-size:0.88rem">{{ pos_format_dt(c.created_at, '%Y-%m-%d %H:%M') }}</td>
+        <td style="font-size:0.88rem" dir="ltr">
+          {% if c.sale and c.sale.created_at %}{{ pos_format_dt(c.sale.created_at, '%Y-%m-%d %H:%M') }}{% else %}{{ pos_format_dt(c.created_at, '%Y-%m-%d %H:%M') if c.created_at else '—' }}{% endif %}
+        </td>
         <td style="max-width:320px;font-size:0.9rem">
           {% if c.sale %}
             {% for line in c.sale.lines %}
@@ -1902,15 +2545,122 @@
           {% if c.is_settled or cdue|float <= 0 %}
           <span style="color:#15803d">—</span>
           {% else %}
-          {# الفاتورة ضمن Folio الحجز — تُخصم من حساب الشركة أو النزيل وليس ديناً منفصلاً للكاشير #}
           <span style="color:#1d4ed8" title="مدرجة في كشف الحساب وتُخصم من رصيد الحجز">على حساب الحجز</span>
           <div class="muted" style="font-size:0.75rem;font-weight:600">{{ '%.3f' % cdue }} د.ل</div>
           {% endif %}
         </td>
         <td style="white-space:nowrap">
-          {% if c.is_settled %}تمت التسوية{% else %}ضمن الحجز{% endif %}
+          {% if c.is_settled %}تمت التسوية{% elif _stale %}قديمة / مربوطة بالخطأ{% else %}ضمن الحجز{% endif %}
           <a class="btn btn-sm" style="margin-right:0.35rem" href="/pos/receipt/{{ c.sale_id }}?back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener">عرض / طباعة</a>
         </td>
+        {% if can_repair_room_charges|default(false) %}
+        <td style="min-width:9rem">
+          {% if not c.is_settled %}
+          <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/{{ c.id }}/detach" style="margin:0 0 0.35rem">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+            <button type="submit" class="btn btn-sm" style="width:100%;font-size:0.75rem"
+                    onclick="return confirm('فصل الفاتورة #{{ c.sale_id }} عن هذا الحجز؟');">فصل عن الحجز</button>
+          </form>
+          <details style="margin-bottom:0.35rem">
+            <summary class="btn btn-sm" style="cursor:pointer;width:100%;font-size:0.75rem">نقل إلى شقة</summary>
+            <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/{{ c.id }}/transfer"
+                  style="margin-top:0.35rem;display:grid;gap:0.25rem"
+                  onsubmit="return confirm('نقل الفاتورة #{{ c.sale_id }} إلى الشقة المختارة؟');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+              <select name="target_room_id" required style="font-size:0.72rem;padding:0.2rem">
+                <option value="">— اختر —</option>
+                {% for r in occupied_rooms_for_transfer|default([]) %}
+                {% if r.id != booking.room_id %}
+                <option value="{{ r.id }}">شقة {{ r.number }}{% if r.guest_name or r.pos_guest_name %} — {{ r.guest_name or r.pos_guest_name }}{% endif %}</option>
+                {% endif %}
+                {% endfor %}
+              </select>
+              <input name="reason" placeholder="ملاحظة (اختياري)" style="font-size:0.72rem;padding:0.2rem" />
+              <button type="submit" class="btn btn-sm btn-primary" style="font-size:0.72rem">تأكيد النقل</button>
+            </form>
+          </details>
+          <details>
+            <summary class="btn btn-sm" style="cursor:pointer;width:100%;font-size:0.75rem;color:#b91c1c;border-color:#fecaca">حذف الفاتورة</summary>
+            <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/{{ c.id }}/void" style="margin-top:0.35rem;display:grid;gap:0.25rem"
+                  onsubmit="return confirm('إلغاء الفاتورة #{{ c.sale_id }} نهائياً؟ يُعاد المخزون ويُزال تأثيرها من الحساب.');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+              <input name="reason" required minlength="3" placeholder="سبب الحذف *" style="font-size:0.72rem;padding:0.2rem 0.35rem" />
+              <button type="submit" class="btn btn-sm btn-danger" style="font-size:0.72rem">تأكيد الحذف</button>
+            </form>
+          </details>
+          {% else %}
+          <span class="muted" style="font-size:0.78rem">—</span>
+          {% endif %}
+        </td>
+        {% elif can_fix_room_invoice|default(false) %}
+        <td style="min-width:9rem">
+          {% if not c.is_settled %}
+          <details style="margin-bottom:0.35rem">
+            <summary class="btn btn-sm" style="cursor:pointer;width:100%;font-size:0.75rem">نقل إلى شقة</summary>
+            <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/{{ c.id }}/transfer"
+                  style="margin-top:0.35rem;display:grid;gap:0.25rem"
+                  onsubmit="return confirm('نقل الفاتورة #{{ c.sale_id }} إلى الشقة المختارة؟');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+              <select name="target_room_id" required style="font-size:0.72rem;padding:0.2rem">
+                <option value="">— اختر —</option>
+                {% for r in occupied_rooms_for_transfer|default([]) %}
+                {% if r.id != booking.room_id %}
+                <option value="{{ r.id }}">شقة {{ r.number }}{% if r.guest_name or r.pos_guest_name %} — {{ r.guest_name or r.pos_guest_name }}{% endif %}</option>
+                {% endif %}
+                {% endfor %}
+              </select>
+              <input name="reason" placeholder="ملاحظة (اختياري)" style="font-size:0.72rem;padding:0.2rem" />
+              <button type="submit" class="btn btn-sm btn-primary" style="font-size:0.72rem">تأكيد النقل</button>
+            </form>
+          </details>
+          <details>
+            <summary class="btn btn-sm" style="cursor:pointer;width:100%;font-size:0.75rem;color:#b91c1c;border-color:#fecaca">حذف الفاتورة</summary>
+            <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/{{ c.id }}/void" style="margin-top:0.35rem;display:grid;gap:0.25rem"
+                  onsubmit="return confirm('إلغاء الفاتورة #{{ c.sale_id }} نهائياً؟ يُعاد المخزون ويُزال تأثيرها من الحساب.');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+              <input name="reason" required minlength="3" placeholder="سبب الحذف *" style="font-size:0.72rem;padding:0.2rem 0.35rem" />
+              <button type="submit" class="btn btn-sm btn-danger" style="font-size:0.72rem">تأكيد الحذف</button>
+            </form>
+          </details>
+          {% else %}
+          <span class="muted" style="font-size:0.78rem">—</span>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+      {% for row in folio_pos_rows|default([]) %}
+      <tr style="background:#fef2f2">
+        {% if can_repair_room_charges|default(false) %}
+        <td><input class="detach-pos-cb" type="checkbox" name="sale_ids" value="{{ row.sale_id }}" form="detach-selected-pos-form" checked /></td>
+        {% endif %}
+        <td>
+          <a class="checkout-invoice-link" href="/pos/receipt/{{ row.sale_id }}?back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener">#{{ row.sale_id }}</a>
+          <div style="font-size:0.72rem;color:#b91c1c;font-weight:700">في الكشف بلا طلب شقة</div>
+        </td>
+        <td style="font-size:0.88rem" dir="ltr">{{ pos_format_dt(row.created_at, '%Y-%m-%d %H:%M') if row.created_at else '—' }}</td>
+        <td class="muted" style="font-size:0.85rem">فاتورة مطعم مربوطة برقم الحجز فقط</td>
+        <td class="muted" style="font-size:0.85rem">—</td>
+        <td>{{ '%.3f' % row.total }} د.ل</td>
+        <td style="color:#16a34a">{{ '%.3f' % row.paid }} د.ل</td>
+        <td style="font-weight:700">
+          <span style="color:#1d4ed8">على حساب الحجز</span>
+          <div class="muted" style="font-size:0.75rem;font-weight:600">{{ '%.3f' % row.due }} د.ل</div>
+        </td>
+        <td style="white-space:nowrap">
+          يتيم / كشف فقط
+          <a class="btn btn-sm" href="/pos/receipt/{{ row.sale_id }}?back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener">عرض / طباعة</a>
+        </td>
+        {% if can_repair_room_charges|default(false) %}
+        <td style="min-width:9rem">
+          <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-selected" style="margin:0"
+                onsubmit="return confirm('فصل الفاتورة #{{ row.sale_id }} عن هذا الحجز؟');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+            <input type="hidden" name="sale_ids" value="{{ row.sale_id }}" />
+            <button type="submit" class="btn btn-sm" style="width:100%;font-size:0.75rem">فصل عن الحجز</button>
+          </form>
+        </td>
+        {% endif %}
       </tr>
       {% endfor %}
     </tbody>
@@ -1926,8 +2676,10 @@
   <p class="muted" style="margin-top:0;font-size:0.88rem;line-height:1.6">
     <strong>ملغى</strong> قبل موعد الدخول ·
     <strong>إلغاء متأخر</strong> بعد موعد الدخول دون تسكين ·
-    <strong>No Show</strong> إذا لم يحضر حتى نهاية يوم الوصول (يدوي أو تلقائي).
-    تُطبَّق سياسة الرسوم من «إعدادات الحجز» وتُحرَّر الشقة.
+    <strong>No Show</strong> إذا لم يحضر حتى نهاية يوم الوصول (يدوي أو تلقائي) — يُنهي الحجز ويُحرَّر الشقة.
+    إن أردت <strong>تأجيل الموعد مع احتساب ما فات</strong> (رفضنا حجوزات بسبب حجزه) استخدم
+    «تغيير موعد الوصول» مع خيار «احتساب رسوم المدة المحجوزة».
+    تُطبَّق سياسة الرسوم من «إعدادات الحجز».
   </p>
   <div class="row" style="gap:0.75rem;flex-wrap:wrap;align-items:flex-end">
     {% if pending_cancel_approval %}
@@ -1980,25 +2732,296 @@
 </div>
 {% endif %}
 
-{% if not is_quotation and booking.booking_status.value in ('PENDING','CONFIRMED') %}
-<div class="card bd-collapsible" id="booking-adjust-dates" data-bd-title="تعديل مواعيد الإقامة" style="margin-top:1rem;background:#fffbeb;border-color:#fcd34d">
-  <h2 style="margin-top:0">تعديل مواعيد الإقامة</h2>
-  <p class="muted" style="margin-top:0;font-size:0.88rem;line-height:1.6">
-    قبل التسكين — لتعديل <strong>الوصول المبكر</strong> أو <strong>المغادرة المبكرة</strong> مع إعادة حساب المبلغ والتحقق من توفر الشقة.
+{% if not is_quotation and can_manage_booking|default(false) and booking.booking_status.value not in ('CANCELLED','NO_SHOW','LATE_CANCELLATION','CHECKED_OUT') %}
+{% set _rate_is_admin = user_is_system_admin|default(false) %}
+{% set _rate_otp_needed = (not _rate_is_admin) and (hotel_price_override_otp_required|default(true)) %}
+<div class="card bd-collapsible" id="booking-correct-rate" data-bd-title="تصحيح سعر الليلة على الحجز" data-bd-open style="margin-top:1rem;scroll-margin-top:1rem;background:#fff7ed;border-color:#fb923c">
+  <h2 style="margin-top:0">تصحيح سعر الليلة على الحجز</h2>
+  <p class="muted" style="margin-top:0;font-size:0.88rem;line-height:1.65">
+    للحجوزات المنشأة بالفعل (مؤكد / مقيم) إذا أُدخل سعر خاطئ عند الإنشاء (مثل 397 بدل 390).
+    يُحدَّث <strong>سعر الليلة وإجمالي الإقامة</strong> على هذا الحجز فقط — سعر الشقة في الإعدادات لا يتغيّر.
+    {% if _rate_is_admin %}أنت مدير نظام — نفّذ مباشرة.{% elif _rate_otp_needed %}للموظف: اطلب رمز الأدمن ثم احفظ.{% endif %}
   </p>
-  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/adjust-stay" class="row" style="gap:0.65rem;align-items:flex-end;flex-wrap:wrap">
-    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.82rem">
-      وصول أبكر (اختياري)
-      <input type="date" name="new_check_in" max="{{ booking.check_in }}" value="" />
+  <p style="margin:0 0 0.75rem;font-size:0.9rem">
+    السعر الحالي على الحجز:
+    <strong dir="ltr">{{ '%.3f'|format((booking.nightly_rate or 0)|float) }} د.ل</strong>
+    · إجمالي الإقامة:
+    <strong dir="ltr">{{ '%.3f'|format((booking.accommodation_total or 0)|float) }} د.ل</strong>
+    · الليالي: <strong>{{ booking.nights }}</strong>
+  </p>
+  {% if _rate_otp_needed %}
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/correct-nightly-rate" class="row" style="gap:0.45rem;align-items:flex-end;flex-wrap:wrap;margin:0 0 0.65rem">
+    <input type="hidden" name="otp_action" value="request_otp" />
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      سعر الليلة الصحيح (للموافقة)
+      <input type="number" name="new_nightly_rate" step="0.001" min="0.001" required
+             value="{{ '%.3f'|format((booking.nightly_rate or 0)|float) }}" style="min-width:140px" dir="ltr" />
     </label>
-    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.82rem">
-      مغادرة أبكر (اختياري)
-      <input type="date" name="new_check_out" min="{{ booking.check_in }}" max="{{ booking.check_out }}" value="" />
-    </label>
-    <button class="btn" type="submit">تطبيق التعديل</button>
+    <button class="btn" type="submit" style="background:#9a3412;border-color:#7c2d12;color:#fff">① طلب رمز الأدمن</button>
   </form>
-  <p class="muted" style="margin:0.65rem 0 0;font-size:0.8rem">المواعيد الحالية: {{ booking.check_in }} → {{ booking.check_out }} ({{ booking.nights }} ليلة)</p>
+  {% endif %}
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/correct-nightly-rate"
+        class="row" style="gap:0.45rem;align-items:flex-end;flex-wrap:wrap;margin:0"
+        onsubmit="return confirm('تأكيد تصحيح سعر الليلة على هذا الحجز؟');">
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      سعر الليلة الصحيح (د.ل) *
+      <input type="number" name="new_nightly_rate" step="0.001" min="0.001" required
+             value="{{ '%.3f'|format((booking.nightly_rate or 0)|float) }}" style="min-width:140px" dir="ltr" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem;flex:1;min-width:14rem">
+      سبب التصحيح *
+      <input name="reason" required minlength="3" placeholder="تصحيح إدخال 397 بدل 390" />
+    </label>
+    {% if _rate_otp_needed %}
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      رمز الأدمن (6 أرقام) *
+      <input type="text" name="correct_rate_otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+             required placeholder="000000" autocomplete="one-time-code"
+             style="min-width:8rem;letter-spacing:0.2em;font-weight:700" dir="ltr" />
+    </label>
+    {% endif %}
+    <button class="btn btn-primary" type="submit" style="background:#c2410c;border-color:#9a3412">
+      {% if _rate_otp_needed %}② حفظ بعد الرمز{% else %}حفظ السعر الصحيح{% endif %}
+    </button>
+  </form>
 </div>
+{% endif %}
+
+{% if not is_quotation and can_manage_booking|default(false) and booking.booking_status.value not in ('CANCELLED','NO_SHOW','LATE_CANCELLATION') %}
+{% set _adj_is_admin = user_is_system_admin|default(false) %}
+{% set _adj_otp_needed = (not _adj_is_admin) and (hotel_price_override_otp_required|default(true)) %}
+<div class="card bd-collapsible" id="booking-adjust-discount" data-bd-title="تصحيح خصم / إعفاء أدمن" {% if (booking.discount_amount or 0)|float > 0.0005 %}data-bd-open{% endif %} style="margin-top:1rem;scroll-margin-top:1rem;background:#fffbeb;border-color:#f59e0b">
+  <h2 style="margin-top:0">تصحيح خصم / إعفاء أدمن</h2>
+  <p class="muted" style="margin-top:0;font-size:0.88rem;line-height:1.65">
+    إذا طُبّق إعفاء أو خصم بالخطأ (مثلاً ليلة مجانية)، صحّحه هنا دون إلغاء الحجز.
+    <strong>لا يُرجَع المدفوع تلقائياً</strong> — بعد إلغاء الإعفاء يظهر المتبقي ويُحصَّل من المحفظة أو إيصال القبض.
+    {% if _adj_is_admin %}
+    أنت مدير نظام — يمكنك التنفيذ مباشرة دون رمز.
+    {% elif _adj_otp_needed %}
+    للموظف: اطلب رمز الأدمن على واتساب، أدخله، ثم نفّذ التصحيح.
+    {% endif %}
+  </p>
+  {% set _adj_disc = (booking.discount_amount or 0)|float %}
+  {% set _adj_acc = (booking.accommodation_total or 0)|float %}
+  <p style="margin:0 0 0.75rem;font-size:0.9rem">
+    الخصم الحالي:
+    <strong dir="ltr" style="color:{% if _adj_disc > 0.0005 %}#b45309{% else %}#334155{% endif %}">{{ '%.3f'|format(_adj_disc) }} د.ل</strong>
+    · إجمالي الإقامة قبل الخصم:
+    <strong dir="ltr">{{ '%.3f'|format(_adj_acc) }} د.ل</strong>
+  </p>
+  <div class="row" style="gap:0.75rem;flex-wrap:wrap;align-items:flex-end">
+    {% if _adj_disc > 0.0005 %}
+    <div style="padding:0.65rem;border:1px solid #fcd34d;border-radius:10px;background:#fff;display:flex;flex-direction:column;gap:0.55rem;min-width:min(100%,22rem)">
+      <strong style="font-size:0.9rem">إلغاء الإعفاء بالكامل</strong>
+      {% if _adj_otp_needed %}
+      <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/adjust-discount-otp/request" class="row" style="gap:0.4rem;align-items:flex-end;margin:0">
+        <input type="hidden" name="clear_discount" value="1" />
+        <button class="btn" type="submit" style="background:#92400e;border-color:#78350f;color:#fff">① طلب رمز الأدمن (واتساب)</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/adjust-discount"
+            class="row" style="gap:0.4rem;align-items:flex-end;margin:0"
+            onsubmit="return confirm('إلغاء الإعفاء بالكامل؟ سيظهر المتبقي إن كان المدفوع أقل من صافي الإقامة الجديد.');">
+        <input type="hidden" name="clear_discount" value="1" />
+        <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+          سبب إلغاء الإعفاء *
+          <input name="reason" required minlength="3" placeholder="إعفاء طُبّق بالخطأ — ليلة مجانية" style="min-width:220px" />
+        </label>
+        {% if _adj_otp_needed %}
+        <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+          رمز الأدمن (6 أرقام) *
+          <input type="text" name="adjust_discount_otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                 required placeholder="000000" autocomplete="one-time-code"
+                 style="min-width:8rem;letter-spacing:0.2em;font-weight:700" dir="ltr" />
+        </label>
+        {% endif %}
+        <button class="btn" type="submit" style="background:#b45309;border-color:#92400e;color:#fff">
+          {% if _adj_otp_needed %}② إلغاء الإعفاء بعد الرمز{% else %}إلغاء الإعفاء (خصم = 0){% endif %}
+        </button>
+      </form>
+    </div>
+    {% endif %}
+    <div style="padding:0.65rem;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;display:flex;flex-direction:column;gap:0.55rem;min-width:min(100%,24rem)">
+      <strong style="font-size:0.9rem">تعديل مبلغ الخصم</strong>
+      {% if _adj_otp_needed %}
+      <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/adjust-discount-otp/request" class="row" style="gap:0.4rem;align-items:flex-end;margin:0" id="adj-disc-otp-req-form">
+        <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+          مبلغ الخصم المطلوب للموافقة
+          <input type="number" name="new_discount" id="adj-disc-otp-amount" step="0.001" min="0" max="{{ '%.3f'|format(_adj_acc) }}"
+                 value="{{ '%.3f'|format(_adj_disc) }}" required style="min-width:140px" dir="ltr" />
+        </label>
+        <button class="btn" type="submit" style="background:#92400e;border-color:#78350f;color:#fff">① طلب رمز الأدمن</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/adjust-discount"
+            class="row" style="gap:0.4rem;align-items:flex-end;margin:0" id="adj-disc-apply-form">
+        <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+          مبلغ الخصم الجديد (د.ل)
+          <input type="number" name="new_discount" id="adj-disc-apply-amount" step="0.001" min="0" max="{{ '%.3f'|format(_adj_acc) }}"
+                 value="{{ '%.3f'|format(_adj_disc) }}" required style="min-width:140px" dir="ltr" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+          سبب التصحيح *
+          <input name="reason" required minlength="3" placeholder="تصحيح مبلغ الخصم" style="min-width:200px" />
+        </label>
+        {% if _adj_otp_needed %}
+        <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+          رمز الأدمن (6 أرقام) *
+          <input type="text" name="adjust_discount_otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                 required placeholder="000000" autocomplete="one-time-code"
+                 style="min-width:8rem;letter-spacing:0.2em;font-weight:700" dir="ltr" />
+        </label>
+        {% endif %}
+        <button class="btn btn-primary" type="submit">
+          {% if _adj_otp_needed %}② حفظ بعد الرمز{% else %}حفظ مبلغ الخصم{% endif %}
+        </button>
+      </form>
+    </div>
+  </div>
+  {% if _adj_otp_needed %}
+  <script>
+  (function () {
+    var src = document.getElementById('adj-disc-otp-amount');
+    var dst = document.getElementById('adj-disc-apply-amount');
+    if (!src || !dst) return;
+    function sync() { dst.value = src.value; }
+    src.addEventListener('input', sync);
+    dst.addEventListener('input', function () { src.value = dst.value; });
+  })();
+  </script>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if not is_quotation and booking.booking_status.value in ('PENDING','CONFIRMED') %}
+<div class="card bd-collapsible" id="booking-adjust-dates" data-bd-title="تغيير موعد الوصول والمغادرة" data-bd-open style="margin-top:1rem;background:#fffbeb;border-color:#fcd34d;scroll-margin-top:1rem">
+  <h2 style="margin-top:0;color:#92400e">تغيير موعد الوصول (والإقامة)</h2>
+  <p class="muted" style="margin-top:0;font-size:0.88rem;line-height:1.65">
+    للحجز المستقبلي قبل التسكين: غيّر <strong>تاريخ الوصول</strong> هنا
+    (تأجيل أو تقديم)، ويمكن تعديل المغادرة معه.
+    يُعاد حساب مبلغ الإقامة ويُتحقق من توفر الشقة تلقائياً.
+  </p>
+  <p style="margin:0 0 0.75rem;font-size:0.86rem">
+    الموعد الحالي:
+    <strong dir="ltr">
+      {{ booking.check_in }}{% if booking.check_in_time %} {{ booking.check_in_time }}{% endif %}
+      →
+      {{ booking.check_out }}{% if booking.check_out_time %} {{ booking.check_out_time }}{% endif %}
+    </strong>
+    ({{ booking.nights }} ليلة) · المطلوب بعد التعديل يُحدَّث فوراً
+  </p>
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/adjust-stay"
+        class="row" style="gap:0.65rem;align-items:flex-end;flex-wrap:wrap"
+        id="reschedule-stay-form"
+        onsubmit="return confirm(document.getElementById('charge-hold-fee') &amp;&amp; document.getElementById('charge-hold-fee').checked ? 'تأكيد تغيير الموعد مع احتساب رسوم المدة المحجوزة؟' : 'تأكيد تغيير موعد الوصول؟ سيُعاد حساب الإقامة.');">
+    {% include "_csrf_field.html" %}
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      تاريخ الوصول الجديد
+      <input type="date" name="new_check_in" id="reschedule-check-in" required
+             value="{{ booking.check_in }}"
+             data-old-in="{{ booking.check_in }}" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      ساعة الوصول
+      <input type="time" name="new_check_in_time" id="reschedule-check-in-time"
+             value="{% if booking.check_in == booking.check_out %}{{ booking.check_in_time or '10:00' }}{% else %}{{ booking.check_in_time or '14:00' }}{% endif %}" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      تاريخ المغادرة
+      <input type="date" name="new_check_out" id="reschedule-check-out" required
+             min="{{ booking.check_in }}" value="{{ booking.check_out }}"
+             data-old-out="{{ booking.check_out }}" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      ساعة المغادرة
+      <input type="time" name="new_check_out_time" id="reschedule-check-out-time"
+             value="{% if booking.check_in == booking.check_out %}{{ booking.check_out_time or '11:00' }}{% else %}{{ booking.check_out_time or '12:00' }}{% endif %}" />
+    </label>
+    <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.86rem;line-height:1.45;width:100%;max-width:36rem;padding:0.55rem 0.65rem;border:1px solid #86efac;border-radius:8px;background:#f0fdf4">
+      <input type="checkbox" id="preserve-stay-nights" checked
+             style="margin-top:0.2rem;flex-shrink:0" />
+      <span>
+        <strong>إبقاء مدة الإقامة</strong>
+        — عند تغيير الوصول يُحرَّك تاريخ المغادرة بنفس عدد الليالي
+        (مثال: وصول بعد يوم → مغادرة بعد يوم). ألغِ التحديد إن أردت تثبيت المغادرة وتقصير/إطالة الإقامة فقط.
+      </span>
+    </label>
+    <label style="display:flex;align-items:flex-start;gap:0.45rem;font-size:0.86rem;line-height:1.45;width:100%;max-width:36rem;padding:0.55rem 0.65rem;border:1px solid #f59e0b;border-radius:8px;background:#fff7ed">
+      <input type="checkbox" name="charge_hold_fee" id="charge-hold-fee" value="1"
+             style="margin-top:0.2rem;flex-shrink:0"
+             {% if booking.check_in and booking.check_in <= today %}checked{% endif %} />
+      <span>
+        <strong>احتساب رسوم المدة المحجوزة</strong>
+        (لم يحضر / أجّلنا الموعد بعد أن حجزت الشقة ورُفضت حجوزات أخرى).
+        يُضاف مبلغ سياسة No Show فوق إيجار الموعد الجديد — الحجز يبقى نشطاً والشقة تُحرَّر للفترة القديمة.
+      </span>
+    </label>
+    <button class="btn btn-primary" type="submit" style="background:#b45309;border-color:#92400e">حفظ موعد الوصول الجديد</button>
+  </form>
+  <p class="muted" style="margin:0.65rem 0 0;font-size:0.8rem;line-height:1.5">
+    إقامة يومية قصيرة: نفس تاريخ الوصول والمغادرة مع ساعات مختلفة (مثلاً 10:00 → 11:00).
+    بعد الحفظ استخدم «تسكين» إن لزم.
+    لتقصير المغادرة فقط بعد التسكين استخدم «تغير موعد المغادرة».
+  </p>
+</div>
+<script>
+(function () {
+  var ci = document.getElementById('reschedule-check-in');
+  var co = document.getElementById('reschedule-check-out');
+  var cinT = document.getElementById('reschedule-check-in-time');
+  var coutT = document.getElementById('reschedule-check-out-time');
+  var preserve = document.getElementById('preserve-stay-nights');
+  if (!ci || !co) return;
+  function parseYmd(s) {
+    if (!s) return null;
+    var p = s.split('-');
+    if (p.length !== 3) return null;
+    return new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
+  }
+  function fmtYmd(d) {
+    var y = d.getFullYear();
+    var m = d.getMonth() + 1;
+    var day = d.getDate();
+    return y + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+  }
+  function syncMin() {
+    co.min = ci.value || '';
+    if (co.value && ci.value && co.value < ci.value) co.value = ci.value;
+  }
+  function shiftCheckoutToKeepNights() {
+    if (!preserve || !preserve.checked) return;
+    var oldIn = parseYmd(ci.getAttribute('data-old-in') || '');
+    var oldOut = parseYmd(co.getAttribute('data-old-out') || '');
+    var newIn = parseYmd(ci.value);
+    if (!oldIn || !oldOut || !newIn) return;
+    var nights = Math.round((oldOut - oldIn) / 86400000);
+    if (nights < 0) nights = 0;
+    var newOut = new Date(newIn.getTime());
+    newOut.setDate(newOut.getDate() + nights);
+    co.value = fmtYmd(newOut);
+  }
+  function syncSameDayTimes() {
+    if (!cinT || !coutT || !ci.value || !co.value || ci.value !== co.value) return;
+    if (coutT.value && cinT.value && coutT.value <= cinT.value) {
+      var parts = cinT.value.split(':');
+      var h = parseInt(parts[0], 10) || 0;
+      var m = parseInt(parts[1], 10) || 0;
+      m += 60;
+      if (m >= 60) { h += Math.floor(m / 60); m = m % 60; }
+      if (h > 23) { h = 23; m = 59; }
+      coutT.value = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+    }
+  }
+  ci.addEventListener('change', function () {
+    shiftCheckoutToKeepNights();
+    syncMin();
+    syncSameDayTimes();
+  });
+  if (cinT) cinT.addEventListener('change', syncSameDayTimes);
+  syncMin();
+  syncSameDayTimes();
+})();
+</script>
 {% endif %}
 
 {% if not is_quotation and folio_scope|default('all') != 'restaurant' and booking.booking_status.value in ('PENDING','CONFIRMED','CHECKED_IN') %}
@@ -2006,23 +3029,38 @@
 <div class="card bd-collapsible" id="booking-extend-actions" data-bd-title="تمديد الإقامة" style="margin-top:1rem;background:#ecfdf5;border-color:#86efac">
   <h2 style="margin-top:0">تمديد الإقامة</h2>
   <p class="muted" style="margin-top:0;font-size:0.88rem;line-height:1.6">
-    اختر تاريخ مغادرة <strong>بعد</strong> الموعد الحالي. يُعاد حساب الإيجار ويُتحقق من توفر الشقة في الأيام الإضافية.
+    اختر تاريخ مغادرة <strong>بعد</strong> الموعد الحالي، أو نفس اليوم مع <strong>ساعة لاحقة</strong>.
+    يُعاد حساب الإيجار عند إضافة ليالٍ ويُتحقق من توفر الشقة.
   </p>
   <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/extend" class="row" style="gap:0.65rem;align-items:flex-end;flex-wrap:wrap">
+    {% include "_csrf_field.html" %}
     <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
       تاريخ المغادرة الجديد
-      <input type="date" name="new_check_out" required min="{{ booking.check_out }}" value="" />
+      <input type="date" name="new_check_out" required min="{{ booking.check_out }}" value="{{ booking.check_out }}" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      ساعة المغادرة
+      <input type="time" name="new_check_out_time" value="{{ booking.check_out_time or '12:00' }}" />
     </label>
     <button class="btn btn-primary" type="submit">تمديد الحجز</button>
   </form>
-  <p class="muted" style="margin:0.65rem 0 0;font-size:0.8rem">الموعد الحالي للمغادرة: <strong>{{ booking.check_out }}</strong> ({{ booking.nights }} ليلة)</p>
+  <p class="muted" style="margin:0.65rem 0 0;font-size:0.8rem">
+    الموعد الحالي للمغادرة:
+    <strong dir="ltr">{{ booking.check_out }}{% if booking.check_out_time %} {{ booking.check_out_time }}{% endif %}</strong>
+    ({{ booking.nights }} ليلة)
+  </p>
 </div>
 {% endif %}
 
 <div class="card bd-collapsible" id="booking-change-departure" data-bd-title="تغير موعد المغادرة" style="margin-top:1rem;background:#fff7ed;border-color:#fdba74">
   <h2 style="margin-top:0;color:#9a3412">تغير موعد المغادرة</h2>
   <p class="muted" style="margin:0 0 0.65rem;font-size:0.86rem;line-height:1.55">
-    قدّم تاريخ المغادرة (مثلاً حجز شهر أصبح أقصر). يُعاد حساب الإيجار فقط — مثل التمديد.
+    {% if booking.booking_status.value in ('PENDING','CONFIRMED') %}
+    لتغيير <strong>موعد الوصول</strong> (حجز مستقبلي) استخدم
+    <a href="#booking-adjust-dates"><strong>تغيير موعد الوصول</strong></a> أعلاه — هذا القسم للمغادرة فقط.
+    {% endif %}
+    قدّم تاريخ المغادرة أو <strong>ساعة أبكر</strong> في نفس اليوم (مثلاً حجز شهر أصبح أقصر).
+    يُعاد حساب الإيجار عند تقصير الليالي فقط — مثل التمديد.
     إن لم تُقبض الليالي الملغاة تُحذف من الحساب دون صرف.
     إن كانت مدفوعة يظهر رصيد دائن ويُرجع لاحقاً من
     <a href="#create-disbursement-voucher">إيصال الصرف</a>.
@@ -2030,16 +3068,22 @@
   </p>
   {% if change_departure_min and change_departure_max and change_departure_min <= change_departure_max %}
   <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/change-departure" class="row" style="gap:0.65rem;align-items:flex-end;flex-wrap:wrap" id="change-departure-form">
+    {% include "_csrf_field.html" %}
     <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
-      موعد المغادرة الجديد
+      تاريخ المغادرة الجديد
       <input type="date" name="new_check_out" required
              min="{{ change_departure_min }}"
              max="{{ change_departure_max }}"
+             value="{{ booking.check_out }}"
              data-old-out="{{ booking.check_out }}"
              data-rate="{{ '%.3f'|format(booking.nightly_rate or 0) }}"
              data-paid="{{ '%.3f'|format(guest_account.total_paid or 0) }}"
              data-charges="{{ '%.3f'|format(guest_account.total_charges or 0) }}"
              id="change-departure-date" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      ساعة المغادرة
+      <input type="time" name="new_check_out_time" value="{{ booking.check_out_time or '12:00' }}" />
     </label>
     <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem;min-width:12rem">
       ملاحظة (اختياري)
@@ -2054,10 +3098,16 @@
 </div>
 {% endif %}
 
-{% if not is_quotation and booking.booking_status.value in ('CONFIRMED','CHECKED_IN') and booking.room_id %}
-<div class="card bd-collapsible" data-bd-title="تبديل الشقة" style="margin-top:1rem">
-  <h2 style="margin-top:0">تبديل الشقة</h2>
-  <p class="muted" style="margin-top:0">نقل النزيل إلى شقة أخرى — إن كان السعر متساوياً يُنقل فقط، وإن وُجد فرق يُسجَّل على حساب الغرفة.</p>
+{% if not is_quotation and booking.booking_status.value in ('CONFIRMED','CHECKED_IN','PENDING') %}
+<div class="card bd-collapsible" id="booking-change-room" data-bd-title="تبديل / تعيين الشقة"{% if booking.booking_status.value in ('CONFIRMED','PENDING') %} data-bd-open{% endif %} style="margin-top:1rem">
+  <h2 style="margin-top:0">{% if booking.room_id %}تبديل الشقة{% else %}تعيين شقة{% endif %}</h2>
+  <p class="muted" style="margin-top:0">
+    {% if booking.booking_status.value == 'CHECKED_IN' %}
+    نقل النزيل إلى شقة أخرى — إن كان السعر متساوياً يُنقل فقط، وإن وُجد فرق يُسجَّل على حساب الشقة.
+    {% else %}
+    يمكن تغيير أو تعيين الشقة للحجز قبل التسكين — دون تغيير تواريخ الحجز.
+    {% endif %}
+  </p>
   {% if change_rooms %}
   <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/change-room" class="row" style="gap:0.4rem;align-items:flex-end;flex-wrap:wrap">
     <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
@@ -2077,9 +3127,9 @@
     {% endif %}
     <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem;flex:1;min-width:180px">
       السبب
-      <input name="reason" placeholder="مثال: عيب في الشقة" />
+      <input name="reason" placeholder="مثال: عيب في الشقة / طلب النزيل" />
     </label>
-    <button class="btn btn-primary">تبديل الشقة</button>
+    <button class="btn btn-primary">{% if booking.room_id %}تبديل الشقة{% else %}تعيين الشقة{% endif %}</button>
   </form>
   {% else %}
   <p class="muted" style="margin-bottom:0">لا توجد شقق متاحة للنقل في نفس فترة الحجز.</p>
@@ -2090,7 +3140,7 @@
   <table>
     <thead>
       <tr>
-        <th>التاريخ</th>
+        <th>التاريخ والوقت</th>
         <th>من</th>
         <th>إلى</th>
         <th>فرق السعر</th>
@@ -2100,7 +3150,7 @@
     <tbody>
       {% for a in room_assignments %}
       <tr>
-        <td style="font-size:0.88rem">{{ a.effective_date or (pos_format_dt(a.created_at, '%Y-%m-%d') if a.created_at else '—') }}</td>
+        <td style="font-size:0.88rem" dir="ltr">{{ pos_format_dt(a.created_at, '%Y-%m-%d %H:%M') if a.created_at else (a.effective_date or '—') }}{% if a.effective_date and a.created_at %} <span class="muted">· سريان {{ a.effective_date }}</span>{% endif %}</td>
         <td>{% if a.from_room %}#{{ a.from_room.number }}{% elif a.from_room_id %}#{{ a.from_room_id }}{% else %}—{% endif %}</td>
         <td>{% if a.to_room %}#{{ a.to_room.number }}{% else %}#{{ a.to_room_id }}{% endif %}</td>
         <td style="font-weight:700;color:{% if a.price_delta > 0 %}#b45309{% elif a.price_delta < 0 %}#16a34a{% else %}#6b7280{% endif %}">
@@ -2116,7 +3166,7 @@
 {% endif %}
 
 {% if not is_quotation and folio_scope|default('all') != 'restaurant' %}
-<div class="card booking-detail-action-card bd-collapsible" id="create-disbursement-voucher" data-bd-title="إنشاء إيصال صرف" style="margin-top:1rem;background:#fff7ed;border:2px solid #fdba74;scroll-margin-top:1rem">
+<div class="card booking-detail-action-card" id="create-disbursement-voucher" data-bd-title="إنشاء إيصال صرف" style="margin-top:1rem;background:#fff7ed;border:2px solid #fdba74;scroll-margin-top:1rem">
   <h2 style="margin-top:0;color:#9a3412">إنشاء إيصال صرف</h2>
   <p class="muted" style="margin-top:0;font-size:0.9rem">
     هذا النموذج <strong>يرجع مبلغاً للنزيل</strong> (دفع زائد أو مغادرة مبكرة) — ليس إيصال قبض.
@@ -2125,6 +3175,17 @@
   {% if guest_account.amount_credit > 0 and booking.payments %}
   {% set _credit = guest_account.amount_credit %}
   <p style="margin:0 0 0.35rem">الرصيد المتاح للصرف: <strong style="color:#15803d">{{ _credit }} د.ل</strong></p>
+  <div style="margin:0 0 0.75rem;padding:0.65rem 0.75rem;background:#ecfdf5;border:1px solid #86efac;border-radius:8px">
+    <p style="margin:0 0 0.4rem;font-size:0.9rem;color:#065f46;font-weight:700">هل تريد استخدام المبلغ على حجز آخر (مثلاً شقة 204 بدل 203)؟</p>
+    <p class="muted" style="margin:0 0 0.55rem;font-size:0.84rem;line-height:1.5">
+      لا تصرف للعميل. رحّل الرصيد إلى المحفظة ثم ادفع منه على الحجز الصحيح.
+    </p>
+    <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/credit-to-wallet" style="margin:0"
+          onsubmit="return confirm('ترحيل {{ _credit }} د.ل إلى المحفظة؟');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <button class="btn btn-sm" type="submit" style="background:#047857;border-color:#065f46;color:#fff">↗ ترحيل إلى المحفظة (بدون صرف نقدي)</button>
+    </form>
+  </div>
   <p class="muted" style="margin:0 0 0.75rem;font-size:0.84rem;line-height:1.5">
     كل سطر استرداد مربوط <strong>بدفعة واحدة</strong>. إذا كان الرصيد أكبر من دفعة واحدة،
     أصدر أكثر من إيصال، أو سجّل <a href="#checkout-settle">المغادرة</a> ليوزّع النظام المبلغ تلقائياً.
@@ -2141,7 +3202,7 @@
                 data-method-id="{{ p.payment_method_id or '' }}">
           #{{ p.id }} — {{ p.amount }} د.ل
           {%- for m in methods if p.payment_method_id and m.id == p.payment_method_id %} · {{ pos_wallet_label(m) }}{%- endfor %}
-          ({{ pos_format_dt(p.created_at, '%Y-%m-%d') }})
+          ({{ pos_format_dt(p.created_at, '%Y-%m-%d %H:%M') }})
         </option>
         {% endfor %}
       </select>
@@ -2151,7 +3212,7 @@
       <select name="payment_method_id" id="refund-method-id" required>
         <option value="">— اختر —</option>
         {% for m in methods %}
-        <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+        <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
         {% endfor %}
       </select>
     </label>
@@ -2202,80 +3263,226 @@
 {% endif %}
 
 {% if not is_quotation and folio_scope|default('all') != 'restaurant' and booking.booking_status.value in ('PENDING', 'CONFIRMED', 'CHECKED_IN') %}
-<div class="card booking-detail-action-card bd-collapsible" id="create-receipt-voucher" data-bd-title="إنشاء إيصال قبض" style="margin-top:1rem;border:2px solid #86efac;background:#f0fdf4;scroll-margin-top:1rem">
+<div class="card booking-detail-action-card" id="create-receipt-voucher" data-bd-title="إنشاء إيصال قبض" style="margin-top:1rem;border:2px solid #86efac;background:#f0fdf4;scroll-margin-top:1rem">
   <h2 style="margin-top:0;color:#166534">إنشاء إيصال قبض</h2>
-  <p class="muted booking-detail-action-card__hint">عند استلام مبلغ من العميل — يُسجَّل القبض ويظهر في قائمة الإيصالات للطباعة. يمكنك دفع أكثر من المستحق؛ الفائض يظهر في «ما له (دائن / رصيد)». غير متاح بعد إقفال الحجز.</p>
+  {% set _pay_due = (guest_account.amount_due if guest_account is defined and guest_account else 0)|float %}
+  <p class="muted booking-detail-action-card__hint">
+    المبلغ المقترح = <strong>المتبقي الكلي</strong> (إقامة + مطعم + مغسلة + مخالفات) دفعة واحدة — لا تفصل الإقامة عن الوجبات.
+    يمكنك دفع أكثر من المستحق؛ الفائض يظهر رصيداً للنزيل. غير متاح بعد إقفال الحجز.
+  </p>
+  {% if _pay_due > 0.0005 %}
+  <p style="margin:0 0 0.65rem;padding:0.55rem 0.7rem;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;color:#9a3412;font-weight:700;font-size:0.92rem">
+    المتبقي الكلي للتحصيل الآن: <span dir="ltr">{{ '%.3f'|format(_pay_due) }}</span> د.ل
+  </p>
+  {% endif %}
   {% include "hotel/_company_wallet_pay.html" %}
-  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/payment" class="booking-detail-inline-form">
+  {% include "hotel/_guest_wallet_pay.html" %}
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/payment" enctype="multipart/form-data" class="booking-detail-inline-form" id="booking-receipt-pay-form">
     <label class="booking-detail-inline-form__field booking-detail-inline-form__field--amount">
-      <span class="booking-detail-inline-form__label">المبلغ</span>
-      <input name="amount" type="number" step="0.001" placeholder="0" required />
+      <span class="booking-detail-inline-form__label">المبلغ (المتبقي الكلي)</span>
+      <input name="amount" type="number" step="0.001" min="0.001" required
+             value="{% if _pay_due > 0.0005 %}{{ '%.3f'|format(_pay_due) }}{% endif %}"
+             placeholder="{{ '%.3f'|format(_pay_due) if _pay_due > 0.0005 else '0' }}" />
     </label>
     <label class="booking-detail-inline-form__field booking-detail-inline-form__field--grow">
       <span class="booking-detail-inline-form__label">وسيلة الدفع</span>
-      <select name="payment_method_id" required>
-        {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
+      <select name="payment_method_id" id="receipt-pay-method" required>
+        {% for m in methods %}<option value="{{ m.id }}" data-kind="{{ m.kind.value if m.kind.value is defined else m.kind }}">{{ pos_wallet_option_label(m) }}</option>{% endfor %}
       </select>
     </label>
     <label class="booking-detail-inline-form__field booking-detail-inline-form__field--check">
       <span class="booking-detail-inline-form__label" aria-hidden="true">&#8203;</span>
       <span class="booking-detail-inline-form__check"><input type="checkbox" name="is_deposit" /> عربون</span>
     </label>
+    <div id="receipt-bank-proof-wrap" class="booking-detail-inline-form__field" style="grid-column:1/-1;display:none;padding:0.55rem 0.65rem;background:#eff6ff;border:1px dashed #93c5fd;border-radius:8px">
+      <span class="booking-detail-inline-form__label" style="color:#1e40af">صورة إيصال التحويل / الإيداع المصرفي <span style="color:#b91c1c">*</span></span>
+      <input type="file" name="bank_transfer_proof" id="receipt-bank-proof"
+             accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+             style="margin-top:0.25rem;font-size:0.85rem;max-width:100%" />
+      <p class="muted" style="margin:0.35rem 0 0;font-size:0.78rem;line-height:1.45">إلزامي مع الدفع المصرفي — يُحفظ مع الدفعة ويمكن مراجعته لاحقاً من عمود «صورة الإيداع».</p>
+    </div>
     <button class="btn btn-primary booking-detail-inline-form__btn" type="submit" style="background:#15803d;border-color:#166534">إصدار إيصال قبض</button>
-  </form>
-</div>
-{% elif not is_quotation and booking.booking_status.value in ('CHECKED_OUT', 'CANCELLED') %}
-<div class="card" style="margin-top:1rem;border-color:#e2e8f0;background:#f8fafc">
-  <p style="margin:0;color:#64748b;font-size:0.9rem">
-    الحجز مقفل — لا يمكن تسجيل إيداع أو إيصال قبض جديد.
-    {% if booking.booking_status.value == 'CHECKED_OUT' %}تحصيل ديون المغادرة من <a href="/admin/hotel/debts">قائمة الذمم</a>.{% endif %}
-  </p>
-</div>
-{% endif %}
-
-<div class="card booking-detail-action-card bd-collapsible" data-bd-title="خدمة إضافية" style="margin-top:1rem">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.35rem">
-    <h2 style="margin:0">خدمة إضافية</h2>
-    <a class="btn btn-sm" href="/admin/hotel/settings#hotel-extra-services">⚙ إدارة الخدمات</a>
-  </div>
-  {% if service_catalog %}
-  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/service" class="booking-detail-inline-form" id="booking-add-service-form">
-    <label class="booking-detail-inline-form__field booking-detail-inline-form__field--grow">
-      <span class="booking-detail-inline-form__label">الخدمة</span>
-      <select name="catalog_service_id" id="booking-service-select" required>
-        <option value="">— اختر الخدمة —</option>
-        {% for s in service_catalog %}
-        <option value="{{ s.id }}" data-price="{{ s.default_price }}">{{ s.name_ar }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label class="booking-detail-inline-form__field booking-detail-inline-form__field--qty">
-      <span class="booking-detail-inline-form__label">الكمية</span>
-      <input name="quantity" id="booking-service-qty" type="number" step="0.01" min="0.01" value="1" required />
-    </label>
-    <label class="booking-detail-inline-form__field booking-detail-inline-form__field--price">
-      <span class="booking-detail-inline-form__label">السعر</span>
-      <input name="unit_price" id="booking-service-price" type="number" step="0.001" min="0" placeholder="0" required />
-    </label>
-    <button class="btn btn-primary booking-detail-inline-form__btn" type="submit">إضافة</button>
   </form>
   <script>
   (function () {
-    var sel = document.getElementById('booking-service-select');
-    var price = document.getElementById('booking-service-price');
-    if (!sel || !price) return;
-    function fillPrice() {
+    var form = document.getElementById('booking-receipt-pay-form');
+    var sel = document.getElementById('receipt-pay-method');
+    var wrap = document.getElementById('receipt-bank-proof-wrap');
+    var inp = document.getElementById('receipt-bank-proof');
+    function syncBankProof() {
+      if (!sel || !wrap) return;
       var opt = sel.options[sel.selectedIndex];
-      var p = opt && opt.getAttribute('data-price');
-      if (p) price.value = p;
+      var kind = ((opt && opt.getAttribute('data-kind')) || '').toUpperCase();
+      var label = String((opt && opt.textContent) || '').toLowerCase();
+      var isBank = kind === 'BANK' || /توا|تداول|تداو|tawa|tadawul|tadao/.test(label);
+      wrap.style.display = isBank ? 'block' : 'none';
+      if (inp) {
+        if (isBank) inp.setAttribute('required', 'required');
+        else {
+          inp.removeAttribute('required');
+          inp.value = '';
+        }
+      }
     }
-    sel.addEventListener('change', fillPrice);
+    if (sel) {
+      sel.addEventListener('change', syncBankProof);
+      syncBankProof();
+    }
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        syncBankProof();
+        if (wrap && wrap.style.display !== 'none' && inp && (!inp.files || !inp.files.length)) {
+          e.preventDefault();
+          alert('أرفق صورة إيصال التحويل / الإيداع المصرفي.');
+          try { inp.focus(); } catch (err) {}
+        }
+      });
+    }
   })();
   </script>
-  {% else %}
-  <p class="muted" style="margin:0">لا توجد خدمات مسجّلة — <a href="/admin/hotel/settings#hotel-extra-services">أضف خدمات من الإعدادات</a>.</p>
-  {% endif %}
 </div>
+{% elif not is_quotation and booking.booking_status.value in ('CHECKED_OUT', 'CANCELLED') %}
+{% if pos_is_admin(request) %}
+<div class="card booking-detail-action-card bd-collapsible" id="admin-restore-deposit" data-bd-title="أدمن — إعادة إيصال إيداع / قبض" data-bd-open style="margin-top:1rem;border:2px solid #93c5fd;background:#eff6ff;scroll-margin-top:1rem">
+  <h2 style="margin-top:0;color:#1e40af">أدمن فقط — إعادة إيصال إيداع / قبض</h2>
+  <p class="muted booking-detail-action-card__hint" style="margin:0 0 0.75rem;line-height:1.55">
+    للحجوزات المقفلة (مغادر/ملغى) عندما حُذف عربوناً أو قبضاً بالخطأ.
+    يظهر لمدير النظام فقط — الاستقبال يستخدم <a href="/admin/hotel/debts">الذمم</a> لتحصيل المتبقي العادي.
+  </p>
+  {% set _pay_due = (guest_account.amount_due if guest_account is defined and guest_account else 0)|float %}
+  {% if _pay_due > 0.0005 %}
+  <p style="margin:0 0 0.65rem;padding:0.55rem 0.7rem;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;color:#9a3412;font-weight:700;font-size:0.92rem">
+    المتبقي الحالي على الكشف: <span dir="ltr">{{ '%.3f'|format(_pay_due) }}</span> د.ل
+  </p>
+  {% endif %}
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/payment" enctype="multipart/form-data" class="booking-detail-inline-form" id="admin-restore-deposit-form">
+    {% include "_csrf_field.html" %}
+    <label class="booking-detail-inline-form__field booking-detail-inline-form__field--amount">
+      <span class="booking-detail-inline-form__label">المبلغ</span>
+      <input name="amount" type="number" step="0.001" min="0.001" required
+             value="{% if _pay_due > 0.0005 %}{{ '%.3f'|format(_pay_due) }}{% endif %}"
+             placeholder="مثال: 490.000" />
+    </label>
+    <label class="booking-detail-inline-form__field booking-detail-inline-form__field--grow">
+      <span class="booking-detail-inline-form__label">وسيلة الدفع</span>
+      <select name="payment_method_id" id="admin-restore-pay-method" required>
+        {% for m in methods %}
+        <option value="{{ m.id }}" data-kind="{{ m.kind.value if m.kind.value is defined else m.kind }}"{% if 'استقبال' in (m.name_ar or '') and 'مصرف' in (m.name_ar or '') %} selected{% endif %}>{{ pos_wallet_option_label(m) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="booking-detail-inline-form__field booking-detail-inline-form__field--check">
+      <span class="booking-detail-inline-form__label" aria-hidden="true">&#8203;</span>
+      <span class="booking-detail-inline-form__check"><input type="checkbox" name="is_deposit" checked /> عربون</span>
+    </label>
+    <label class="booking-detail-inline-form__field" style="grid-column:1/-1">
+      <span class="booking-detail-inline-form__label">ملاحظة التصحيح</span>
+      <input name="note" type="text" maxlength="200" placeholder="مثال: استعادة عربون حُذف بالخطأ" value="استعادة عربون حُذف بالخطأ" />
+    </label>
+    <div id="admin-restore-bank-proof-wrap" class="booking-detail-inline-form__field" style="grid-column:1/-1;display:none;padding:0.55rem 0.65rem;background:#fff;border:1px dashed #93c5fd;border-radius:8px">
+      <span class="booking-detail-inline-form__label" style="color:#1e40af">صورة إيصال التحويل / الإيداع المصرفي <span style="color:#b91c1c">*</span></span>
+      <input type="file" name="bank_transfer_proof" id="admin-restore-bank-proof"
+             accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+             style="margin-top:0.25rem;font-size:0.85rem;max-width:100%" />
+      <p class="muted" style="margin:0.35rem 0 0;font-size:0.78rem;line-height:1.45">إلزامي مع الدفع المصرفي.</p>
+    </div>
+    <button class="btn btn-primary booking-detail-inline-form__btn" type="submit" style="background:#1d4ed8;border-color:#1e40af"
+            onclick="return confirm('تأكيد تسجيل هذا الإيصال على حجز مقفل؟');">حفظ الإيصال</button>
+  </form>
+  <script>
+  (function () {
+    var form = document.getElementById('admin-restore-deposit-form');
+    var sel = document.getElementById('admin-restore-pay-method');
+    var wrap = document.getElementById('admin-restore-bank-proof-wrap');
+    var inp = document.getElementById('admin-restore-bank-proof');
+    function syncBankProof() {
+      if (!sel || !wrap) return;
+      var opt = sel.options[sel.selectedIndex];
+      var kind = ((opt && opt.getAttribute('data-kind')) || '').toUpperCase();
+      var label = String((opt && opt.textContent) || '').toLowerCase();
+      var isBank = kind === 'BANK' || /توا|تداول|تداو|tawa|tadawul|tadao/.test(label);
+      wrap.style.display = isBank ? 'block' : 'none';
+      if (inp) {
+        if (isBank) inp.setAttribute('required', 'required');
+        else {
+          inp.removeAttribute('required');
+          inp.value = '';
+        }
+      }
+    }
+    if (sel) {
+      sel.addEventListener('change', syncBankProof);
+      syncBankProof();
+    }
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        syncBankProof();
+        if (wrap && wrap.style.display !== 'none' && inp && (!inp.files || !inp.files.length)) {
+          e.preventDefault();
+          alert('أرفق صورة إيصال التحويل / الإيداع المصرفي.');
+          try { inp.focus(); } catch (err) {}
+        }
+      });
+    }
+  })();
+  </script>
+</div>
+{% else %}
+<div class="card" style="margin-top:1rem;border-color:#e2e8f0;background:#f8fafc">
+  <p style="margin:0;color:#64748b;font-size:0.9rem">
+    الحجز مقفل — لا يمكن تسجيل إيداع أو إيصال قبض جديد.
+    {% if booking.booking_status.value == 'CHECKED_OUT' %}تحصيل مستحقات المغادرة من <a href="/admin/hotel/debts">قائمة الذمم</a>.{% endif %}
+  </p>
+</div>
+{% endif %}
+{% endif %}
+
+{% if not is_quotation and folio_scope|default('all') != 'restaurant' and booking.booking_status.value == 'CHECKED_IN' and booking.room_id %}
+<div class="card booking-detail-action-card bd-collapsible" data-bd-title="طلب مغسلة" style="margin-top:1rem">
+  <h2 style="margin:0 0 0.35rem">طلب مغسلة</h2>
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.9rem;line-height:1.5">
+    تُضاف أصناف الغسيل (غسيل / كي / غسيل وكي) من جلسة المغسلة فقط — مثل طلبات المطعم — وتظهر على حساب الشقة فور الحفظ.
+  </p>
+  <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center">
+    <a class="btn btn-primary" href="/laundry?room_id={{ booking.room_id }}&amp;back=/admin/hotel/bookings/{{ booking.id }}">فتح جلسة المغسلة لهذه الشقة</a>
+    {% if pos_perm(request)('laundry:manage') or pos_is_admin(request) %}
+    <a class="btn btn-sm" href="/admin/hotel/laundry">إدارة أصناف المغسلة</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card booking-detail-action-card bd-collapsible" id="booking-other-purchase" data-bd-title="مشتريات / خدمات أخرى" data-bd-open style="margin-top:1rem;background:#eff6ff;border-color:#93c5fd">
+  <h2 style="margin:0 0 0.35rem">مشتريات / خدمات أخرى</h2>
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.9rem;line-height:1.55">
+    ليست مغسلة ولا وجبات مطعم — مشتريات عامة أو خدمات بأسعار حرّة.
+    اكتب <strong>الاسم</strong> و<strong>السعر</strong> وأرفق صورة الفاتورة إن وُجدت (مثل إيصال المغسلة لكن بدون أسعار ثابتة).
+  </p>
+  <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/other-purchase"
+        enctype="multipart/form-data"
+        class="row" style="gap:0.65rem;align-items:flex-end;flex-wrap:wrap"
+        onsubmit="var a=parseFloat((this.amount.value||'').replace(',','.')); if(!(a>0)){ alert('أدخل مبلغاً أكبر من صفر'); this.amount.focus(); return false; }">
+    {% include "_csrf_field.html" %}
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem;min-width:12rem;flex:1">
+      اسم الخدمة / المشترى
+      <input name="name_ar" type="text" required minlength="2" maxlength="160"
+             placeholder="مثال: أدوات نظافة / توصيل / شراء من السوق" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem">
+      السعر (د.ل)
+      <input name="amount" type="number" step="0.001" min="0.001" required placeholder="0.000" style="min-width:8rem" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem;min-width:12rem;flex:1">
+      صورة الفاتورة (اختياري)
+      <input name="invoice" type="file" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf" />
+    </label>
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.88rem;width:100%;max-width:36rem">
+      ملاحظة (اختياري)
+      <input name="notes" maxlength="500" placeholder="تفاصيل للأرشيف…" />
+    </label>
+    <button class="btn btn-primary" type="submit" style="background:#1d4ed8;border-color:#1e40af">إضافة على حساب الشقة</button>
+  </form>
+</div>
+{% endif %}
 
 {% if pos_is_admin(request) and not is_quotation %}
 <div class="card bd-collapsible" id="booking-audit-log" data-bd-title="سجل التدقيق والحالة" data-bd-open style="margin-top:1rem;border-color:#cbd5e1">
@@ -2301,12 +3508,22 @@
   {% endif %}
   {% if audit %}
   {% set audit_action_ar = {
+    'check_out': 'تسجيل المغادرة',
+    'reopen_from_checkout': 'إعادة فتح بعد مغادرة بالخطأ',
+    'reactivate_from_no_show': 'إعادة تسكين من No Show',
+    'reactivate_from_cancelled': 'إعادة تفعيل حجز ملغى',
+    'check_in': 'تسكين',
+    'complete_departed_stay': 'إنهاء إقامة (سكن وغادر)',
+    'reschedule': 'تغيير موعد الحجز',
+    'add_service': 'إضافة خدمة',
     'auto_late_checkout': 'ليلة تلقائية (Automatic Overstay)',
     'auto_late_checkout_waived': 'إلغاء ليلة تلقائية (Cancelled by Admin)',
     'auto_late_checkout_blocked': 'منع ليلة تلقائية (تعارض/خطأ)',
     'grace_late_checkout_fee': 'رسوم Overstay أثناء السماح',
     'tourism_commission': 'عمولة سياحة',
     'waive_previous_night': 'إعفاء ليلة سابقة',
+    'adjust_discount': 'تصحيح خصم / إعفاء أدمن',
+    'never_stayed_full_refund': 'لم يسكن — استرداد كامل للإقامة',
     'no_show': 'No Show — لم يحضر',
     'no_show_charge': 'رسوم No Show',
     'cancel': 'إلغاء حجز',
@@ -2315,18 +3532,21 @@
     'late_cancellation_charge': 'رسوم إلغاء متأخر',
     'change_departure': 'تغير موعد المغادرة',
     'extend': 'تمديد الإقامة',
+    'reschedule': 'تغيير موعد الوصول / الحجز',
   } %}
   <h3 style="margin:0.5rem 0;font-size:0.92rem">التدقيق (Audit)</h3>
   <table>
     <thead><tr><th>الوقت</th><th>الإجراء</th><th>الحقل</th><th>قبل</th><th>بعد</th><th>سبب</th><th>المستخدم</th></tr></thead>
     <tbody>
       {% for a in audit %}
+      {% set _nv = (a.new_display if a.new_display is defined else a.new_value) or '' %}
+      {% set _ov = (a.old_display if a.old_display is defined else a.old_value) or '' %}
       <tr>
         <td dir="ltr" style="font-size:0.82rem">{{ pos_format_dt(a.created_at, '%Y-%m-%d %H:%M') if a.created_at else '—' }}</td>
         <td style="font-weight:600">{{ audit_action_ar.get(a.action, a.action) or '—' }}</td>
         <td style="font-size:0.85rem">{{ a.field_name or '—' }}</td>
-        <td style="font-size:0.82rem;max-width:9rem;word-break:break-word">{{ a.old_value or '—' }}</td>
-        <td style="font-size:0.82rem;max-width:9rem;word-break:break-word">{{ a.new_value or '—' }}</td>
+        <td style="font-size:0.82rem;max-width:12rem;word-break:break-word;line-height:1.45">{{ _ov or '—' }}</td>
+        <td style="font-size:0.82rem;max-width:16rem;word-break:break-word;line-height:1.45">{{ _nv or '—' }}</td>
         <td style="font-size:0.85rem">{{ a.reason or '—' }}</td>
         <td style="font-size:0.85rem">{% if a.user_id %}#{{ a.user_id }}{% else %}النظام{% endif %}</td>
       </tr>
@@ -2395,6 +3615,50 @@
   }
   dateInp.addEventListener('change', refresh);
   refresh();
+})();
+</script>
+<script>
+(function () {
+  var dlg = document.getElementById('account-summary-dialog');
+  if (!dlg) return;
+  function openDlg() {
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', 'open');
+  }
+  function closeDlg() {
+    if (typeof dlg.close === 'function') dlg.close();
+    else dlg.removeAttribute('open');
+  }
+  ['open-account-summary', 'open-account-summary-view'].forEach(function (id) {
+    var btn = document.getElementById(id);
+    if (btn) btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      openDlg();
+    });
+  });
+  var closeBtn = document.getElementById('account-summary-close');
+  var dismissBtn = document.getElementById('account-summary-dismiss');
+  if (closeBtn) closeBtn.addEventListener('click', closeDlg);
+  if (dismissBtn) dismissBtn.addEventListener('click', closeDlg);
+  dlg.querySelectorAll('[data-account-summary-close]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      closeDlg();
+      var href = el.getAttribute('href') || '';
+      if (href.charAt(0) === '#') {
+        var id = href.slice(1);
+        window.setTimeout(function () {
+          var target = document.getElementById(id) || document.querySelector('[data-bd-panel-id="' + id + '"]');
+          if (!target) return;
+          var details = target.tagName === 'DETAILS' ? target : target.closest('details.bd-collapse');
+          if (details) details.open = true;
+          try { (details || target).scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (err) {}
+        }, 80);
+      }
+    });
+  });
+  dlg.addEventListener('click', function (e) {
+    if (e.target === dlg) closeDlg();
+  });
 })();
 </script>
 {% endblock %}
