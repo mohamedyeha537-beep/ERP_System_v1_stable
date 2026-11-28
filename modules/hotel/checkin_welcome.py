@@ -23,6 +23,10 @@ def get_reception_phone(db: Session) -> str:
     return (get_setting(db, "hotel_online_staff_phone") or "").strip()
 
 
+def get_hotel_address(db: Session) -> str:
+    return (get_setting(db, "hotel_address") or "").strip()
+
+
 def get_check_in_welcome_template(db: Session) -> NotificationTemplate | None:
     return db.scalar(
         select(NotificationTemplate)
@@ -46,6 +50,7 @@ def welcome_settings_context(db: Session) -> dict:
             db, HOTEL_CHECK_IN_WELCOME
         ),
         "hotel_reception_phone": get_reception_phone(db),
+        "hotel_address": get_hotel_address(db),
         "hotel_checkin_welcome_title": title,
         "hotel_checkin_welcome_body": body,
         "hotel_checkin_welcome_placeholders": (
@@ -62,12 +67,15 @@ def save_check_in_welcome_settings(
     reception_phone: str,
     title: str,
     body: str,
+    hotel_address: str | None = None,
 ) -> None:
     from modules.notifications.event_settings import set_notification_event_enabled
     from modules.notifications.models import NotificationRule
     from modules.settings.service import invalidate_settings_cache, set_setting
 
     set_setting(db, "hotel_reception_phone", (reception_phone or "").strip()[:40])
+    if hotel_address is not None:
+        set_setting(db, "hotel_address", (hotel_address or "").strip()[:240])
     set_notification_event_enabled(db, HOTEL_CHECK_IN_WELCOME, enabled=enabled)
 
     clean_title = (title or "").strip()[:160] or WELCOME_TEMPLATE_NAME

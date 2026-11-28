@@ -105,7 +105,7 @@
     <input id="qty_per_parent" name="qty_per_parent" class="input-num-ltr" type="number" step="0.0001" min="0" required value="1" />
 
     <label style="display:block;margin-top:0.65rem">
-      <input type="checkbox" name="packaging_only" value="on" /> مكوّن تغليف فقط (أونلاين / استلام / توصيل — لا يظهر في الفاتورة)
+      <input type="checkbox" name="packaging_only" value="on" /> تغليف خارجي (يُحسب في التكلفة — يُصرف من المخزون لأونلاين/استلام/توصيل فقط)
     </label>
 
     <div class="row" style="margin-top: 1rem">
@@ -157,7 +157,7 @@
 
         <th>الإجمالي</th>
 
-        <th>تغليف</th>
+        <th title="يُحسب في التكلفة — يُصرف مخزوناً للطلبات الخارجية فقط">تغليف</th>
 
         <th></th>
 
@@ -200,7 +200,7 @@
         <td><span data-line-total>{{ pos_money(cr.line_cost if cr else 0) }}</span></td>
 
         <td style="text-align:center">
-          <input form="bom-lines-form" type="checkbox" name="packaging_line_{{ line.id }}" value="on" {% if line.packaging_only %}checked{% endif %} title="يُحسب للطلبات الخارجية فقط" />
+          <input form="bom-lines-form" type="checkbox" name="packaging_line_{{ line.id }}" value="on" {% if line.packaging_only %}checked{% endif %} data-packaging title="يُحسب في التكلفة — يُصرف من المخزون للطلبات الخارجية فقط" />
         </td>
 
         <td>
@@ -230,17 +230,27 @@
     {% if lines %}
 
     <tfoot>
-
       <tr style="font-weight:700;background:#f8fafc">
-
         <td colspan="4" style="text-align:end">إجمالي تكلفة التركيبة (للوحدة الواحدة)</td>
-
         <td id="bom-total-cost-display">{{ pos_money(total_cost) }}</td>
-
         <td></td>
-
+        <td></td>
       </tr>
-
+      {% if packaging_cost and packaging_cost > 0 %}
+      <tr style="background:#f0f9ff" id="bom-packaging-row">
+        <td colspan="4" style="text-align:end" class="muted">منها تغليف (يُصرف مخزوناً للطلبات الخارجية فقط)</td>
+        <td id="bom-packaging-cost-display" class="muted">{{ pos_money(packaging_cost) }}</td>
+        <td></td>
+        <td></td>
+      </tr>
+      {% else %}
+      <tr style="display:none" id="bom-packaging-row">
+        <td colspan="4" style="text-align:end" class="muted">منها تغليف (يُصرف مخزوناً للطلبات الخارجية فقط)</td>
+        <td id="bom-packaging-cost-display" class="muted">0.000</td>
+        <td></td>
+        <td></td>
+      </tr>
+      {% endif %}
     </tfoot>
 
     {% endif %}
@@ -255,6 +265,7 @@
   <p class="muted" style="margin:0.5rem 0 0;font-size:0.82rem">
 
     تكلفة الوحدة: أدخل سعراً مرجعياً للتقدير، أو اترك الحقل فارغاً لاستخدام متوسط فواتير الشراء.
+    عمود «تغليف» = مادة تُحسب في التكلفة، ويُخصم مخزونها عند الطلبات الخارجية فقط (وليس للطلب الداخلي).
 
   </p>
 
@@ -745,6 +756,7 @@
   function recalcLineTotals() {
 
     var sum = 0;
+    var pkgSum = 0;
 
     document.querySelectorAll("[data-bom-line]").forEach(function (row) {
 
@@ -756,8 +768,11 @@
       }
 
       var lineTotal = qty * cost;
-
       sum += lineTotal;
+      var pkgCb = row.querySelector("[data-packaging]");
+      if (pkgCb && pkgCb.checked) {
+        pkgSum += lineTotal;
+      }
 
       var el = row.querySelector("[data-line-total]");
 
@@ -771,15 +786,21 @@
 
     if (disp) disp.textContent = fmt(sum);
 
+    var pkgDisp = document.getElementById("bom-packaging-cost-display");
+    var pkgRow = document.getElementById("bom-packaging-row");
+    if (pkgDisp) pkgDisp.textContent = fmt(pkgSum);
+    if (pkgRow) pkgRow.style.display = pkgSum > 0 ? "" : "none";
+
     refreshHint();
 
   }
 
 
 
-  document.querySelectorAll("[data-qty], [data-unit-cost]").forEach(function (inp) {
+  document.querySelectorAll("[data-qty], [data-unit-cost], [data-packaging]").forEach(function (inp) {
 
     inp.addEventListener("input", recalcLineTotals);
+    inp.addEventListener("change", recalcLineTotals);
 
   });
 

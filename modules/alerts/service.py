@@ -164,6 +164,10 @@ def _send_email(
 
 
 def _send_whatsapp_webhook(url: str, method: str, param: str, text: str) -> None:
+    from modules.common.safe_http import open_safe_http
+    from modules.common.safe_http_url import assert_safe_http_url
+
+    assert_safe_http_url(url, allow_http=True)
     method = (method or "GET").upper()
     if method == "GET":
         sep = "&" if "?" in url else "?"
@@ -174,7 +178,7 @@ def _send_whatsapp_webhook(url: str, method: str, param: str, text: str) -> None
         req = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"}, method="POST"
         )
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    with open_safe_http(req, timeout=5, allow_http=True) as resp:
         if resp.status >= 400:
             raise RuntimeError(f"HTTP {resp.status}")
 

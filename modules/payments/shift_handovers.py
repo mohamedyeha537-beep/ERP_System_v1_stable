@@ -232,6 +232,35 @@ def confirm_cash_carry(
     return row
 
 
+def cancel_cash_carries_for_shift_reopen(
+    db: Session,
+    *,
+    hotel_shift_id: int | None = None,
+    pos_shift_id: int | None = None,
+    reason: str = "",
+) -> int:
+    """يلغي تسليمات العهدة عند إعادة الجلسة لمسودة حتى لا يظهر المتوقع صفراً بوهم «سحب خزينة»."""
+    rows = list_shift_handovers(
+        db,
+        hotel_shift_id=hotel_shift_id,
+        pos_shift_id=pos_shift_id,
+        kind=ShiftHandoverKind.CASH_CARRY,
+        statuses=(ShiftHandoverStatus.SENT, ShiftHandoverStatus.CONFIRMED),
+    )
+    if not rows:
+        return 0
+    why = (reason or "").strip() or "إعادة الجلسة لمسودة"
+    n = 0
+    for row in rows:
+        row.status = ShiftHandoverStatus.CANCELLED
+        prev = (row.note or "").strip()
+        line = f"[أُلغي عند إعادة المسودة — {why}]"
+        row.note = (prev + " | " + line).strip(" | ") if prev else line
+        n += 1
+    db.flush()
+    return n
+
+
 def declare_bank_transfer(
     db: Session,
     *,

@@ -219,7 +219,8 @@
         </span>
       </summary>
       <div class="pos-brand-dropdown" role="menu">
-        <a href="/pos" role="menuitem">الرئيسية</a>
+        <a href="/dashboard" role="menuitem">لوحة التحكم</a>
+        <a href="/pos" role="menuitem">نقطة البيع</a>
         {% if pos_can_lock_pos_session(request) %}
         <form method="post" action="/pos/pin/logout" style="margin:0">
           <button type="submit" role="menuitem" class="logout" style="width:100%;text-align:inherit;border:none;background:transparent;cursor:pointer;font:inherit;color:inherit;padding:0.55rem 0.85rem">🔒 قفل الجلسة</button>
@@ -255,7 +256,7 @@
       {% block body %}{% endblock %}
     </main>
     <script src="/static/pos_guides.js?v=2"></script>
-    <script src="/static/csrf_forms.js?v=1"></script>
+    <script src="/static/csrf_forms.js?v=4"></script>
     <script>
       (function () {
         var menu = document.querySelector(".pos-brand-menu");

@@ -1,0 +1,56 @@
+{% if breakfast_included_enabled %}
+<style>
+  .settle-kind-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin: 0.75rem 0 1rem;
+  }
+  .settle-kind-tab {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.1rem;
+    min-width: 12rem;
+    padding: 0.65rem 0.9rem;
+    border-radius: 10px;
+    border: 2px solid #e2e8f0;
+    background: #fff;
+    color: inherit;
+    text-decoration: none;
+    font-weight: 700;
+  }
+  .settle-kind-tab:hover { border-color: #cbd5e1; }
+  .settle-kind-tab.is-active {
+    border-color: #b45309;
+    background: #fff7ed;
+    box-shadow: 0 1px 4px rgba(180, 83, 9, 0.12);
+  }
+  .settle-kind-tab--guest.is-active {
+    border-color: #0f766e;
+    background: #ecfdf5;
+    box-shadow: 0 1px 4px rgba(15, 118, 110, 0.12);
+  }
+  .settle-kind-tab small {
+    font-weight: 600;
+    font-size: 0.82rem;
+    color: #64748b;
+  }
+</style>
+<nav class="settle-kind-tabs" role="tablist" aria-label="نوع التسوية">
+  <a class="settle-kind-tab settle-kind-tab--guest{% if settle_tab != 'breakfast' %} is-active{% endif %}"
+     role="tab"
+     aria-selected="{{ 'true' if settle_tab != 'breakfast' else 'false' }}"
+     href="{{ guest_tab_href }}">
+    وجبات مستحقة السداد
+    <small>{{ guest_tab_count }} فاتورة — {{ '%.3f' % guest_tab_total }} د.ل على النزيل</small>
+  </a>
+  <a class="settle-kind-tab{% if settle_tab == 'breakfast' %} is-active{% endif %}"
+     role="tab"
+     aria-selected="{{ 'true' if settle_tab == 'breakfast' else 'false' }}"
+     href="{{ breakfast_tab_href }}">
+    تسوية الإفطار
+    <small>{{ breakfast_tab_count }} فاتورة — {{ '%.3f' % breakfast_tab_total }} د.ل تكلفة فندق</small>
+  </a>
+</nav>
+{% endif %}

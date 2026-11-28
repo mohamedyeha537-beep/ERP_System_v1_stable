@@ -2,7 +2,7 @@
 {% block title %}جلسة البيع{% endblock %}
 {% block pos_topbar %}
 {% if not pos_is_kiosk(request) %}
-<a class="pos-topbar-btn" href="/">لوحة التحكم</a>
+<a class="pos-topbar-btn" href="/dashboard">لوحة التحكم</a>
 {% endif %}
 {% if open_pos_shift is defined and open_pos_shift %}
 <a class="pos-topbar-btn" href="/pos/shift/{{ open_pos_shift.id }}/report" target="_blank">تقرير الجلسة</a>
@@ -203,9 +203,8 @@
     </div>
     <div class="shift-close-summary-card shift-close-summary-card--expected">
       <div class="shift-close-summary-card__label">🧮 إجمالي المتوقع</div>
-      <div class="shift-close-summary-card__value" id="shift-total-expected">
-        {% if shift_financial %}{{ pos_money(shift_financial.expected_cash_drawer + shift_financial.expected_bank) }}{% else %}0.000{% endif %}
-        <span class="money-currency">د.ل</span>
+      <div class="shift-close-summary-card__value" id="shift-total-expected" title="كاش + مصرف">
+        {{ pos_money((shift_financial.expected_cash_drawer if shift_financial else 0) + (shift_financial.expected_bank if shift_financial else 0)) }} <span class="money-currency">د.ل</span>
       </div>
     </div>
     <div class="shift-close-summary-card shift-close-summary-card--counted">
@@ -385,6 +384,7 @@ function posPrintShiftSummary() {
   var elTotalCounted = document.getElementById("shift-total-counted");
   var elTotalDeficit = document.getElementById("shift-total-deficit");
   var elTotalSurplus = document.getElementById("shift-total-surplus");
+  var elTotalExpected = document.getElementById("shift-total-expected");
 
   function parseVal(el) {
     if (!el) return null;
@@ -420,6 +420,7 @@ function posPrintShiftSummary() {
       var kind = row.getAttribute("data-kind");
       var input = row.querySelector(".shift-counted-input");
       var deficitEl = row.querySelector(".shift-wallet-deficit");
+      var expectedBlind = row.querySelector("[data-expected-value]");
       var isReviewOnly = kind === "ROOM";
       if (!isReviewOnly) {
         totalExpected += expected;
@@ -439,6 +440,9 @@ function posPrintShiftSummary() {
           roomSum += counted;
           hasRoom = true;
         }
+      }
+      if (expectedBlind) {
+        expectedBlind.innerHTML = fmtMoney(expected);
       }
       if (deficitEl) {
         if (counted === null) {
@@ -469,6 +473,9 @@ function posPrintShiftSummary() {
         }
       }
     });
+    if (elTotalExpected) {
+      elTotalExpected.innerHTML = fmtMoney(totalExpected);
+    }
 
     var expCash = parseFloat(wrap.getAttribute("data-expected-cash")) || 0;
     var expBank = parseFloat(wrap.getAttribute("data-expected-bank")) || 0;

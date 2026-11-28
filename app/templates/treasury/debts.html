@@ -1,22 +1,32 @@
 {% extends "base.html" %}
 {% block title %}الديون والذمم{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="/static/treasury_desk.css?v=1" />
+<link rel="stylesheet" href="/static/treasury_desk.css?v=4" />
 {% endblock %}
 {% block body %}
 <div class="tdesk">
   <h1 style="margin:0">الديون والذمم</h1>
   {% include "treasury/_nav.html" %}
+  {% set _mode = pos_view_mode(request) %}
+  {% set _debts = pos_treasury_debts_alert(request) %}
   <p class="muted" style="margin:0 0 0.75rem;font-size:0.86rem;line-height:1.55">
     تسجيل تحصيل أو سداد المبالغ المعتمدة ومتابعة الأرصدة. لا يُنشأ دين جديد من هنا — التحصيل والسداد فقط.
   </p>
 
-  {% set _mode = pos_view_mode(request) %}
+  {% if _debts.has_alert %}
+  <div class="tdesk-banner err" style="margin-bottom:0.85rem">
+    <strong>تنبيه:</strong> يوجد {{ _debts.badge }} مستحق بانتظار التحصيل
+    {% if _debts.hotel_total and _debts.hotel_total > 0 %}
+    · ≈ <span dir="ltr">{{ pos_money(_debts.hotel_total) }} د.ل</span> ذمم حجوزات
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="tdesk-kpis">
     {% if _mode != 'restaurant' %}
-    <a class="tdesk-kpi" href="/admin/hotel/debts">
-      <div class="lbl">ذمم الحجوزات</div>
-      <div class="val" style="font-size:1.1rem">تحصيل</div>
+    <a class="tdesk-kpi {% if _debts.has_alert %}alert{% endif %}" href="/admin/hotel/debts">
+      <div class="lbl">ذمم الحجوزات{% if _debts.has_alert %}<span class="badge-count">{{ _debts.badge }}</span>{% endif %}</div>
+      <div class="val" style="font-size:1.1rem">{% if _debts.has_alert %}{{ pos_money(_debts.hotel_total) }} <span class="money-currency">د.ل</span>{% else %}تحصيل{% endif %}</div>
       <div class="sub">إقامة وخدمات الفندق المعتمدة على النزيل أو الشركة</div>
     </a>
     {% endif %}

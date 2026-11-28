@@ -745,14 +745,14 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 conn.execute(
                     text(
                         "UPDATE gl_accounts SET business_domain = 'shared' "
-                        "WHERE code IN ('1000','1100','2000','3000','4000','5000','3100')"
+                        "WHERE code IN ('1000','1100','2000','3000','4000','5000','3100','3120')"
                     )
                 )
                 conn.execute(
                     text(
                         "UPDATE gl_accounts SET business_domain = 'restaurant' "
                         "WHERE business_domain = 'shared' "
-                        "AND code NOT IN ('1000','1100','2000','3000','4000','5000','3100','1115','1125')"
+                        "AND code NOT IN ('1000','1100','2000','3000','4000','5000','3100','3120','1115','1125')"
                     )
                 )
 
@@ -1819,6 +1819,29 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 conn.execute(
                     text("ALTER TABLE payment_transfers_new RENAME TO payment_transfers")
                 )
+            insp = inspect(engine)
+            pt_cols = {c["name"] for c in insp.get_columns("payment_transfers")}
+            if "status" not in pt_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE payment_transfers ADD COLUMN status VARCHAR(20) "
+                        "NOT NULL DEFAULT 'POSTED'"
+                    )
+                )
+            if "replaces_transfer_id" not in pt_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE payment_transfers ADD COLUMN replaces_transfer_id INTEGER"
+                    )
+                )
+            if "voided_at" not in pt_cols:
+                conn.execute(
+                    text("ALTER TABLE payment_transfers ADD COLUMN voided_at DATETIME")
+                )
+            if "voided_by_id" not in pt_cols:
+                conn.execute(
+                    text("ALTER TABLE payment_transfers ADD COLUMN voided_by_id INTEGER")
+                )
 
         insp = inspect(engine)
         names = set(insp.get_table_names())
@@ -2040,6 +2063,10 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 conn.execute(text("UPDATE products SET show_in_shop = show_in_pos"))
                 conn.execute(
                     text("UPDATE products SET show_in_shop = 0 WHERE kind = 'STOCK_ONLY'")
+                )
+            if "prep_minutes" not in pcols:
+                conn.execute(
+                    text("ALTER TABLE products ADD COLUMN prep_minutes INTEGER")
                 )
         if "bom_lines" in names:
             bl_cols = {c["name"] for c in insp.get_columns("bom_lines")}
@@ -3408,6 +3435,12 @@ def patch_sqlite_schema(engine: Engine) -> None:
                         "ALTER TABLE hr_employees ADD COLUMN is_hotel_front BOOLEAN NOT NULL DEFAULT 0"
                     )
                 )
+            if "is_laundry_staff" not in ecols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hr_employees ADD COLUMN is_laundry_staff BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
 
         insp = inspect(engine)
         names = set(insp.get_table_names())
@@ -3496,6 +3529,28 @@ def patch_sqlite_schema(engine: Engine) -> None:
                     "ON customer_wallet_transactions (customer_id)"
                 )
             )
+        if "customer_wallet_transactions" in names:
+            cwt_cols = {c["name"] for c in insp.get_columns("customer_wallet_transactions")}
+            if "payment_method_id" not in cwt_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE customer_wallet_transactions ADD COLUMN payment_method_id "
+                        "INTEGER REFERENCES payment_methods(id) ON DELETE SET NULL"
+                    )
+                )
+            if "proof_filename" not in cwt_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE customer_wallet_transactions ADD COLUMN proof_filename VARCHAR(255)"
+                    )
+                )
+            if "transfer_id" not in cwt_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE customer_wallet_transactions ADD COLUMN transfer_id "
+                        "INTEGER REFERENCES payment_transfers(id) ON DELETE SET NULL"
+                    )
+                )
         if "hotel_booking_payment_refunds" in names:
             href_cols = {
                 c["name"] for c in insp.get_columns("hotel_booking_payment_refunds")
@@ -3655,6 +3710,12 @@ def patch_sqlite_schema(engine: Engine) -> None:
                         "ON hotel_booking_payments (received_by_employee_id)"
                     )
                 )
+            if "proof_filename" not in hbp_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hotel_booking_payments ADD COLUMN proof_filename VARCHAR(255)"
+                    )
+                )
         if "hotel_booking_payment_refunds" in names:
             hbr_cols = {c["name"] for c in insp.get_columns("hotel_booking_payment_refunds")}
             if "hotel_shift_id" not in hbr_cols:
@@ -3688,6 +3749,8 @@ def patch_sqlite_schema(engine: Engine) -> None:
             for col, ddl in (
                 ("receipt_number", "VARCHAR(32)"),
                 ("final_invoice_number", "VARCHAR(32)"),
+                ("kitchen_prep_snapshot_json", "TEXT"),
+                ("kitchen_prep_snapshot_at", "DATETIME"),
             ):
                 if col not in sale_cols:
                     conn.execute(text(f"ALTER TABLE sales ADD COLUMN {col} {ddl}"))
@@ -3749,6 +3812,8 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 ("folio_side", "VARCHAR(16)"),
                 ("company_amount", "NUMERIC(14, 3)"),
                 ("guest_amount", "NUMERIC(14, 3)"),
+                ("laundry_status", "VARCHAR(24)"),
+                ("invoice_filename", "VARCHAR(255)"),
             ):
                 if col not in hbs_cols:
                     conn.execute(
@@ -3773,12 +3838,15 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 ("booking_payer", "VARCHAR(20)"),
                 ("stay_payer", "VARCHAR(20)"),
                 ("extras_payer", "VARCHAR(20)"),
+                ("company_covered_codes", "TEXT"),
                 ("notify_to", "VARCHAR(16)"),
                 ("notify_claim_last_period", "VARCHAR(32)"),
                 ("is_tourism_agency", "BOOLEAN NOT NULL DEFAULT 0"),
                 ("tourism_commission_percent", "NUMERIC(7, 3) NOT NULL DEFAULT 0"),
                 ("planned_check_in", "DATE"),
                 ("first_chargeable_night", "DATE"),
+                ("check_in_time", "VARCHAR(5)"),
+                ("check_out_time", "VARCHAR(5)"),
             ):
                 if col not in hbcols:
                     conn.execute(
@@ -4032,11 +4100,146 @@ def patch_sqlite_schema(engine: Engine) -> None:
                         payment_method_id INTEGER NOT NULL,
                         can_send BOOLEAN NOT NULL DEFAULT 0,
                         can_receive BOOLEAN NOT NULL DEFAULT 0,
+                        can_receive_hotel BOOLEAN NOT NULL DEFAULT 0,
+                        can_receive_restaurant BOOLEAN NOT NULL DEFAULT 0,
                         PRIMARY KEY (user_id, payment_method_id),
                         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
                         FOREIGN KEY (payment_method_id) REFERENCES payment_methods(id) ON DELETE CASCADE
                     )
                     """
+                )
+            )
+        names = set(inspect(engine).get_table_names())
+        if "user_wallet_access" in names:
+            uwa_cols = {c["name"] for c in inspect(engine).get_columns("user_wallet_access")}
+            if "can_receive_hotel" not in uwa_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE user_wallet_access ADD COLUMN "
+                        "can_receive_hotel BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "UPDATE user_wallet_access SET can_receive_hotel = 1 "
+                        "WHERE can_receive = 1"
+                    )
+                )
+            if "can_receive_restaurant" not in uwa_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE user_wallet_access ADD COLUMN "
+                        "can_receive_restaurant BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "UPDATE user_wallet_access SET can_receive_restaurant = 1 "
+                        "WHERE can_receive = 1"
+                    )
+                )
+        names = set(inspect(engine).get_table_names())
+        if "hotel_laundry_items" not in names:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE hotel_laundry_items (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        name_ar VARCHAR(160) NOT NULL,
+                        price_wash NUMERIC(14, 3),
+                        price_press NUMERIC(14, 3),
+                        price_wash_press NUMERIC(14, 3),
+                        icon_filename VARCHAR(255),
+                        product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+                        sort_order INTEGER NOT NULL DEFAULT 0,
+                        is_active BOOLEAN NOT NULL DEFAULT 1,
+                        created_at DATETIME NOT NULL
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_hotel_laundry_items_name_ar "
+                    "ON hotel_laundry_items (name_ar)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_hotel_laundry_items_is_active "
+                    "ON hotel_laundry_items (is_active)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_hotel_laundry_items_product_id "
+                    "ON hotel_laundry_items (product_id)"
+                )
+            )
+        names = set(inspect(engine).get_table_names())
+        if "session_activity_events" not in names:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE session_activity_events (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        domain VARCHAR(24) NOT NULL,
+                        shift_id INTEGER,
+                        actor_user_id INTEGER,
+                        actor_employee_id INTEGER,
+                        actor_name VARCHAR(160),
+                        action VARCHAR(40) NOT NULL,
+                        entity_type VARCHAR(40),
+                        entity_id INTEGER,
+                        summary_ar VARCHAR(400) NOT NULL,
+                        before_json TEXT,
+                        after_json TEXT,
+                        meta_json TEXT,
+                        created_at DATETIME NOT NULL
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_domain "
+                    "ON session_activity_events (domain)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_shift_id "
+                    "ON session_activity_events (shift_id)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_created_at "
+                    "ON session_activity_events (created_at)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_domain_shift_created "
+                    "ON session_activity_events (domain, shift_id, created_at)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_domain_created "
+                    "ON session_activity_events (domain, created_at)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_actor_emp_created "
+                    "ON session_activity_events (actor_employee_id, created_at)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_action "
+                    "ON session_activity_events (action)"
                 )
             )
 

@@ -42,10 +42,10 @@
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.55rem;align-items:end">
     <div><label>الهاتف{% if req %} *{% endif %}</label><input name="staying_guest_phone" dir="ltr" {% if req %}required{% endif %} /></div>
     <div><label>قادم من{% if req %} *{% endif %}</label><input name="staying_guest_address" placeholder="المدينة / الجهة القادم منها" {% if req %}required{% endif %} /></div>
-    <div>
-      <label>إرفاق الوثيقة{% if req %} *{% endif %}</label>
-      <input type="file" name="staying_guest_id_document" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf" style="font-size:0.82rem;max-width:100%" {% if req %}required{% endif %} />
-      <span class="muted" style="font-size:0.75rem;display:block;margin-top:0.2rem">صورة أو PDF — حتى 3 م.ب</span>
+    <div class="staying-guest-doc-wrap">
+      <label class="staying-guest-doc-label">إرفاق صورة/مسح الوثيقة{% if req %} *{% endif %}</label>
+      <input type="file" class="staying-guest-doc-file" name="staying_guest_id_document_0" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf" style="font-size:0.82rem;max-width:100%" {% if req %}required{% endif %} data-guest-doc-required="{% if req %}1{% else %}0{% endif %}" />
+      <span class="muted" style="font-size:0.75rem;display:block;margin-top:0.2rem">مطلوب قبل الانتقال للخطوة التالية — صورة أو PDF حتى 3 م.ب</span>
     </div>
   </div>
 </div>

@@ -201,15 +201,9 @@ def admin_rooms_page(
     db.commit()
 
     rooms = list_rooms(db)
-    open_totals: dict[int, "tuple"] = {}
-    for r in rooms:
-        open_totals[r.id] = (
-            room_open_total(db, r.id),
-            len(open_charges_for_room(db, r.id)),
-        )
     from modules.hotel.dashboard import build_room_dashboard
 
-    cards, _counts = build_room_dashboard(db)
+    cards, _counts = build_room_dashboard(db, with_pay_summaries=False)
     setup_rooms = {r.id: r for r in rooms}
     from modules.hotel.booking_models import HotelBooking
 
@@ -238,7 +232,6 @@ def admin_rooms_page(
             "setup_rooms": setup_rooms,
             "room_booking_counts": room_booking_counts,
             "room_types": list_room_types(db, only_active=True),
-            "open_totals": open_totals,
             "saved": request.query_params.get("saved"),
             "error": request.query_params.get("error"),
             "issue_types": MAINTENANCE_ISSUE_TYPES,
@@ -725,7 +718,7 @@ def admin_room_media_delete(
 
 
 def _settle_shift_dep(request: Request, db: DBSession, user: LoggedInUser) -> None:
-    """تسوية الغرف تتطلب جلسة استقبال — إلا لأدمن النظام وأمين الخزينة."""
+    """تسوية الشقق تتطلب جلسة استقبال — إلا لأدمن النظام وأمين الخزينة."""
     if can_settle_without_hotel_shift(user):
         return None
     enforce_hotel_shift_session(request, db, user)
@@ -762,93 +755,124 @@ def hotel_settle_index(
 
 ):
 
-    """قائمة الغرف التي عليها حسابات مفتوحة + أسماء النزلاء عليها."""
+    """قائمة الشقق التي عليها حسابات مفتوحة + أسماء النزلاء عليها."""
+    from app.perf_middleware import PhaseTimer
+    from modules.hotel.settle_index import load_settle_index
 
-    open_rooms = rooms_with_open_balance(db)
+    phases = PhaseTimer("/hotel/settle")
+    charges_by_room, guests_by_room, unlinked, unlinked_total = load_settle_index(db)
+    phases.mark("load_settle_index")
 
-    guests_by_room = {
-
-        r.id: open_guests_for_room(db, r.id) for (r, _t, _c) in open_rooms
-
-    }
-
-    charges_by_room = settle_index_charges_by_room(db)
-
-    settleable_charge_count = 0
-    total_open_charge_count = 0
-    for _rid, rows in charges_by_room.items():
-        for ch in rows:
-            total_open_charge_count += 1
-            if ch.can_settle:
-                settleable_charge_count += 1
-
-    unlinked = list_unlinked_room_receivables(db)
-
-    linked_total = grand_open_total(db)
-
-    unlinked_total = unlinked_room_receivables_total(db)
-
-    from modules.hotel.breakfast_settle import hotel_breakfast_included_enabled
+    from modules.hotel.breakfast_settle import (
+        hotel_breakfast_included_enabled,
+        resolve_settle_tab,
+        split_charges_by_breakfast,
+    )
     from modules.hotel.restaurant_settle import (
         list_restaurant_settle_targets,
         list_settle_source_methods,
     )
 
-    methods = list_settle_source_methods(db, user=user)
-    to_methods = list_restaurant_settle_targets(db)
     breakfast_included_enabled = hotel_breakfast_included_enabled(db)
+    breakfast_by_room, guest_by_room, breakfast_kind_total, guest_kind_total = (
+        split_charges_by_breakfast(charges_by_room)
+        if breakfast_included_enabled
+        else ({}, charges_by_room, Decimal("0"), sum(
+            (ch.outstanding for rows in charges_by_room.values() for ch in rows),
+            Decimal("0"),
+        ).quantize(Decimal("0.001")))
+    )
+    phases.mark("split_breakfast")
+    breakfast_charge_count = sum(len(v) for v in breakfast_by_room.values())
+    guest_charge_count = sum(len(v) for v in guest_by_room.values())
+    settle_tab = resolve_settle_tab(
+        request.query_params.get("tab"),
+        breakfast_count=breakfast_charge_count,
+        guest_count=guest_charge_count,
+        breakfast_enabled=breakfast_included_enabled,
+    )
+    visible_by_room = breakfast_by_room if settle_tab == "breakfast" else guest_by_room
+    filtered_open_rooms = []
+    for rid, rows in visible_by_room.items():
+        if not rows:
+            continue
+        tot = sum((r.outstanding for r in rows), Decimal("0")).quantize(Decimal("0.001"))
+        filtered_open_rooms.append((rid, tot, len(rows)))
 
-    return templates.TemplateResponse(
+    # استبدل معرّف الشقة بكائن الغرفة من الاستعلام المجمّع
+    from modules.hotel.models import HotelRoom
 
+    room_ids = [rid for rid, _t, _c in filtered_open_rooms]
+    rooms = {
+        int(r.id): r
+        for r in db.scalars(select(HotelRoom).where(HotelRoom.id.in_(room_ids))).all()
+    } if room_ids else {}
+    filtered_open_rooms = [
+        (rooms[rid], tot, cnt)
+        for rid, tot, cnt in filtered_open_rooms
+        if rid in rooms
+    ]
+    phases.mark("rooms")
+
+    settleable_charge_count = 0
+    total_open_charge_count = 0
+    for _rid, rows in visible_by_room.items():
+        for ch in rows:
+            total_open_charge_count += 1
+            if ch.can_settle:
+                settleable_charge_count += 1
+
+    linked_total = (
+        breakfast_kind_total if settle_tab == "breakfast" else guest_kind_total
+    )
+    if settle_tab == "breakfast":
+        unlinked = []
+        unlinked_total = Decimal("0")
+
+    methods = list_settle_source_methods(db, user=user, session=request.session)
+    to_methods = list_restaurant_settle_targets(db, user=user)
+    phases.mark("methods")
+
+    from modules.payments.service import payment_method_balances_map
+
+    wallet_balances = payment_method_balances_map(db)
+    phases.mark("wallets")
+
+    response = templates.TemplateResponse(
         "hotel_settle_index.html",
-
         {
-
             "request": request,
-
-            "open_rooms": open_rooms,
-
+            "open_rooms": filtered_open_rooms,
             "guests_by_room": guests_by_room,
-
-            "charges_by_room": charges_by_room,
-
+            "charges_by_room": visible_by_room,
+            "settle_tab": settle_tab,
+            "breakfast_charge_count": breakfast_charge_count,
+            "guest_charge_count": guest_charge_count,
+            "breakfast_kind_total": breakfast_kind_total,
+            "guest_kind_total": guest_kind_total,
             "settleable_charge_count": settleable_charge_count,
-
             "total_open_charge_count": total_open_charge_count,
-
             "methods": methods,
-
             "to_methods": to_methods,
-
+            "wallet_balances": wallet_balances,
             "breakfast_included_enabled": breakfast_included_enabled,
-
             "can_settle_transfer": can_hotel_settle_transfer_now(user, request.session),
             "settle_view_only": is_restaurant_finance_view(user, request.session),
             "can_pay_from_main": can_settle_from_main_treasury(user),
-
             "grand_total": linked_total,
-
             "unlinked_total": unlinked_total,
-
-            "combined_total": (linked_total + unlinked_total).quantize(
-
-                Decimal("0.001")
-
-            ),
-
+            "combined_total": (linked_total + unlinked_total).quantize(Decimal("0.001")),
             "unlinked_invoices": unlinked,
-
             "all_rooms": list_rooms(db, only_active=True),
-
             "saved": request.query_params.get("saved"),
             "pickup": request.query_params.get("pickup"),
             "paid": request.query_params.get("paid"),
-
             "error": request.query_params.get("error"),
-
         },
-
     )
+    phases.mark("template")
+    phases.finish()
+    return response
 
 
 
@@ -901,12 +925,42 @@ def _apply_transfer_settle(
     transfers: list,
     from_pm_id: int | None,
     room_id: int | None = None,
+    user=None,
+    session=None,
 ) -> list:
     """يشغّل تسوية التحويل (دين نزيل أو إفطار)."""
     from modules.hotel.service import (
         settle_charges_as_hotel_breakfast_cost,
         settle_charges_to_room_account,
     )
+
+    if settle_mode not in ("breakfast", "hotel_cost") and user is not None:
+        from modules.hotel.restaurant_settle import (
+            list_restaurant_settle_targets,
+            list_settle_source_methods,
+        )
+
+        allowed_from = {
+            int(m.id)
+            for m in list_settle_source_methods(db, user=user, session=session)
+        }
+        allowed_to = {
+            int(m.id) for m in list_restaurant_settle_targets(db, user=user)
+        }
+        if transfers:
+            for t in transfers:
+                if int(t.from_payment_method_id) not in allowed_from:
+                    raise HotelError(
+                        "مصدر التحويل غير مسموح لحسابك — اختر من القائمة المتاحة."
+                    )
+                if int(t.to_payment_method_id) not in allowed_to:
+                    raise HotelError(
+                        "وجهة التحويل غير مسموحة لحسابك — اختر من القائمة المتاحة."
+                    )
+        elif from_pm_id is not None and int(from_pm_id) not in allowed_from:
+            raise HotelError(
+                "مصدر التحويل غير مسموح لحسابك — اختر من القائمة المتاحة."
+            )
 
     if settle_mode in ("breakfast", "hotel_cost"):
         from modules.hotel.breakfast_settle import (
@@ -917,7 +971,7 @@ def _apply_transfer_settle(
         if not hotel_breakfast_included_enabled(db):
             raise HotelError(
                 "وضع الإفطار المشمول معطّل من إعدادات الحجز — "
-                "سوِّ الفاتورة كوجبة عادية (دين على النزيل)."
+                "سوِّ الفاتورة كوجبة عادية (مستحق على النزيل)."
             )
         breakfast_ids = list_open_breakfast_charge_ids(db, room_id=room_id)
         if not breakfast_ids:
@@ -944,7 +998,7 @@ async def hotel_settle_bulk_pay(
     db: DBSession,
     user: User = Depends(_settle),
 ):
-    """تسوية جماعية لعدة فواتير/غرف — نفس تحويل فندق→مطعم."""
+    """تسوية جماعية لعدة فواتير/شقق — نفس تحويل فندق→مطعم."""
     from urllib.parse import quote
 
     form = await request.form()
@@ -972,6 +1026,8 @@ async def hotel_settle_bulk_pay(
             user_id=user.id,
             transfers=transfers,
             from_pm_id=from_pm_id,
+            user=user,
+            session=request.session,
         )
         db.commit()
     except HotelError as e:
@@ -999,8 +1055,9 @@ async def hotel_settle_bulk_pay(
         else "bulk"
     )
     n = len(settled or [])
+    tab = "breakfast" if paid == "bulk_breakfast" else "guest"
     return RedirectResponse(
-        f"/hotel/settle?paid={paid}&n={n}",
+        f"/hotel/settle?paid={paid}&n={n}&tab={tab}",
         status_code=302,
     )
 
@@ -1023,7 +1080,7 @@ def hotel_link_orphan_sale(
 
 ):
 
-    """ربط فاتورة شقة «غير مربوطة» برقم غرفة لتظهر في تسوية الغرف."""
+    """ربط فاتورة شقة «غير مربوطة» برقم شقة لتظهر في تسوية الغرف."""
 
     denied = _require_settle_transfer(user, request)
     if denied:
@@ -1100,7 +1157,7 @@ def hotel_settle_room_page(
 
         return RedirectResponse(
 
-            "/hotel/settle?error=الغرفة غير موجودة.", status_code=302
+            "/hotel/settle?error=الشقة غير موجودة.", status_code=302
 
         )
 
@@ -1116,6 +1173,7 @@ def hotel_settle_room_page(
 
     from modules.hotel.breakfast_settle import (
         hotel_breakfast_included_enabled,
+        resolve_settle_tab,
         sale_is_hotel_breakfast,
     )
 
@@ -1134,19 +1192,47 @@ def hotel_settle_room_page(
 
         charge_is_breakfast[c.id] = sale_is_hotel_breakfast(db, c.sale)
 
+    breakfast_open_total = Decimal("0")
+    guest_open_total = Decimal("0")
+    breakfast_open_count = 0
+    guest_open_count = 0
+    if breakfast_included_enabled:
+        for c in open_list:
+            due = Decimal(str(charge_totals.get(c.id) or 0))
+            if charge_is_breakfast.get(c.id):
+                breakfast_open_total += due
+                breakfast_open_count += 1
+            else:
+                guest_open_total += due
+                guest_open_count += 1
+    else:
+        guest_open_total = room_open_total(db, room_id)
+        guest_open_count = len(open_list)
+    breakfast_open_total = breakfast_open_total.quantize(Decimal("0.001"))
+    guest_open_total = guest_open_total.quantize(Decimal("0.001"))
+    settle_tab = resolve_settle_tab(
+        request.query_params.get("tab"),
+        breakfast_count=breakfast_open_count,
+        guest_count=guest_open_count,
+        breakfast_enabled=breakfast_included_enabled,
+    )
+
     history = list_charges(db, room_id=room_id, settled=True, limit=50)
 
     from modules.hotel.restaurant_settle import list_settle_source_methods
 
-    methods = list_settle_source_methods(db, user=user)
+    methods = list_settle_source_methods(db, user=user, session=request.session)
     from modules.hotel.restaurant_settle import list_restaurant_settle_targets
     from modules.payments.service import list_pos_sale_payment_methods
     from modules.platform.business_domain import BusinessDomain
 
-    to_methods = list_restaurant_settle_targets(db)
+    to_methods = list_restaurant_settle_targets(db, user=user)
     pickup_payment_methods = list_pos_sale_payment_methods(
         db, only_active=True, domain=BusinessDomain.RESTAURANT, user=user
     )
+    from modules.payments.service import payment_method_balances_map
+
+    wallet_balances = payment_method_balances_map(db)
     linked_booking = None
     for c in open_list:
         if c.booking_id:
@@ -1254,8 +1340,15 @@ def hotel_settle_room_page(
 
             "charge_is_breakfast": charge_is_breakfast,
             "breakfast_included_enabled": breakfast_included_enabled,
+            "settle_tab": settle_tab,
+            "breakfast_open_total": breakfast_open_total,
+            "guest_open_total": guest_open_total,
+            "breakfast_open_count": breakfast_open_count,
+            "guest_open_count": guest_open_count,
 
-            "open_total": room_open_total(db, room_id),
+            "open_total": (
+                breakfast_open_total if settle_tab == "breakfast" else guest_open_total
+            ),
 
             "paid_msg": request.query_params.get("paid"),
 
@@ -1263,6 +1356,7 @@ def hotel_settle_room_page(
 
             "methods": methods,
             "to_methods": to_methods,
+            "wallet_balances": wallet_balances,
             "linked_booking": linked_booking,
             "linkable_bookings": linkable_bookings,
             "pickup_payment_methods": pickup_payment_methods,
@@ -1287,6 +1381,16 @@ def hotel_settle_room_page(
             "guest_phone_prefill": guest_phone_prefill,
 
             "guest_name_prefill": guest_name_prefill,
+
+            "user_is_system_admin": __import__(
+                "modules.platform.business_domain",
+                fromlist=["is_system_admin"],
+            ).is_system_admin(user),
+            "can_fix_room_invoice": _can_fix_room_invoice(user),
+            "occupied_rooms_for_transfer": __import__(
+                "modules.hotel.service",
+                fromlist=["list_occupied_rooms_for_pos"],
+            ).list_occupied_rooms_for_pos(db),
 
         },
 
@@ -1430,9 +1534,14 @@ async def hotel_settle_room_pay(
 
     selected = form.getlist("charge_ids")
     settle_mode = str(form.get("settle_mode") or "transfer").strip().lower()
+    tab_q = (
+        "tab=breakfast"
+        if settle_mode in ("breakfast", "hotel_cost")
+        else "tab=guest"
+    )
     if not selected and settle_mode not in ("breakfast", "hotel_cost"):
         return RedirectResponse(
-            f"/hotel/settle/room/{room_id}?error=لم تختر أي فواتير.",
+            f"/hotel/settle/room/{room_id}?error=لم تختر أي فواتير.&{tab_q}",
             status_code=302,
         )
     guest_phone = str(form.get("guest_phone") or "").strip()
@@ -1485,7 +1594,7 @@ async def hotel_settle_room_pay(
             denied = _require_settle_transfer(user, request)
             if denied:
                 return RedirectResponse(
-                    f"/hotel/settle/room/{room_id}?error={quote(denied)}",
+                    f"/hotel/settle/room/{room_id}?error={quote(denied)}&{tab_q}",
                     status_code=302,
                 )
             transfers, from_pm_id = _parse_treasury_transfers_from_form(form)
@@ -1497,6 +1606,8 @@ async def hotel_settle_room_pay(
                 transfers=transfers,
                 from_pm_id=from_pm_id,
                 room_id=room_id,
+                user=user,
+                session=request.session,
             )
         else:
             denied = _require_settle_transfer(user, request)
@@ -1531,7 +1642,7 @@ async def hotel_settle_room_pay(
 
         return RedirectResponse(
 
-            f"/hotel/settle/room/{room_id}?error={e}", status_code=302
+            f"/hotel/settle/room/{room_id}?error={quote(str(e))}&{tab_q}", status_code=302
 
         )
 
@@ -1593,11 +1704,11 @@ async def hotel_settle_room_pay(
                     status_code=302,
                 )
             return RedirectResponse(
-                f"/hotel/settle/room/{room_id}?paid={paid_flag}",
+                f"/hotel/settle/room/{room_id}?paid={paid_flag}&{tab_q}",
                 status_code=302,
             )
         return RedirectResponse(
-            f"/hotel/settle/room/{room_id}?paid=recorded",
+            f"/hotel/settle/room/{room_id}?paid=recorded&{tab_q}",
             status_code=302,
         )
 
@@ -1643,5 +1754,91 @@ async def hotel_settle_room_pay(
 
         f"/hotel/settle/room/{room_id}?paid={paid_q}", status_code=302
 
+    )
+
+
+def _can_fix_room_invoice(user: User) -> bool:
+    from modules.hotel.room_charge_admin import user_can_fix_room_invoice
+
+    return user_can_fix_room_invoice(user)
+
+
+@settle_router.post("/settle/room/{room_id}/charges/{charge_id}/void", response_class=HTMLResponse)
+async def hotel_settle_void_room_charge(
+    room_id: int,
+    charge_id: int,
+    db: DBSession,
+    user: User = Depends(_settle),
+    reason: str = Form(""),
+):
+    """إلغاء فاتورة مطعم مفتوحة على الشقة (شقة خاطئة / طلب ملغى)."""
+    if not _can_fix_room_invoice(user):
+        return RedirectResponse(
+            f"/hotel/settle/room/{room_id}?error={quote('ليست لديك صلاحية إلغاء فاتورة الشقة.')}",
+            status_code=302,
+        )
+    try:
+        from modules.hotel.room_charge_admin import void_restaurant_room_charge
+
+        void_restaurant_room_charge(
+            db,
+            charge_id=int(charge_id),
+            room_id=int(room_id),
+            user_id=getattr(user, "id", None),
+            reason=reason,
+            actor_name=getattr(user, "username", None),
+        )
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            f"/hotel/settle/room/{room_id}?error={quote(str(exc))}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/hotel/settle/room/{room_id}?paid=voided",
+        status_code=302,
+    )
+
+
+@settle_router.post(
+    "/settle/room/{room_id}/charges/{charge_id}/transfer",
+    response_class=HTMLResponse,
+)
+async def hotel_settle_transfer_room_charge(
+    room_id: int,
+    charge_id: int,
+    db: DBSession,
+    user: User = Depends(_settle),
+    target_room_id: int = Form(...),
+    reason: str = Form(""),
+):
+    """نقل فاتورة مطعم من شقة إلى شقة أخرى مسكّنة."""
+    if not _can_fix_room_invoice(user):
+        return RedirectResponse(
+            f"/hotel/settle/room/{room_id}?error={quote('ليست لديك صلاحية نقل فاتورة الشقة.')}",
+            status_code=302,
+        )
+    try:
+        from modules.hotel.room_charge_admin import transfer_restaurant_room_charge
+
+        transfer_restaurant_room_charge(
+            db,
+            charge_id=int(charge_id),
+            target_room_id=int(target_room_id),
+            user_id=getattr(user, "id", None),
+            reason=reason,
+            actor_name=getattr(user, "username", None),
+        )
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            f"/hotel/settle/room/{room_id}?error={quote(str(exc))}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/hotel/settle/room/{room_id}?paid=transferred",
+        status_code=302,
     )
 

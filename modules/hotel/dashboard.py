@@ -1,15 +1,16 @@
-"""لوحة توفر الشقق — حالة اليوم لكل غرفة."""
+"""لوحة توفر الشقق — حالة اليوم لكل شقة."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from modules.hotel.availability import (
     UNAVAILABLE_ROOM_STATUSES,
+    next_blocking_booking,
     open_booking_on_date,
     room_rentability_on_date,
 )
@@ -21,6 +22,26 @@ from modules.hotel.booking_models import (
     RoomPhysicalStatus,
 )
 from modules.hotel.models import HotelRoom
+
+
+def _linked_customer_wallet_credit(db: Session, booking: HotelBooking) -> Decimal:
+    """أعلى رصيد محفظة بين العميل/الشركة المرتبطين بالحجز (للعرض على الكرت)."""
+    from modules.customers.models import Customer
+
+    best = Decimal("0")
+    for cid in (
+        getattr(booking, "company_customer_id", None),
+        getattr(booking, "customer_id", None),
+    ):
+        if not cid:
+            continue
+        cust = db.get(Customer, int(cid))
+        if cust is None:
+            continue
+        bal = Decimal(str(cust.wallet_balance or 0)).quantize(Decimal("0.001"))
+        if bal > best:
+            best = bal
+    return best
 
 
 def booking_occupants_count(
@@ -157,6 +178,8 @@ class RoomDashboardCard:
     single_beds_count: int = 0
     allows_infant: bool = False
     balance_due: Decimal = Decimal("0")
+    #: رصيد لصالح النزيل: فائض فوليو الحجز و/أو محفظة الزبون — إجمالي فقط على الكرت
+    amount_credit: Decimal = Decimal("0")
     debt_stay: Decimal = Decimal("0")
     debt_laundry: Decimal = Decimal("0")
     debt_restaurant: Decimal = Decimal("0")
@@ -172,12 +195,41 @@ class RoomDashboardCard:
     upcoming_check_in: date | None = None
     upcoming_check_out: date | None = None
     upcoming_guest_name: str | None = None
+    #: تاريخ أول ليلة يمكن تأجيرها بعد الإشغال الحالي (للعرض في «متاحة»)
+    rentable_from: date | None = None
+    #: تُدرج في عرض «المتاحة» حتى لو مشغولة الآن إن وُجدت نافذة تأجير
+    list_in_available: bool = False
     #: هاتف النزيل الأول
     guest_phone: str | None = None
+    #: اسم الشركة إن كان الحجز لشركة (يُعرض بجانب/تحت اسم النزيل)
+    company_name: str | None = None
     #: عدد النزلاء (من صفوف نزلاء الحجز)
     guests_count: int = 0
     adults: int = 0
     children: int = 0
+    check_in_time: str | None = None
+    check_out_time: str | None = None
+
+
+def booking_company_display_name(booking) -> str | None:
+    """اسم الشركة للعرض على كرت الشقة — فقط إن الحجز تابع لشركة."""
+    if booking is None:
+        return None
+    from modules.hotel.booking_models import GuestType
+
+    gt = getattr(booking, "guest_type", None)
+    is_company = gt == GuestType.COMPANY or (
+        getattr(gt, "value", None) == GuestType.COMPANY.value
+    )
+    cn = (getattr(booking, "company_name", None) or "").strip()
+    if not is_company and not cn:
+        return None
+    if not cn and is_company:
+        # fallback: display_name / guest_name قد يكون اسم الشركة
+        cn = (getattr(booking, "display_name", None) or "").strip()
+        if not cn:
+            cn = (getattr(booking, "guest_name", None) or "").strip()
+    return cn or None
 
 
 @dataclass(frozen=True)
@@ -228,6 +280,40 @@ _STATUS_LABELS: dict[RoomPhysicalStatus, str] = {
 }
 
 
+def _rentable_window(
+    *,
+    day: date,
+    key: str,
+    booking: HotelBooking | None,
+    upcoming: HotelBooking | None,
+) -> tuple[date | None, bool]:
+    """أول ليلة قابلة للتأجير + هل للشقة نافذة تأجير مستقبلية.
+
+    يُرجع True للشقق المتاحة الآن، أو للمشغولة/للتنظيف إن وُجد حجز مؤكد قادم
+    وبعد المغادرة ليلة واحدة على الأقل قبله (تلميح على الخريطة الكاملة فقط).
+    فلتر بطاقة «المتاحة» يعرض status_key=available فقط.
+    """
+    if key == "available":
+        return day, True
+    if key not in ("occupied", "dirty", "cleaning", "overstay", "await_pay", "extended"):
+        return None, False
+    if upcoming is None:
+        return None, False
+    free_from: date | None = None
+    if booking is not None and getattr(booking, "check_out", None):
+        free_from = booking.check_out
+    elif key in ("dirty", "cleaning"):
+        free_from = day
+    if free_from is None:
+        return None, False
+    if free_from < day:
+        free_from = day
+    # لا نافذة إن بدأ المؤكد في يوم المغادرة أو قبله (مثل 202: مغادرة وتأكيد نفس اليوم)
+    if upcoming.check_in <= free_from:
+        return free_from, False
+    return free_from, True
+
+
 def maintenance_notes_for_rooms(db: Session, room_ids: list[int]) -> dict[int, str]:
     """آخر سبب صيانة مسجّل لكل شقة."""
     if not room_ids:
@@ -262,15 +348,15 @@ def room_display_name(room: HotelRoom) -> str:
     num = (getattr(room, "number", None) or "").strip()
     name = (getattr(room, "name_ar", None) or "").strip()
     if name:
-        # «غرفة 104» / «شقة 104» = مجرد تكرار الرقم → نُهمل الاسم
+        # «شقة 104» / «شقة 104» = مجرد تكرار الرقم → نُهمل الاسم
         m = re.match(r"^(?:غرفة|شقة)\s*(.+)$", name)
         if m and m.group(1).strip() == num:
             name = ""
         elif name == num:
             name = ""
-        elif name.startswith("غرفة"):
+        elif name.startswith("شقة"):
             # وحدة بأسهم اسم مخصص بدأ بـ «غرفة» → أعرضه كشقة
-            rest = name[len("غرفة") :].strip()
+            rest = name[len("شقة") :].strip()
             name = f"شقة {rest}" if rest else ""
     if name:
         return name
@@ -304,6 +390,7 @@ def build_room_dashboard(
     *,
     day: date | None = None,
     property_id: int = 1,
+    with_pay_summaries: bool = True,
 ) -> tuple[list[RoomDashboardCard], dict[str, int]]:
     day = day or date.today()
     prop = db.get(HotelProperty, property_id)
@@ -323,6 +410,36 @@ def build_room_dashboard(
         r.id for r in rooms if r.physical_status == RoomPhysicalStatus.MAINTENANCE
     ]
     maint_notes = maintenance_notes_for_rooms(db, maint_ids)
+
+    # صفحة إعداد الشقق لا تعرض المستحق؛ بناء الفاتورة لكل إقامة يبقي الصفحة عشرات الثواني.
+    pay_by_booking: dict = {}
+    if with_pay_summaries:
+        from modules.hotel.booking_debts import bookings_list_pay_summaries
+
+        active_booking_ids = [
+            int(i)
+            for i in db.scalars(
+                select(HotelBooking.id).where(
+                    HotelBooking.property_id == property_id,
+                    HotelBooking.booking_status.in_(
+                        (
+                            BookingStatus.CHECKED_IN,
+                            BookingStatus.CONFIRMED,
+                            BookingStatus.PENDING,
+                        )
+                    ),
+                    or_(
+                        HotelBooking.booking_status == BookingStatus.CHECKED_IN,
+                        and_(
+                            HotelBooking.check_in <= day,
+                            HotelBooking.check_out > day,
+                        ),
+                    ),
+                )
+            ).all()
+            if i is not None
+        ]
+        pay_by_booking = bookings_list_pay_summaries(db, active_booking_ids)
 
     cards: list[RoomDashboardCard] = []
     counts = {
@@ -346,20 +463,21 @@ def build_room_dashboard(
             status_detail = maint_notes.get(room.id)
             if status_detail:
                 label = f"غير متاحة — صيانة ({status_detail})"
-        elif avail and upcoming is not None:
+        elif upcoming is not None:
             upcoming_booking_id = upcoming.id
             upcoming_check_in = upcoming.check_in
             upcoming_check_out = upcoming.check_out
             upcoming_guest_name = (upcoming.guest_name or "").strip() or None
-            status_detail = (
-                f"حجز قادم {upcoming.check_in.strftime('%Y-%m-%d')}"
-                + (
-                    f" → {upcoming.check_out.strftime('%Y-%m-%d')}"
-                    if upcoming.check_out
-                    else ""
+            if avail:
+                status_detail = (
+                    f"حجز قادم {upcoming.check_in.strftime('%Y-%m-%d')}"
+                    + (
+                        f" → {upcoming.check_out.strftime('%Y-%m-%d')}"
+                        if upcoming.check_out
+                        else ""
+                    )
+                    + (f" — {upcoming_guest_name}" if upcoming_guest_name else "")
                 )
-                + (f" — {upcoming_guest_name}" if upcoming_guest_name else "")
-            )
 
         # اربط الكرت بالحجز الفعلي: معلّق اليوم، أو مسكن حتى يوم المغادرة
         if booking is None and key not in (
@@ -385,12 +503,29 @@ def build_room_dashboard(
                     upcoming_check_out = None
                     upcoming_guest_name = None
                     status_detail = None
+                elif upcoming is None and booking is not None:
+                    after = day
+                    if getattr(booking, "check_out", None):
+                        after = booking.check_out - timedelta(days=1)
+                    upcoming = next_blocking_booking(db, room.id, after_day=after)
+                    if upcoming is not None and int(upcoming.id) == int(booking.id):
+                        upcoming = next_blocking_booking(
+                            db, room.id, after_day=upcoming.check_in
+                        )
+                    if upcoming is not None:
+                        upcoming_booking_id = upcoming.id
+                        upcoming_check_in = upcoming.check_in
+                        upcoming_check_out = upcoming.check_out
+                        upcoming_guest_name = (upcoming.guest_name or "").strip() or None
         rt = room.room_type
         guest = None
         guest_phone = None
+        company_name = None
         booking_id = None
         check_in = None
         check_out = None
+        check_in_time = None
+        check_out_time = None
         guests_count = 0
         adults_n = 0
         children_n = 0
@@ -398,9 +533,19 @@ def build_room_dashboard(
             g_name, g_phone = first_resident_contact(booking, db=db)
             guest = g_name or None
             guest_phone = g_phone or None
+            company_name = booking_company_display_name(booking)
+            # لا تكرر الاسم إن كان اسم النزيل هو نفسه اسم الشركة
+            if (
+                company_name
+                and guest
+                and company_name.strip().casefold() == guest.strip().casefold()
+            ):
+                company_name = None
             booking_id = booking.id
             check_in = booking.check_in
             check_out = booking.check_out
+            check_in_time = (getattr(booking, "check_in_time", None) or None)
+            check_out_time = (getattr(booking, "check_out_time", None) or None)
             adults_n = max(0, int(getattr(booking, "adults", 0) or 0))
             children_n = max(0, int(getattr(booking, "children", 0) or 0))
             guests_count = booking_occupants_count(booking, db=db)
@@ -424,6 +569,7 @@ def build_room_dashboard(
             counts["other"] += 1
 
         balance_due = Decimal("0")
+        amount_credit = Decimal("0")
         debt_stay = Decimal("0")
         debt_laundry = Decimal("0")
         debt_restaurant = Decimal("0")
@@ -435,32 +581,26 @@ def build_room_dashboard(
         is_extended = False
 
         if booking is not None and booking.booking_status == BookingStatus.CHECKED_IN:
-            from modules.hotel.folio import folio_debt_breakdown
             from modules.hotel.late_checkout import is_booking_overstay
 
-            br = folio_debt_breakdown(db, booking.id)
-            # صافي مستحق النزيل فقط — لا تُظهر مطعم أحمر إن الرصيد/الدفع يغطي الطلب
-            balance_due = max(Decimal("0"), Decimal(str(br.balance or 0))).quantize(
+            pay = pay_by_booking.get(int(booking.id)) or {}
+            balance_due = Decimal(str(pay.get("due") or 0)).quantize(Decimal("0.001"))
+            amount_credit = Decimal(str(pay.get("credit") or 0)).quantize(Decimal("0.001"))
+            wallet_credit = Decimal(str(pay.get("wallet_credit") or 0)).quantize(
                 Decimal("0.001")
             )
             if balance_due > Decimal("0.001"):
-                debt_stay = br.stay
-                debt_laundry = br.laundry
-                debt_restaurant = (br.restaurant + br.other_services).quantize(
-                    Decimal("0.001")
-                )
-                # إن بقي متبقٍ صافٍ دون تقسيم كافٍ، انسبه للمطعم الظاهر في الفوليو
-                cat_sum = (debt_stay + debt_laundry + debt_restaurant).quantize(
-                    Decimal("0.001")
-                )
-                if cat_sum < balance_due:
-                    debt_restaurant = (
-                        debt_restaurant + (balance_due - cat_sum)
-                    ).quantize(Decimal("0.001"))
+                # تقسيم تقريبي للوحة الاستقبال — التفاصيل الدقيقة في صفحة الحجز
+                debt_stay = balance_due
+                debt_laundry = Decimal("0")
+                debt_restaurant = Decimal("0")
+                amount_credit = Decimal("0")
             else:
                 debt_stay = Decimal("0")
                 debt_laundry = Decimal("0")
                 debt_restaurant = Decimal("0")
+                if wallet_credit > amount_credit:
+                    amount_credit = wallet_credit
             checkout_today = booking.check_out == day
             planned_out = getattr(booking, "planned_check_out", None) or getattr(
                 booking, "scheduled_check_out", None
@@ -487,14 +627,18 @@ def build_room_dashboard(
                 label = "تمديد إقامة"
                 key = "extended"
             debt_watch = bool(getattr(booking, "claim_wa_until_paid", False))
-            paid_amt = Decimal(str(booking.paid_amount or 0))
-            total_amt = (paid_amt + balance_due).quantize(Decimal("0.001"))
+            paid_amt = Decimal(str(pay.get("paid") or booking.paid_amount or 0))
+            total_amt = Decimal(str(pay.get("total") or (paid_amt + balance_due))).quantize(
+                Decimal("0.001")
+            )
             if balance_due > Decimal("0.001"):
                 if paid_amt > Decimal("0.001"):
                     pay_status, pay_label = "partial", "مدفوعة جزئياً"
                 else:
                     pay_status, pay_label = "unpaid", "غير مدفوعة"
-            elif total_amt > Decimal("0.001") or paid_amt > Decimal("0.001"):
+            elif amount_credit > Decimal("0.001") or paid_amt > Decimal("0.001"):
+                pay_status, pay_label = "paid", "مدفوعة"
+            elif total_amt > Decimal("0.001"):
                 pay_status, pay_label = "paid", "مدفوعة"
             else:
                 ps = getattr(booking.payment_status, "value", str(booking.payment_status or ""))
@@ -504,10 +648,51 @@ def build_room_dashboard(
                     pay_status, pay_label = "partial", "مدفوعة جزئياً"
                 elif ps == "UNPAID":
                     pay_status, pay_label = "unpaid", "غير مدفوعة"
+        elif booking is not None and booking.booking_status in (
+            BookingStatus.CONFIRMED,
+            BookingStatus.PENDING,
+        ):
+            # حجوزات مؤكدة/معلّقة على الكرت: إجمالي المستحق أو الرصيد فقط
+            pay = pay_by_booking.get(int(booking.id)) or {}
+            balance_due = Decimal(str(pay.get("due") or 0)).quantize(Decimal("0.001"))
+            amount_credit = Decimal(str(pay.get("credit") or 0)).quantize(Decimal("0.001"))
+            if balance_due > Decimal("0.001"):
+                amount_credit = Decimal("0")
+            else:
+                wallet_credit = Decimal(str(pay.get("wallet_credit") or 0)).quantize(
+                    Decimal("0.001")
+                )
+                if wallet_credit > amount_credit:
+                    amount_credit = wallet_credit
+            paid_amt = Decimal(str(pay.get("paid") or booking.paid_amount or 0))
+            if balance_due > Decimal("0.001"):
+                if paid_amt > Decimal("0.001"):
+                    pay_status, pay_label = "partial", "مدفوعة جزئياً"
+                else:
+                    pay_status, pay_label = "unpaid", "غير مدفوعة"
+            elif amount_credit > Decimal("0.001") or paid_amt > Decimal("0.001"):
+                pay_status, pay_label = "paid", "مدفوعة"
         elif key == "occupied" and room.is_active:
             # مشغولة بلا حجز مفتوح: لا تُحسب فواتير المطعم ديناً على الشقة هنا
             # (تظهر في تسوية الحسابات حتى تُربط بحجز)
             pass
+
+        rentable_from, list_in_available = _rentable_window(
+            day=day, key=key, booking=booking, upcoming=upcoming
+        )
+        if list_in_available and not avail and rentable_from is not None:
+            detail_bits = [f"متاحة من {rentable_from.strftime('%Y-%m-%d')}"]
+            if upcoming_check_in is not None:
+                detail_bits.append(
+                    f"حجز قادم {upcoming_check_in.strftime('%Y-%m-%d')}"
+                    + (
+                        f" → {upcoming_check_out.strftime('%Y-%m-%d')}"
+                        if upcoming_check_out
+                        else ""
+                    )
+                    + (f" — {upcoming_guest_name}" if upcoming_guest_name else "")
+                )
+            status_detail = " — ".join(detail_bits)
 
         cards.append(
             RoomDashboardCard(
@@ -527,6 +712,8 @@ def build_room_dashboard(
                 booking_id=booking_id,
                 check_in=check_in,
                 check_out=check_out,
+                check_in_time=check_in_time,
+                check_out_time=check_out_time,
                 image_url=room_image_public_url(getattr(room, "image_filename", None)),
                 is_active=room.is_active,
                 room_type_name=rt.name_ar if rt else None,
@@ -548,6 +735,7 @@ def build_room_dashboard(
                 ),
                 allows_infant=bool(getattr(room, "allows_infant", False)),
                 balance_due=balance_due,
+                amount_credit=amount_credit,
                 debt_stay=debt_stay,
                 debt_laundry=debt_laundry,
                 debt_restaurant=debt_restaurant,
@@ -561,7 +749,10 @@ def build_room_dashboard(
                 upcoming_check_in=upcoming_check_in,
                 upcoming_check_out=upcoming_check_out,
                 upcoming_guest_name=upcoming_guest_name,
+                rentable_from=rentable_from,
+                list_in_available=list_in_available,
                 guest_phone=guest_phone,
+                company_name=company_name,
                 guests_count=guests_count,
                 adults=adults_n,
                 children=children_n,
@@ -725,9 +916,9 @@ DASHBOARD_VIEW_LABELS: dict[str, str] = {
     "reserved": "الشقق المحجوزة",
     "dirty": "شقق للتنظيف",
     "maintenance": "شقق الصيانة",
-    "debt_stay": "ديون الإقامة",
-    "debt_laundry": "ديون المغسلة",
-    "debt_restaurant": "ديون المطعم",
+    "debt_stay": "مستحقات الإقامة",
+    "debt_laundry": "مستحقات المغسلة",
+    "debt_restaurant": "مستحقات المطعم",
 }
 
 
@@ -756,7 +947,10 @@ def filter_dashboard_by_view(
     debt_alerts = list(summary.debt_alerts)
 
     if view == "available":
-        filtered = [c for c in cards if c.is_active and c.status_key == "available"]
+        # الشقق المتاحة الآن فقط — بلا مشغولة/محجوزة حتى لو وُجدت نافذة تأجير لاحقاً
+        filtered = [
+            c for c in cards if c.is_active and c.status_key == "available"
+        ]
         checkout_list, arrivals_list, online_list, debt_alerts = [], [], [], []
     elif view == "occupied":
         filtered = [

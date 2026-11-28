@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.datetime_local import now_local, store_timezone
 from modules.hotel.availability import has_room_conflict
 from modules.hotel.booking_models import BookingStatus, HotelAuditLog, HotelBooking
-from modules.settings.service import get_bool, get_int, get_setting
+from modules.settings.service import get_bool, get_int, get_setting, set_setting
 
 SETTING_ENABLED = "hotel_late_checkout_enabled"
 SETTING_CHECKOUT_TIME = "hotel_default_check_out_time"
@@ -29,10 +29,11 @@ SETTING_GRACE_FEE_MODE = "hotel_late_checkout_grace_fee"
 SETTING_GRACE_FEE_FIXED = "hotel_late_checkout_grace_fee_fixed"
 
 DEFAULT_CHECKOUT_TIME = "12:00"
-DEFAULT_GRACE_HOURS = 3
+DEFAULT_GRACE_HOURS = 3  # 12:00 + 3س = لا ليلة جديدة قبل 15:00
 DEFAULT_REMINDER_LEAD_HOURS = 3
 DEFAULT_GRACE_FEE_MODE = "FREE"
 TICK_INTERVAL_SECONDS = 5 * 60  # كل ~5 دقائق (Scheduler PMS)
+SETTING_GRACE_UNTIL_15_APPLIED = "hotel_checkout_grace_until_15_applied"
 
 # FREE | HALF | FULL | FIXED — رسوم عند المغادرة أثناء فترة السماح
 GRACE_FEE_MODES = ("FREE", "HALF", "FULL", "FIXED")
@@ -222,7 +223,7 @@ def apply_auto_late_night(
             field_name="check_out",
             old_value=str(co),
             new_value=str(new_out),
-            reason="تعارض حجز على الغرفة — لم يُحتسب تمديد تلقائي",
+            reason="تعارض حجز على الشقة — لم يُحتسب تمديد تلقائي",
             user_id=None,
         )
         return {
@@ -338,33 +339,17 @@ def _notify_auto_late_night(
     *,
     now: datetime,
 ) -> None:
-    from modules.hotel.folio import booking_balance_due
     from modules.notifications.hotel_hooks import (
         emit_hotel_auto_extend_blocked_staff,
-        emit_hotel_balance_claim,
         emit_hotel_late_checkout_charged,
     )
 
+    del now  # كان يُستخدم لتاريخ تتبّع المطالبة — أُوقف مع إيقاف المطالبة الفورية
     if result.get("ok"):
         emit_hotel_late_checkout_charged(db, booking, result=result)
-        try:
-            db.refresh(booking)
-            if booking_balance_due(db, booking.id) > Decimal("0.001"):
-                booking.claim_wa_until_paid = True
-                if getattr(booking, "follow_up_at", None) is None:
-                    booking.follow_up_at = now.date()
-                if not (booking.follow_up_note or "").strip():
-                    booking.follow_up_note = (
-                        "مطالبة تلقائية بعد تمديد ليلة لتأخير المغادرة"
-                    )
-                emit_hotel_balance_claim(
-                    db,
-                    booking,
-                    claim_note=booking.follow_up_note,
-                    immediate=True,
-                )
-        except Exception:  # noqa: BLE001
-            pass
+        # لا نرسل «مطالبة سداد دين» فوراً ولا نفعّل التتبّع اليومي هنا:
+        # كثير من النزلاء يغادرون لاحقاً في نفس اليوم فيظنون أنهم مديونون بالخطأ.
+        # التنبيه late_checkout_charged يكفي؛ المطالبة اليومية تبقى للمقيمين بمتبقٍ فعلي.
         return
     if result.get("reason") == "room_conflict":
         try:
@@ -492,8 +477,9 @@ def late_checkout_status_for_booking(
     elif now < grace_end:
         phase = "in_grace"
         message = (
-            f"منتهي وقت المغادرة (Overstay) — فترة السماح حتى {grace_end.strftime('%H:%M')}. "
-            "لا تُحتسب ليلة جديدة بعد. عند تسجيل المغادرة تُطبَّق سياسة الفندق: "
+            f"منتهي وقت المغادرة الرسمي ({pol.checkout_time}) — "
+            f"فترة سماح مجانية حتى {grace_end.strftime('%H:%M')}. "
+            "لا تُحتسب ليلة جديدة الآن. عند تسجيل المغادرة قبل نهاية السماح: "
             f"{fee_label}."
         )
         overstay = True
@@ -501,7 +487,7 @@ def late_checkout_status_for_booking(
         phase = "past_grace"
         message = (
             "انتهت فترة السماح والنزيل ما زال مسجّلاً — "
-            "تُضاف ليلة إضافية تلقائياً (Automatic Overstay Charge) إن لم يوجد تعارض على الغرفة."
+            "تُضاف ليلة إضافية تلقائياً (Automatic Overstay Charge) إن لم يوجد تعارض على الشقة."
         )
         overstay = True
 
@@ -756,3 +742,40 @@ def waive_auto_late_night(
     # يبقى سجل auto_late_checkout الأصلي — لن تُعاد إضافة ليلة لنفس يوم from_day
     db.flush()
     return booking
+
+
+def ensure_late_checkout_policy_defaults(db: Session) -> None:
+    """سياسة المغادرة لبيتك: 12:00 + سماح 3 ساعات مجاني → لا ليلة جديدة قبل 15:00.
+
+    تُطبَّق مرة واحدة عند الإقلاع (أو إن نُقص الإعداد) حتى لا تُحتسب ليلة عند 12:30.
+    يمكن تعديلها لاحقاً من /admin/hotel/settings.
+    """
+    from modules.settings.service import invalidate_settings_cache
+
+    enabled_raw = (get_setting(db, SETTING_ENABLED, "") or "").strip().lower()
+    if enabled_raw in ("", "0", "false", "no", "off"):
+        set_setting(db, SETTING_ENABLED, "1")
+
+    applied = (get_setting(db, SETTING_GRACE_UNTIL_15_APPLIED, "") or "").strip()
+    grace_raw = (get_setting(db, SETTING_GRACE_HOURS, "") or "").strip()
+    try:
+        grace_now = int(grace_raw) if grace_raw else -1
+    except ValueError:
+        grace_now = -1
+    fee_raw = (get_setting(db, SETTING_GRACE_FEE_MODE, "") or "").strip().upper()
+    cout_raw = (get_setting(db, SETTING_CHECKOUT_TIME, "") or "").strip()
+
+    needs_policy = (
+        not applied
+        or grace_now < 0
+        or grace_now < DEFAULT_GRACE_HOURS
+        or not cout_raw
+        or fee_raw in ("", "FULL", "HALF")  # كانت رسوم أثناء السماح تسبب «يوم جديد» باكراً
+    )
+    if needs_policy:
+        set_setting(db, SETTING_CHECKOUT_TIME, DEFAULT_CHECKOUT_TIME)
+        set_setting(db, SETTING_GRACE_HOURS, str(DEFAULT_GRACE_HOURS))
+        set_setting(db, SETTING_GRACE_FEE_MODE, DEFAULT_GRACE_FEE_MODE)
+        set_setting(db, SETTING_GRACE_FEE_FIXED, "0")
+        set_setting(db, SETTING_GRACE_UNTIL_15_APPLIED, "1")
+        invalidate_settings_cache()

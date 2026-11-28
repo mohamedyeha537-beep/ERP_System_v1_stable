@@ -1,0 +1,534 @@
+{% extends "base.html" %}
+{% block title %}شحن محفظة عميل{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=42" />
+<style>
+  .wallet-topup-page { max-width: 52rem; margin: 0.5rem auto 1.5rem; }
+  .wallet-topup-page h1 { margin: 0; font-size: 1.25rem; }
+  .wallet-topup-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.65rem;
+  }
+  @media (max-width: 640px) {
+    .wallet-topup-grid { grid-template-columns: 1fr; }
+  }
+  .wallet-topup-page table { width: 100%; border-collapse: collapse; }
+  .wallet-topup-page th,
+  .wallet-topup-page td {
+    padding: 0.45rem 0.35rem;
+    border-bottom: 1px solid #e2e8f0;
+    text-align: right;
+  }
+  .wallet-topup-page label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.88rem;
+    font-weight: 600;
+  }
+  .wallet-topup-page input,
+  .wallet-topup-page select {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .wt-type-tabs {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 0.85rem;
+    align-items: stretch;
+  }
+  .wt-type-tabs label {
+    flex: 1;
+    text-align: center;
+    padding: 0.65rem;
+    border: 2px solid #cbd5e1;
+    border-radius: 10px;
+    cursor: pointer;
+    font-weight: 700;
+    background: #fff;
+    display: block;
+    position: relative;
+  }
+  .wt-type-tabs input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .wt-type-tabs label:has(input:checked) {
+    border-color: #2563eb;
+    background: #eff6ff;
+    color: #1d4ed8;
+  }
+  .wt-panel { display: none; }
+  .wt-panel.is-active { display: block; }
+  .wt-lookup-box { position: relative; margin-bottom: 0.75rem; }
+  .wt-lookup-list {
+    position: absolute;
+    z-index: 40;
+    inset-inline: 0;
+    top: 100%;
+    margin-top: 0.2rem;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    max-height: 240px;
+    overflow: auto;
+    display: none;
+  }
+  .wt-lookup-list.open { display: block; }
+  .wt-lookup-item {
+    display: block;
+    width: 100%;
+    text-align: right;
+    padding: 0.55rem 0.7rem;
+    border: 0;
+    background: #fff;
+    cursor: pointer;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 0.9rem;
+  }
+  .wt-lookup-item:hover,
+  .wt-lookup-item:focus { background: #eff6ff; outline: none; }
+  .wt-lookup-meta {
+    display: block;
+    color: #64748b;
+    font-size: 0.78rem;
+    margin-top: 0.15rem;
+  }
+  .wt-lookup-wallet {
+    color: #1d4ed8;
+    font-weight: 700;
+  }
+</style>
+{% endblock %}
+{% block body %}
+{% if not from_customer_admin|default(false) %}
+{% set active = 'wallet_topup' %}
+{% include "_hotel_nav.html" %}
+{% endif %}
+
+<div class="wallet-topup-page">
+  <div style="display:flex;flex-wrap:wrap;gap:0.65rem;align-items:center;justify-content:space-between;margin-bottom:0.75rem">
+    <div>
+      <h1>💳 شحن محفظة — إيصال قبض</h1>
+      <p class="muted" style="margin:0.35rem 0 0;font-size:0.88rem;line-height:1.5">
+        اختر فرداً أو شركة من القائمة، أو أنشئ حساباً جديداً ثم أضف الرصيد.
+      </p>
+    </div>
+    {% if from_customer_admin|default(false) and selected %}
+    <a class="btn" href="/admin/customers/{{ selected.id }}">← ملف العميل</a>
+    {% else %}
+    <a class="btn" href="/admin/hotel/dashboard">← لوحة الشقق</a>
+    {% endif %}
+  </div>
+
+  {% if saved %}
+  <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
+    <p style="margin:0">تم شحن المحفظة بنجاح{% if selected %} — الرصيد الآن <strong>{{ '%.3f' % (selected.wallet_balance or 0) }} د.ل</strong>{% endif %}.</p>
+    {% if txn_id %}
+    <p style="margin:0.45rem 0 0">
+      <a class="btn btn-sm" href="/admin/customers/{{ selected.id }}/wallet-txn/{{ txn_id }}/print" target="_blank" rel="noopener">🖨 طباعة إيصال الشحن</a>
+    </p>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if error %}
+  <div class="card" style="border-color:#fecaca;background:#fef2f2;margin-bottom:0.75rem">
+    <p style="margin:0;color:#b91c1c">{{ error }}</p>
+  </div>
+  {% endif %}
+
+  {% if selected %}
+  <div class="card" style="margin-bottom:0.85rem;background:#eff6ff;border-color:#93c5fd">
+    <div style="display:flex;flex-wrap:wrap;gap:0.75rem;justify-content:space-between;align-items:center">
+      <div>
+        <div style="font-weight:800;font-size:1.05rem">{{ selected.company_name or selected.name }}</div>
+        <div class="muted" style="font-size:0.85rem">
+          {% if selected.customer_type.value == 'COMPANY' %}شركة{% else %}فرد{% endif %}
+          · <span dir="ltr">{{ selected.phone }}</span>
+          · #{{ selected.id }}
+        </div>
+      </div>
+      <div style="text-align:left">
+        <div class="muted" style="font-size:0.78rem">رصيد المحفظة</div>
+        <div style="font-size:1.5rem;font-weight:800;color:#1d4ed8" dir="ltr">{{ '%.3f' % (selected.wallet_balance or 0) }} د.ل</div>
+      </div>
+    </div>
+    {% if not fixed_customer|default(false) %}
+    <p style="margin:0.55rem 0 0"><a href="/admin/hotel/wallet-topup">تغيير العميل</a></p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if can_topup %}
+  <div class="card" style="border:2px solid #86efac;background:#f0fdf4">
+    <h2 style="margin:0 0 0.45rem;font-size:1.05rem;color:#166534">
+      {% if selected %}إيصال القبض — شحن المحفظة{% else %}اختيار / إنشاء حساب ثم شحن المحفظة{% endif %}
+    </h2>
+    <form method="post"
+          action="{% if from_customer_admin|default(false) and selected %}/admin/customers/{{ selected.id }}/wallet-topup{% else %}/admin/hotel/wallet-topup{% endif %}"
+          enctype="multipart/form-data" id="wallet-topup-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      {% if selected %}
+      <input type="hidden" name="customer_id" value="{{ selected.id }}" />
+      <input type="hidden" name="next" value="{% if from_customer_admin|default(false) %}/admin/customers/{{ selected.id }}/wallet-topup{% else %}/admin/hotel/wallet-topup?customer_id={{ selected.id }}{% endif %}" />
+      {% else %}
+      {% set party_tab = (party_tab|default('INDIVIDUAL'))|upper %}
+      <div class="wt-type-tabs" role="tablist" aria-label="نوع الحساب">
+        <label>
+          <input type="radio" name="customer_type" value="INDIVIDUAL" id="wt-tab-individual"
+                 {% if party_tab != 'COMPANY' %}checked{% endif %} />
+          <span>👤 أفراد</span>
+        </label>
+        <label>
+          <input type="radio" name="customer_type" value="COMPANY" id="wt-tab-company"
+                 {% if party_tab == 'COMPANY' %}checked{% endif %} />
+          <span>🏢 شركات</span>
+        </label>
+      </div>
+
+      <div id="wt-panel-individual" class="wt-panel{% if party_tab != 'COMPANY' %} is-active{% endif %}">
+        <div class="wt-lookup-box">
+          <label style="margin:0">بحث واختيار فرد مسجّل
+            <input type="search" id="wt-lookup-individual" placeholder="اضغط لعرض القائمة أو اكتب الاسم/الهاتف…"
+                   autocomplete="off" inputmode="search" />
+          </label>
+          <div class="wt-lookup-list" id="wt-lookup-list-individual" role="listbox"></div>
+          <p class="muted" style="margin:0.35rem 0 0;font-size:0.8rem">اختر من القائمة للانتقال مباشرة لشحن محفظته، أو أنشئ حساباً جديداً أدناه.</p>
+        </div>
+        <div class="wallet-topup-grid" style="margin-bottom:0.65rem;padding-top:0.55rem;border-top:1px dashed #86efac">
+          <label style="grid-column:1/-1;font-size:0.82rem;color:#166534;font-weight:700">أو إنشاء فرد جديد + شحن</label>
+          <label>
+            الهاتف <span style="color:#b91c1c">*</span>
+            <input type="tel" id="wt-phone-individual" placeholder="09xxxxxxxx" dir="ltr" autocomplete="off" />
+          </label>
+          <label>
+            الاسم الكامل <span style="color:#b91c1c">*</span>
+            <input type="text" id="wt-name" placeholder="اسم النزيل / الحاجز" autocomplete="off" />
+          </label>
+        </div>
+      </div>
+
+      <div id="wt-panel-company" class="wt-panel{% if party_tab == 'COMPANY' %} is-active{% endif %}">
+        <div class="wt-lookup-box">
+          <label style="margin:0">بحث واختيار شركة مسجّلة
+            <input type="search" id="wt-lookup-company" placeholder="اضغط لعرض الشركات أو اكتب للبحث…"
+                   autocomplete="off" inputmode="search" />
+          </label>
+          <div class="wt-lookup-list" id="wt-lookup-list-company" role="listbox"></div>
+          <p class="muted" style="margin:0.35rem 0 0;font-size:0.8rem">قائمة الشركات مع بحث في الأعلى — اختر شركة ثم أضف الرصيد.</p>
+        </div>
+        <div class="wallet-topup-grid" style="margin-bottom:0.65rem;padding-top:0.55rem;border-top:1px dashed #86efac">
+          <label style="grid-column:1/-1;font-size:0.82rem;color:#166534;font-weight:700">أو إنشاء شركة جديدة + شحن</label>
+          <label>
+            هاتف الشركة <span style="color:#b91c1c">*</span>
+            <input type="tel" id="wt-phone-company" placeholder="09xxxxxxxx" dir="ltr" autocomplete="off" />
+          </label>
+          <label>
+            اسم الشركة <span style="color:#b91c1c">*</span>
+            <input type="text" id="wt-company" placeholder="اسم الشركة" autocomplete="off" />
+          </label>
+        </div>
+      </div>
+      <input type="hidden" name="phone" id="wt-phone-submit" value="" />
+      <input type="hidden" name="name" id="wt-name-submit" value="" />
+      <input type="hidden" name="company_name" id="wt-company-submit" value="" />
+      {% endif %}
+
+      <div class="wallet-topup-grid">
+        <label>
+          المبلغ (د.ل) <span style="color:#b91c1c">*</span>
+          <input name="amount" type="number" step="0.001" min="0.001" required placeholder="0.000" />
+        </label>
+        <label>
+          وسيلة القبض <span style="color:#b91c1c">*</span>
+          <select name="payment_method_id" id="wt-pay-method" required>
+            <option value="">— اختر —</option>
+            {% for m in methods %}
+            <option value="{{ m.id }}" data-kind="{{ m.kind.value if m.kind.value is defined else m.kind }}">{{ pos_wallet_option_label(m) }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label style="grid-column:1/-1">
+          البيان (اختياري)
+          <input name="note" maxlength="200" placeholder="مثال: عربون لشخص آخر — يضمن مكاناً لاحقاً" />
+        </label>
+        <div id="wt-bank-wrap" style="grid-column:1/-1;display:none;padding:0.65rem;background:#eff6ff;border:1px dashed #93c5fd;border-radius:8px">
+          <label style="font-weight:700;color:#1e40af">صورة إيصال التحويل المصرفي <span style="color:#b91c1c">*</span>
+            <input type="file" name="bank_transfer_proof" id="wt-bank-proof"
+                   accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+                   style="margin-top:0.35rem" />
+          </label>
+          <label style="margin-top:0.45rem;font-weight:700;color:#1e40af">
+            رقم العملية (توا / مصرف) <span style="color:#b91c1c">*</span>
+            <input name="bank_ref" id="wt-bank-ref" placeholder="رقم التحويل في المصرف أو توا" autocomplete="off" />
+          </label>
+        </div>
+      </div>
+      <button class="btn btn-primary" type="submit" style="margin-top:0.85rem;background:#15803d;border-color:#166534">
+        إصدار إيصال الشحن وإضافة الرصيد
+      </button>
+    </form>
+  </div>
+  {% else %}
+  <div class="card"><p class="muted" style="margin:0">ليس لديك صلاحية شحن المحفظة.</p></div>
+  {% endif %}
+
+  {% if selected and wallet_history %}
+  {% if from_customer_admin|default(false) %}
+    {% set hist_base = '/admin/customers/' ~ selected.id ~ '/wallet-topup' %}
+  {% else %}
+    {% set hist_base = '/admin/hotel/wallet-topup?customer_id=' ~ selected.id %}
+  {% endif %}
+  {% set period_q = wallet_history.period or 'recent' %}
+  <div class="card" style="margin-top:0.85rem">
+    <div style="display:flex;flex-wrap:wrap;gap:0.65rem;align-items:flex-end;justify-content:space-between;margin-bottom:0.55rem">
+      <div>
+        <h2 style="margin:0;font-size:1rem">حركات المحفظة</h2>
+        <p class="muted" style="margin:0.3rem 0 0;font-size:0.8rem;line-height:1.45">
+          لا تُحذف أي حركة. الأرشفة تخفي العرض فقط ويمكن استدعاؤها بأي وقت.
+        </p>
+      </div>
+      <form method="get"
+            action="{% if from_customer_admin|default(false) %}{{ hist_base }}{% else %}/admin/hotel/wallet-topup{% endif %}"
+            style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:flex-end">
+        {% if not from_customer_admin|default(false) %}
+        <input type="hidden" name="customer_id" value="{{ selected.id }}" />
+        {% endif %}
+        <label style="min-width:14rem;margin:0">
+          فترة العرض / الأرشيف
+          <select name="period" onchange="this.form.submit()">
+            {% for p in wallet_periods %}
+              {% if loop.first or p.group != wallet_periods[loop.index0 - 1].group %}
+                {% if not loop.first %}</optgroup>{% endif %}
+                <optgroup label="{% if p.group == 'active' %}العرض النشط{% elif p.group == 'year' %}أرشيف سنوي{% elif p.group == 'half' %}أرشيف نصف سنوي{% else %}أرشيف ربع سنوي{% endif %}">
+              {% endif %}
+              <option value="{{ p.key }}" {% if period_q == p.key %}selected{% endif %}>{{ p.label }}</option>
+              {% if loop.last %}</optgroup>{% endif %}
+            {% else %}
+              <option value="recent" selected>الحركات الحالية (آخر 365 يوماً)</option>
+              <option value="all">كل الحركات</option>
+            {% endfor %}
+          </select>
+        </label>
+        <noscript><button class="btn btn-sm" type="submit">عرض</button></noscript>
+      </form>
+    </div>
+    <p class="muted" style="margin:0 0 0.45rem;font-size:0.82rem">
+      {{ wallet_history.total }} حركة
+      · صفحة {{ wallet_history.page }} من {{ wallet_history.pages }}
+      {% if period_q == 'recent' %}· الافتراضي: آخر سنة (الأقدم مؤرشف للطلب){% endif %}
+    </p>
+    {% if recent_txns %}
+    <table style="font-size:0.88rem">
+      <thead><tr><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>بيان</th><th></th></tr></thead>
+      <tbody>
+        {% for t in recent_txns %}
+        <tr>
+          <td class="muted">{{ pos_format_dt(t.created_at, '%Y-%m-%d %H:%M') }}</td>
+          <td>{% if t.kind.value == 'TOPUP' %}<span style="color:#16a34a">إيداع</span>{% elif t.kind.value == 'SPEND' %}<span style="color:#dc2626">صرف</span>{% else %}تعديل{% endif %}</td>
+          <td dir="ltr" style="font-weight:700">{{ '%+.3f' % t.amount }}</td>
+          <td class="muted">{{ t.note or '—' }}</td>
+          <td>
+            <a class="btn btn-sm" href="/admin/customers/{{ selected.id }}/wallet-txn/{{ t.id }}/print" target="_blank">طباعة</a>
+            {% if t.proof_filename %}
+            · <a class="btn btn-sm" href="/uploads/{{ t.proof_filename }}" target="_blank">إيصال مصرف</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted" style="margin:0.5rem 0 0">لا حركات في هذه الفترة — جرّب «كل الحركات» أو أرشيف سنة/ربع.</p>
+    {% endif %}
+    {% if wallet_history.pages > 1 %}
+    <nav style="display:flex;flex-wrap:wrap;gap:0.35rem;align-items:center;justify-content:center;margin-top:0.75rem" aria-label="صفحات الحركات">
+      {% set sep = '&' if '?' in hist_base else '?' %}
+      {% if wallet_history.has_prev %}
+      <a class="btn btn-sm" href="{{ hist_base }}{{ sep }}period={{ period_q }}&page={{ wallet_history.page - 1 }}">السابق</a>
+      {% endif %}
+      {% for pnum in range(1, wallet_history.pages + 1) %}
+        {% if pnum == wallet_history.page %}
+        <span class="btn btn-sm" style="background:#1d4ed8;color:#fff;pointer-events:none">{{ pnum }}</span>
+        {% elif pnum == 1 or pnum == wallet_history.pages or (pnum >= wallet_history.page - 2 and pnum <= wallet_history.page + 2) %}
+        <a class="btn btn-sm" href="{{ hist_base }}{{ sep }}period={{ period_q }}&page={{ pnum }}">{{ pnum }}</a>
+        {% elif pnum == wallet_history.page - 3 or pnum == wallet_history.page + 3 %}
+        <span class="muted" style="padding:0 0.15rem">…</span>
+        {% endif %}
+      {% endfor %}
+      {% if wallet_history.has_next %}
+      <a class="btn btn-sm" href="{{ hist_base }}{{ sep }}period={{ period_q }}&page={{ wallet_history.page + 1 }}">التالي</a>
+      {% endif %}
+    </nav>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<script>
+(function () {
+  var form = document.getElementById('wallet-topup-form');
+  var panelInd = document.getElementById('wt-panel-individual');
+  var panelCo = document.getElementById('wt-panel-company');
+  var tabInd = document.getElementById('wt-tab-individual');
+  var tabCo = document.getElementById('wt-tab-company');
+  var phoneInd = document.getElementById('wt-phone-individual');
+  var phoneCo = document.getElementById('wt-phone-company');
+  var nameInp = document.getElementById('wt-name');
+  var companyInp = document.getElementById('wt-company');
+  var phoneSubmit = document.getElementById('wt-phone-submit');
+  var nameSubmit = document.getElementById('wt-name-submit');
+  var companySubmit = document.getElementById('wt-company-submit');
+
+  function isCompany() {
+    return !!(tabCo && tabCo.checked);
+  }
+
+  function syncTabs() {
+    var co = isCompany();
+    if (panelInd) panelInd.classList.toggle('is-active', !co);
+    if (panelCo) panelCo.classList.toggle('is-active', co);
+    closeLookupLists();
+  }
+
+  if (tabInd) tabInd.addEventListener('change', syncTabs);
+  if (tabCo) tabCo.addEventListener('change', syncTabs);
+  syncTabs();
+
+  if (form && phoneSubmit) {
+    form.addEventListener('submit', function (ev) {
+      if (!tabInd && !tabCo) return;
+      var co = isCompany();
+      var phone = ((co ? phoneCo : phoneInd) || {}).value || '';
+      phone = String(phone).trim();
+      phoneSubmit.value = phone;
+      if (nameSubmit) nameSubmit.value = co ? '' : String((nameInp && nameInp.value) || '').trim();
+      if (companySubmit) companySubmit.value = co ? String((companyInp && companyInp.value) || '').trim() : '';
+      if (!phone) {
+        ev.preventDefault();
+        alert(co ? 'أدخل هاتف الشركة أو اختر شركة من البحث.' : 'أدخل هاتف الفرد أو اختره من البحث.');
+        return;
+      }
+      if (co && !(companySubmit.value || '').trim()) {
+        ev.preventDefault();
+        alert('أدخل اسم الشركة أو اخترها من البحث.');
+        return;
+      }
+      if (!co && !(nameSubmit.value || '').trim()) {
+        ev.preventDefault();
+        alert('أدخل الاسم الكامل أو اختر الفرد من البحث.');
+      }
+    });
+  }
+
+  function closeLookupLists() {
+    document.querySelectorAll('.wt-lookup-list').forEach(function (el) {
+      el.classList.remove('open');
+      el.innerHTML = '';
+    });
+  }
+
+  var lookupTimer = null;
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function runLookup(q, listEl, guestType) {
+    q = (q || '').trim();
+    if (!listEl) return;
+    var url = '/admin/hotel/wallet-topup/lookup?q=' + encodeURIComponent(q)
+      + '&guest_type=' + encodeURIComponent(guestType);
+    fetch(url, { cache: 'no-store', headers: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' } })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var rows = (data && data.results) || [];
+        listEl.innerHTML = '';
+        if (!rows.length) {
+          var empty = document.createElement('div');
+          empty.className = 'wt-lookup-item';
+          empty.style.cursor = 'default';
+          empty.style.color = '#64748b';
+          empty.textContent = q.length >= 2
+            ? 'لا نتائج — يمكنك إنشاء حساب جديد أدناه'
+            : (guestType === 'COMPANY' ? 'لا توجد شركات مسجّلة بعد' : 'لا يوجد أفراد مسجّلون بعد');
+          listEl.appendChild(empty);
+          listEl.classList.add('open');
+          return;
+        }
+        rows.forEach(function (row) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'wt-lookup-item';
+          var isCoRow = (row.customer_type || '').toUpperCase() === 'COMPANY';
+          var title = isCoRow
+            ? (row.company_name || row.name || 'شركة')
+            : (row.name || row.phone || 'عميل');
+          var wallet = row.spendable != null ? row.spendable : row.wallet_credit;
+          var meta = (row.phone || '');
+          if (wallet != null && wallet !== '') {
+            meta += (meta ? ' · ' : '') + 'رصيد ' + wallet + ' د.ل';
+          }
+          btn.innerHTML = '<strong>' + esc(title) + '</strong>'
+            + (meta ? '<span class="wt-lookup-meta"><span class="wt-lookup-wallet">' + esc(meta) + '</span></span>' : '');
+          btn.addEventListener('click', function () {
+            var cid = row.customer_id || row.id;
+            if (!cid) return;
+            window.location.href = '/admin/hotel/wallet-topup?customer_id=' + encodeURIComponent(cid);
+          });
+          listEl.appendChild(btn);
+        });
+        listEl.classList.add('open');
+      })
+      .catch(function () { listEl.classList.remove('open'); });
+  }
+
+  function bindLookup(inputId, listId, guestType) {
+    var inp = document.getElementById(inputId);
+    var list = document.getElementById(listId);
+    if (!inp || !list) return;
+    inp.addEventListener('input', function () {
+      clearTimeout(lookupTimer);
+      var q = inp.value;
+      lookupTimer = setTimeout(function () { runLookup(q, list, guestType); }, 280);
+    });
+    inp.addEventListener('focus', function () {
+      runLookup(inp.value, list, guestType);
+    });
+  }
+  bindLookup('wt-lookup-individual', 'wt-lookup-list-individual', 'INDIVIDUAL');
+  bindLookup('wt-lookup-company', 'wt-lookup-list-company', 'COMPANY');
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('.wt-lookup-box')) closeLookupLists();
+  });
+
+  var pay = document.getElementById('wt-pay-method');
+  var bankWrap = document.getElementById('wt-bank-wrap');
+  var bankProof = document.getElementById('wt-bank-proof');
+  var bankRef = document.getElementById('wt-bank-ref');
+  function syncBank() {
+    if (!pay || !bankWrap) return;
+    var opt = pay.options[pay.selectedIndex];
+    var kind = ((opt && opt.getAttribute('data-kind')) || '').toUpperCase();
+    var label = ((opt && (opt.textContent || opt.innerText)) || '').toLowerCase();
+    var isBank = kind === 'BANK'
+      || label.indexOf('توا') >= 0
+      || label.indexOf('تداول') >= 0
+      || label.indexOf('مصرف') >= 0
+      || label.indexOf('bank') >= 0;
+    bankWrap.style.display = isBank ? 'block' : 'none';
+    if (bankProof) bankProof.required = isBank;
+    if (bankRef) bankRef.required = isBank;
+    if (!isBank && bankProof) bankProof.value = '';
+    if (!isBank && bankRef) bankRef.value = '';
+  }
+  if (pay) {
+    pay.addEventListener('change', syncBank);
+    syncBank();
+  }
+})();
+</script>
+{% endblock %}

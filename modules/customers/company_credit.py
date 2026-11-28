@@ -28,6 +28,8 @@ from modules.hotel.booking_models import (
 )
 
 Q = Decimal("0.001")
+#: حد الدين الافتراضي للشركة التي لم يُضبط لها ائتمان بعد.
+DEFAULT_COMPANY_CREDIT_LIMIT = Decimal("5000.000")
 
 
 class CompanyCreditError(Exception):
@@ -132,6 +134,36 @@ def company_hotel_exposure(
     return (debt + folio).quantize(Q)
 
 
+def effective_company_credit(customer: Customer | None) -> tuple[bool, Decimal]:
+    """ائتمان الشركة الفعلي.
+
+    غير المُعدّ (التفعيل مغلق والحد صفر) يُعامل كمفعّل بحد 5000 حتى لا يتوقف
+    طلب مغسلة أو وجبة أو حجز على الحساب. حد محفوظ مع إلغاء التفعيل يبقى إيقافاً.
+    """
+    if not _is_company(customer):
+        return False, Decimal("0")
+    allowed = bool(getattr(customer, "allow_company_credit", False))
+    limit = Decimal(str(getattr(customer, "company_credit_limit", 0) or 0)).quantize(Q)
+    if limit < 0:
+        limit = Decimal("0")
+    if allowed and limit > 0:
+        return True, limit
+    if limit <= 0:
+        return True, DEFAULT_COMPANY_CREDIT_LIMIT
+    return False, limit
+
+
+def apply_default_company_credit(customer: Customer | None) -> None:
+    """يثبّت الافتراض على سجل شركة لم يُضبط ائتمانها بعد."""
+    if not _is_company(customer):
+        return
+    allowed = bool(getattr(customer, "allow_company_credit", False))
+    limit = Decimal(str(getattr(customer, "company_credit_limit", 0) or 0)).quantize(Q)
+    if not allowed and limit <= 0:
+        customer.allow_company_credit = True
+        customer.company_credit_limit = DEFAULT_COMPANY_CREDIT_LIMIT
+
+
 def company_debt_capacity_remaining(
     db: Session,
     company: Customer,
@@ -141,8 +173,8 @@ def company_debt_capacity_remaining(
     """كم دين إضافي مسموح ضمن حد الائتمان (والمحفظة الموجبة تُوسّع السعة)."""
     if not _is_company(company):
         return Decimal("0")
-    if not bool(getattr(company, "allow_company_credit", False)):
-        # بدون تفعيل الائتمان: فقط الرصيد الموجب للمحفظة يُعدّ «سعة»
+    enabled, limit = effective_company_credit(company)
+    if not enabled:
         wallet = max(
             Decimal("0"),
             Decimal(str(getattr(company, "wallet_balance", 0) or 0)).quantize(Q),
@@ -150,13 +182,9 @@ def company_debt_capacity_remaining(
         exposure = company_hotel_exposure(
             db, company, exclude_booking_id=exclude_booking_id
         )
-        # ديون مفتوحة بلا حد = السعة 0 إن وُجدت مديونية
         if exposure > Q:
             return Decimal("0")
         return wallet
-    limit = Decimal(str(getattr(company, "company_credit_limit", 0) or 0)).quantize(Q)
-    if limit < 0:
-        limit = Decimal("0")
     wallet = Decimal(str(getattr(company, "wallet_balance", 0) or 0)).quantize(Q)
     # السعة = حد الائتمان + رصيد موجب − ما هو مفتوح فعلاً
     capacity_ceiling = (limit + max(Decimal("0"), wallet)).quantize(Q)
@@ -180,7 +208,8 @@ def assert_company_can_accept_debt(
         return
     if company is None or not _is_company(company):
         raise CompanyCreditError("حساب الشركة غير صالح لتسجيل الدين.")
-    if not bool(getattr(company, "allow_company_credit", False)):
+    enabled, limit = effective_company_credit(company)
+    if not enabled:
         raise CompanyCreditError(
             "الشركة غير مفعّل لها «الدين على الحساب». "
             "فعّل السماح بالدين وحد الائتمان من ملف الشركة، أو اطلب التسديد أولاً."
@@ -189,9 +218,6 @@ def assert_company_can_accept_debt(
         db, company, exclude_booking_id=exclude_booking_id
     )
     if amt > rem + Q:
-        limit = Decimal(str(getattr(company, "company_credit_limit", 0) or 0)).quantize(
-            Q
-        )
         exp = company_hotel_exposure(
             db, company, exclude_booking_id=exclude_booking_id
         )

@@ -31,15 +31,17 @@ class ShiftIndexRow:
     user_label: str
     sales_count: int
     sales_total: Decimal
-    expected_cash: Decimal | None
-    expected_bank: Decimal | None
-    counted_cash: Decimal | None
-    counted_bank: Decimal | None
-    cash_difference: Decimal | None
-    bank_difference: Decimal | None
-    shortage_total: Decimal
-    surplus_total: Decimal
-    handoff_at: datetime | None
+    breakfast_sales: Decimal = Decimal("0")
+    room_account_sales: Decimal = Decimal("0")
+    expected_cash: Decimal | None = None
+    expected_bank: Decimal | None = None
+    counted_cash: Decimal | None = None
+    counted_bank: Decimal | None = None
+    cash_difference: Decimal | None = None
+    bank_difference: Decimal | None = None
+    shortage_total: Decimal = Decimal("0")
+    surplus_total: Decimal = Decimal("0")
+    handoff_at: datetime | None = None
     loyalty_redeem_count: int = 0
     loyalty_dinar_cost: Decimal = Decimal("0")
 
@@ -146,6 +148,79 @@ def _shift_user_label(sh: PosShift) -> str:
     return "—"
 
 
+def _room_breakfast_totals_by_shift(
+    db: Session, shift_ids: list[int]
+) -> dict[int, tuple[Decimal, Decimal]]:
+    """لكل جلسة: (إفطار مشمول تكلفة فندق، وجبات على حساب الشقق للنزيل).
+
+    المصدر: فواتير سياق الشقة (ROOM) و/أو المرتبطة بقيد hotel_room_charges.
+    """
+    from modules.catalog.models import Product
+    from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+    from modules.hotel.models import RoomCharge
+    from modules.sales.models import SaleLine
+
+    zero = Decimal("0")
+    out: dict[int, tuple[Decimal, Decimal]] = {
+        int(sid): (zero, zero) for sid in shift_ids
+    }
+    if not shift_ids:
+        return out
+
+    # فواتير الشقة عبر قيد الحساب أو context_type=ROOM (حتى إن حُذف القيد لاحقاً)
+    from sqlalchemy import or_, exists
+
+    rc_exists = exists(
+        select(RoomCharge.id).where(RoomCharge.sale_id == Sale.id)
+    )
+    pairs = list(
+        db.execute(
+            select(Sale.pos_shift_id, Sale.id)
+            .where(
+                Sale.pos_shift_id.in_(shift_ids),
+                Sale.status == SaleStatus.COMPLETED,
+                or_(Sale.context_type == SaleContext.ROOM, rc_exists),
+            )
+        ).all()
+    )
+    if not pairs:
+        return out
+
+    sale_ids = sorted({int(sid) for _, sid in pairs})
+    sales_by_id = {
+        int(s.id): s
+        for s in db.scalars(
+            select(Sale)
+            .options(
+                selectinload(Sale.lines)
+                .selectinload(SaleLine.product)
+                .selectinload(Product.category)
+            )
+            .where(Sale.id.in_(sale_ids))
+        ).all()
+    }
+
+    breakfast_sum: dict[int, Decimal] = {int(sid): zero for sid in shift_ids}
+    room_sum: dict[int, Decimal] = {int(sid): zero for sid in shift_ids}
+    for shift_id, sale_id in pairs:
+        sale = sales_by_id.get(int(sale_id))
+        if sale is None:
+            continue
+        amt = Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
+        if amt <= 0:
+            continue
+        sid = int(shift_id)
+        if sale_is_hotel_breakfast(db, sale):
+            breakfast_sum[sid] = (breakfast_sum[sid] + amt).quantize(Decimal("0.001"))
+        else:
+            room_sum[sid] = (room_sum[sid] + amt).quantize(Decimal("0.001"))
+
+    return {
+        sid: (breakfast_sum.get(sid, zero), room_sum.get(sid, zero))
+        for sid in shift_ids
+    }
+
+
 def list_shifts_index(
     db: Session,
     *,
@@ -222,11 +297,13 @@ def list_shifts_index(
     from modules.customers.loyalty_shift_reports import loyalty_redeem_agg_for_shifts
 
     loyalty_agg = loyalty_redeem_agg_for_shifts(db, shift_ids)
+    room_bf_agg = _room_breakfast_totals_by_shift(db, shift_ids)
 
     rows: list[ShiftIndexRow] = []
     for sh in shifts:
         cnt, stotal = sales_agg.get(sh.id, (0, Decimal("0")))
         stotal = stotal.quantize(Decimal("0.001"))
+        bf_total, room_total = room_bf_agg.get(sh.id, (Decimal("0"), Decimal("0")))
         loy = loyalty_agg.get(sh.id)
         sh_total = shortage_agg.get(sh.id, Decimal("0")).quantize(Decimal("0.001"))
         _, surplus_total = shift_reconciliation_totals(
@@ -244,6 +321,8 @@ def list_shifts_index(
                 user_label=_shift_user_label(sh),
                 sales_count=cnt,
                 sales_total=stotal,
+                breakfast_sales=bf_total,
+                room_account_sales=room_total,
                 expected_cash=sh.expected_cash,
                 expected_bank=sh.expected_bank,
                 counted_cash=sh.counted_cash,
@@ -533,11 +612,13 @@ def shift_index_csv_rows(rows: list[ShiftIndexRow]) -> list[tuple]:
                 format_local_dt(r.opened_at, "%Y-%m-%d %H:%M") if r.opened_at else "",
                 format_local_dt(r.closed_at, "%Y-%m-%d %H:%M") if r.closed_at else "",
                 r.sales_count,
+                r.breakfast_sales,
+                r.room_account_sales,
+                r.counted_cash if r.counted_cash is not None else "",
+                r.counted_bank if r.counted_bank is not None else "",
                 r.sales_total,
                 r.expected_cash if r.expected_cash is not None else "",
                 r.expected_bank if r.expected_bank is not None else "",
-                r.counted_cash if r.counted_cash is not None else "",
-                r.counted_bank if r.counted_bank is not None else "",
                 r.cash_difference if r.cash_difference is not None else "",
                 r.bank_difference if r.bank_difference is not None else "",
                 r.shortage_total,

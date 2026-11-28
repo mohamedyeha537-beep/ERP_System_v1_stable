@@ -120,6 +120,20 @@ def _format_money(amount: Decimal | float | str) -> str:
     return f"{val:.3f}"
 
 
+def _balance_line_for_receipt(balance: Decimal | float | str) -> str:
+    try:
+        bal = Decimal(str(balance or 0)).quantize(Decimal("0.001"))
+    except Exception:  # noqa: BLE001
+        bal = Decimal("0")
+    due = max(Decimal("0"), bal)
+    credit = max(Decimal("0"), -bal)
+    if due > Decimal("0.0005"):
+        return f"المتبقي: {_format_money(due)} د.ل"
+    if credit > Decimal("0.0005"):
+        return f"رصيد لصالحك: {_format_money(credit)} د.ل"
+    return "لا يوجد مستحق على حسابك"
+
+
 def _sale_customer_name(db: Session, sale: Sale) -> str:
     if sale.customer and (sale.customer.name or "").strip():
         return sale.customer.name.strip()
@@ -221,7 +235,7 @@ def message_for_booking(
         [
             f"الإجمالي: {_format_money(folio_total)} د.ل",
             f"المدفوع: {_format_money(paid)} د.ل",
-            f"المتبقي: {_format_money(balance)} د.ل",
+            _balance_line_for_receipt(balance),
         ]
     )
     return "\n".join(parts)

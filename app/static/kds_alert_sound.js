@@ -1,12 +1,14 @@
 /**
- * نغمات تنبيه KDS — Web Audio (لا تحتاج ملفات خارجية).
- * window.KdsAlertSound.play(profile, volumePercent)
+ * نغمات تنبيه KDS — Web Audio للنغمات المدمجة + HTMLAudio للملف المرفوع.
+ * window.KdsAlertSound.play(profile, volumePercent, customUrl?)
  */
 (function (global) {
   "use strict";
 
   var ctx = null;
   var unlocked = false;
+  var customAudioEl = null;
+  var lastError = "";
 
   var PROFILES = {
     beep: { label: "نغمة قصيرة (افتراضي)" },
@@ -14,6 +16,7 @@
     bell: { label: "جرس مطبخ" },
     kitchen: { label: "ثلاث نغمات" },
     alert: { label: "تنبيه قوي" },
+    custom: { label: "ملف صوتي مرفوع (خارجي)" },
   };
 
   function normVolume(pct) {
@@ -44,12 +47,12 @@
     osc.stop(start + dur + 0.05);
   }
 
-  function playProfile(profile, volumePct) {
+  function playGenerated(profile, volumePct) {
     var ac = getCtx();
     if (!ac) return Promise.reject(new Error("no-audio"));
     if (ac.state === "suspended") {
       return ac.resume().then(function () {
-        return playProfile(profile, volumePct);
+        return playGenerated(profile, volumePct);
       });
     }
     var vol = normVolume(volumePct);
@@ -74,18 +77,91 @@
     } else {
       tone(ac, 880, t0, 0.28, vol);
     }
-
     return Promise.resolve();
+  }
+
+  function resolveCustomUrl(explicit) {
+    var url = (explicit || global.__KDS_CUSTOM_SOUND_URL || "").trim();
+    if (url) return url;
+    var link = global.document && global.document.querySelector("a[href*='/uploads/kds_sounds/']");
+    if (link && link.getAttribute("href")) return link.getAttribute("href");
+    return "";
+  }
+
+  function playCustomFile(url, volumePct) {
+    lastError = "";
+    url = (url || "").trim();
+    if (!url) {
+      lastError = "لا يوجد رابط للملف الصوتي المرفوع";
+      return Promise.reject(new Error(lastError));
+    }
+    // كسر كاش المتصفح للملف
+    var playUrl = url + (url.indexOf("?") >= 0 ? "&" : "?") + "t=" + Date.now();
+
+    try {
+      if (customAudioEl) {
+        try { customAudioEl.pause(); } catch (e) { /* ignore */ }
+      }
+      customAudioEl = new Audio();
+      customAudioEl.preload = "auto";
+      customAudioEl.src = playUrl;
+      customAudioEl.volume = normVolume(volumePct);
+      var p = customAudioEl.play();
+      if (p && typeof p.then === "function") {
+        return p.catch(function (err) {
+          lastError = (err && err.message) ? err.message : "تعذّر تشغيل الملف";
+          return Promise.reject(err);
+        });
+      }
+      return Promise.resolve();
+    } catch (e) {
+      lastError = (e && e.message) ? e.message : "تعذّر تشغيل الملف";
+      return Promise.reject(e);
+    }
+  }
+
+  function playProfile(profile, volumePct, customUrl) {
+    var p = (profile || "beep").toLowerCase();
+    if (p === "custom") {
+      return playCustomFile(resolveCustomUrl(customUrl), volumePct);
+    }
+    return playGenerated(p, volumePct);
   }
 
   function unlock() {
     var ac = getCtx();
-    if (!ac) return Promise.resolve(false);
-    return ac.resume().then(function () {
-      unlocked = ac.state === "running";
-      return unlocked;
-    }).catch(function () {
-      return false;
+    var tasks = [];
+    if (ac) {
+      tasks.push(
+        ac.resume().then(function () {
+          unlocked = ac.state === "running";
+          return unlocked;
+        }).catch(function () {
+          return false;
+        })
+      );
+    }
+    // تهيئة عنصر الصوت بعد إيماءة المستخدم (مهم لكروم)
+    var url = resolveCustomUrl("");
+    if (url) {
+      try {
+        if (!customAudioEl) customAudioEl = new Audio();
+        customAudioEl.src = url;
+        customAudioEl.load();
+        var silent = customAudioEl.play();
+        if (silent && typeof silent.then === "function") {
+          tasks.push(
+            silent.then(function () {
+              try { customAudioEl.pause(); customAudioEl.currentTime = 0; } catch (e) { /* ignore */ }
+              return true;
+            }).catch(function () { return false; })
+          );
+        }
+      } catch (e) { /* ignore */ }
+    }
+    if (!tasks.length) return Promise.resolve(false);
+    return Promise.all(tasks).then(function (vals) {
+      return vals.some(Boolean);
     });
   }
 
@@ -100,5 +176,6 @@
     unlock: unlock,
     isUnlocked: isUnlocked,
     normVolume: normVolume,
+    getLastError: function () { return lastError; },
   };
 })(typeof window !== "undefined" ? window : this);

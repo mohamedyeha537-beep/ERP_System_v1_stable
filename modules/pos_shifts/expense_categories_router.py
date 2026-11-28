@@ -1,6 +1,7 @@
 """إدارة تصنيفات مصروفات الجلسة — للمدير."""
 from __future__ import annotations
 
+import logging
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -20,6 +21,8 @@ from modules.pos_shifts.expense_categories import (
     load_shift_expense_categories,
     update_category,
 )
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin/shift-expense-categories", tags=["shift-expense-categories"])
 _perm = require_any_permission(PAYMENTS_MANAGE, PURCHASES_MANAGE)
@@ -43,11 +46,30 @@ def categories_page(
     db: DBSession,
     _: User = Depends(_perm),
 ):
-    cats = _categories_for_admin(db)
     from modules.pos_shifts.expense_categories import save_shift_expense_categories
 
-    save_shift_expense_categories(db, cats)
-    db.commit()
+    page_err = request.query_params.get("err")
+    try:
+        cats = _categories_for_admin(db)
+        save_shift_expense_categories(db, cats)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        _log.warning("categories_page admin load failed: %s", exc, exc_info=True)
+        cats = []
+        try:
+            cats = [
+                {
+                    **dict(c),
+                    "gl_label": "—",
+                    "is_advance": c.get("kind") == KIND_ADVANCE,
+                }
+                for c in load_shift_expense_categories(db)
+            ]
+        except Exception as exc2:
+            _log.error("categories_page fallback also failed: %s", exc2, exc_info=True)
+            cats = []
+        page_err = page_err or str(exc)
     return templates.TemplateResponse(
         "admin_shift_expense_categories.html",
         {
@@ -55,7 +77,7 @@ def categories_page(
             "categories": cats,
             "gl_accounts": list_expense_gl_accounts(db),
             "saved": request.query_params.get("saved"),
-            "err": request.query_params.get("err"),
+            "err": page_err,
         },
     )
 

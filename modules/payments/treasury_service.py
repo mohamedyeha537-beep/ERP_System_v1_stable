@@ -32,6 +32,8 @@ class TreasuryKindSummary:
     last_close_at: datetime | None
     last_close_employee: str = ""
     last_close_kind_ar: str = ""
+    #: بطاقة إقفال جلسة الكاشير — للخزينة الرئيسية فقط (ليست عهدة مشتريات/استقبال)
+    show_last_shift_close: bool = True
 
 
 @dataclass
@@ -50,6 +52,9 @@ class LedgerEntry:
     session_label: str = ""
     source_kind: str = ""
     source_id: int = 0
+    # طرفا الحركة: من → إلى (حساب / مستلم / عميل)
+    flow_from: str = ""
+    flow_to: str = ""
 
 
 _HOTEL_SHIFT_NOTE_RE = re.compile(r"جلسة\s+فندق\s*#(\d+)")
@@ -230,6 +235,25 @@ def _wallet_label(db: Session, pm, info: dict | None = None) -> str:
     return label_from_info_map(mapping, pm)
 
 
+def _wallet_label_by_id(
+    db: Session,
+    payment_method_id: int | None,
+    *,
+    gl_info: dict | None = None,
+    methods_by_id: dict[int, PaymentMethod] | None = None,
+) -> str:
+    if not payment_method_id:
+        return "—"
+    pm = None
+    if methods_by_id is not None:
+        pm = methods_by_id.get(int(payment_method_id))
+    if pm is None:
+        pm = db.get(PaymentMethod, int(payment_method_id))
+    if pm is None:
+        return f"حساب #{int(payment_method_id)}"
+    return _wallet_label(db, pm, gl_info)
+
+
 def _room_label(number: str | None, name_ar: str | None = None) -> str:
     num = (number or "").strip()
     if num:
@@ -248,6 +272,9 @@ class DailyBalanceRow:
 
 
 def _transfer_in_label(tr: PaymentTransfer) -> str:
+    note = (tr.note or "").strip()
+    if "شحن محفظة" in note:
+        return "شحن محفظة عميل"
     tt = tr.transfer_type
     if tt == PaymentTransferType.OWNER_CAPITAL:
         return "إيداع رأس مال من المالك"
@@ -261,6 +288,9 @@ def _transfer_in_label(tr: PaymentTransfer) -> str:
 
 
 def _transfer_out_label(tr: PaymentTransfer) -> str:
+    note = (tr.note or "").strip()
+    if "شحن محفظة" in note:
+        return "شحن محفظة عميل (مصدر)"
     tt = tr.transfer_type
     if tt == PaymentTransferType.OWNER_CAPITAL:
         return "إيداع رأس مال (مصدر حقوق ملكية)"
@@ -274,6 +304,9 @@ def _transfer_out_label(tr: PaymentTransfer) -> str:
 
 
 def _transfer_reference(tr: PaymentTransfer) -> str:
+    note = (tr.note or "").strip()
+    if "شحن محفظة" in note:
+        return f"شحن محفظة #{tr.id}"
     if tr.transfer_type == PaymentTransferType.OWNER_CAPITAL:
         return f"إيداع مالك #{tr.id}"
     if tr.transfer_type == PaymentTransferType.OWNER_DRAW:
@@ -281,6 +314,16 @@ def _transfer_reference(tr: PaymentTransfer) -> str:
     if tr.sale_return_id:
         return f"مرتجع #{tr.sale_return_id} · تحويل #{tr.id}"
     return f"تحويل #{tr.id}"
+
+
+def _wallet_topup_party_from_note(note: str | None) -> str:
+    text = (note or "").strip()
+    if "شحن محفظة" not in text:
+        return ""
+    parts = [p.strip() for p in text.split("—") if p.strip()]
+    if len(parts) >= 2:
+        return parts[1]
+    return "عميل"
 
 
 def _method_ids_for_kind(db: Session, kind: PaymentMethodKind) -> list[int]:
@@ -327,17 +370,23 @@ def last_close_balance_for_kind(db: Session, kind: PaymentMethodKind) -> tuple[D
 
 def treasury_summary_for_method(db: Session, payment_method_id: int) -> TreasuryKindSummary:
     from modules.payments.service import payment_method_balances_map
+    from modules.payments.shift_handoff_service import is_main_treasury_payment_method
 
     pm = db.get(PaymentMethod, payment_method_id)
     if pm is None:
         raise ValueError("payment method not found")
-    last_sh = get_last_closed_shift(db)
+    # إقفال جلسة الكاشير يخص الخزينة الرئيسية فقط — لا يُعرض على عهدة المشتريات / الاستقبال / غيرها
+    last_sh: PosShift | None = None
     last_bal: Decimal | None = None
-    if last_sh and pm.kind == PaymentMethodKind.CASH:
-        last_bal = last_sh.counted_cash
-    elif last_sh and pm.kind == PaymentMethodKind.BANK:
-        last_bal = last_sh.counted_bank
-    emp, kind_ar = _last_close_meta(db, last_sh)
+    emp: str | None = None
+    kind_ar: str | None = None
+    if is_main_treasury_payment_method(pm):
+        last_sh = get_last_closed_shift(db)
+        if last_sh and pm.kind == PaymentMethodKind.CASH:
+            last_bal = last_sh.counted_cash
+        elif last_sh and pm.kind == PaymentMethodKind.BANK:
+            last_bal = last_sh.counted_bank
+        emp, kind_ar = _last_close_meta(db, last_sh)
     return TreasuryKindSummary(
         kind=pm.kind,
         label_ar=_wallet_label(db, pm),
@@ -347,8 +396,9 @@ def treasury_summary_for_method(db: Session, payment_method_id: int) -> Treasury
         last_close_balance=last_bal,
         last_close_shift_id=last_sh.id if last_sh else None,
         last_close_at=last_sh.closed_at if last_sh else None,
-        last_close_employee=emp,
-        last_close_kind_ar=kind_ar,
+        last_close_employee=emp or "",
+        last_close_kind_ar=kind_ar or "",
+        show_last_shift_close=is_main_treasury_payment_method(pm),
     )
 
 
@@ -425,6 +475,7 @@ def list_ledger_entries(
     if not method_ids:
         return []
     methods = {m.id: m for m in list_payment_methods(db, only_active=False) if m.id in method_ids}
+    all_methods = {m.id: m for m in list_payment_methods(db, only_active=False)}
     from modules.gl.wallet_labels import wallet_gl_info_map
 
     gl_info = wallet_gl_info_map(db)
@@ -454,6 +505,9 @@ def list_ledger_entries(
         if amt <= 0:
             continue
         sess = f"كاشير #{pos_shift_id}" if pos_shift_id else ""
+        wallet = _wallet_label(db, pm, gl_info)
+        room = _room_label(room_num, room_name)
+        payer = f"شقة {room}" if room else f"بيع #{sp.sale_id}"
         entries.append(
             LedgerEntry(
                 at=sp.created_at or datetime.now(timezone.utc),
@@ -461,14 +515,16 @@ def list_ledger_entries(
                 amount=amt,
                 category_ar="تحصيل بيع",
                 reference=f"فاتورة #{sp.sale_id}",
-                method_name=_wallet_label(db, pm, gl_info),
+                method_name=wallet,
                 method_id=pm.id,
-                room_label=_room_label(room_num, room_name),
+                room_label=room,
                 detail_url=f"/pos/receipt/{sp.sale_id}",
                 notes=f"تحصيل فاتورة #{sp.sale_id}",
                 session_label=sess,
                 source_kind="sale",
                 source_id=int(sp.id),
+                flow_from=payer,
+                flow_to=wallet,
             )
         )
 
@@ -481,6 +537,7 @@ def list_ledger_entries(
         amt = Decimal(str(rp.amount or 0)).quantize(Decimal("0.001"))
         if amt <= 0:
             continue
+        wallet = _wallet_label(db, pm, gl_info)
         entries.append(
             LedgerEntry(
                 at=rp.created_at or datetime.now(timezone.utc),
@@ -488,13 +545,15 @@ def list_ledger_entries(
                 amount=amt,
                 category_ar="مرتجع",
                 reference=f"مرتجع #{rp.sale_return_id}",
-                method_name=_wallet_label(db, pm, gl_info),
+                method_name=wallet,
                 method_id=pm.id,
                 employee_name=_user_label(db, rp.created_by_id),
                 detail_url=f"/refunds/receipt/{rp.sale_return_id}",
                 notes=(rp.note or "").strip() or f"مرتجع #{rp.sale_return_id}",
                 source_kind="refund",
                 source_id=int(rp.id),
+                flow_from=wallet,
+                flow_to=f"عميل — مرتجع #{rp.sale_return_id}",
             )
         )
 
@@ -511,6 +570,8 @@ def list_ledger_entries(
         if amt <= 0:
             continue
         cat, ref, party, notes = _purchase_ledger_bits(purchase, pp, amt)
+        wallet = _wallet_label(db, pm, gl_info)
+        payee = (party or "").strip() or "مستلم"
         entries.append(
             LedgerEntry(
                 at=pp.created_at or datetime.now(timezone.utc),
@@ -518,13 +579,15 @@ def list_ledger_entries(
                 amount=amt,
                 category_ar=cat,
                 reference=ref,
-                method_name=_wallet_label(db, pm, gl_info),
+                method_name=wallet,
                 method_id=pm.id,
                 employee_name=party or _user_label(db, pp.created_by_id),
                 detail_url=f"/admin/purchases/{pp.purchase_id}",
                 notes=notes,
                 source_kind="purchase",
                 source_id=int(pp.id),
+                flow_from=wallet,
+                flow_to=payee,
             )
         )
 
@@ -539,20 +602,40 @@ def list_ledger_entries(
             PaymentMethod,
             HotelBooking.reference,
             HotelBooking.id,
+            HotelBooking.guest_name,
             HotelRoom.number,
             HotelRoom.name_ar,
+            HotelBookingPayment.hotel_shift_id,
         )
         .join(PaymentMethod, PaymentMethod.id == HotelBookingPayment.payment_method_id)
         .join(HotelBooking, HotelBooking.id == HotelBookingPayment.booking_id)
         .outerjoin(HotelRoom, HotelRoom.id == HotelBooking.room_id)
         .where(HotelBookingPayment.payment_method_id.in_(method_ids))
     ).all()
-    for hp, pm, booking_ref, booking_id, room_num, room_name in hp_rows:
+    for (
+        hp,
+        pm,
+        booking_ref,
+        booking_id,
+        guest_name,
+        room_num,
+        room_name,
+        hotel_shift_id,
+    ) in hp_rows:
         amt = Decimal(str(hp.amount or 0)).quantize(Decimal("0.001"))
         if amt <= 0:
             continue
         ref = (booking_ref or "").strip() or f"#{booking_id}"
         cat = "عربون حجز" if hp.is_deposit else "تحصيل حجز"
+        wallet = _wallet_label(db, pm, gl_info)
+        room = _room_label(room_num, room_name)
+        guest = (guest_name or "").strip() or f"حجز {ref}"
+        payer = f"{guest}" + (f" · شقة {room}" if room else "")
+        sess = (
+            f"استقبال #{int(hotel_shift_id)}"
+            if hotel_shift_id
+            else ""
+        )
         entries.append(
             LedgerEntry(
                 at=hp.created_at or datetime.now(timezone.utc),
@@ -560,14 +643,17 @@ def list_ledger_entries(
                 amount=amt,
                 category_ar=cat,
                 reference=ref,
-                method_name=_wallet_label(db, pm, gl_info),
+                method_name=wallet,
                 method_id=pm.id,
-                room_label=_room_label(room_num, room_name),
+                room_label=room,
                 employee_name=_user_label(db, hp.received_by_id),
                 detail_url=f"/admin/hotel/bookings/{booking_id}",
                 notes=cat + (f" {ref}" if ref else ""),
+                session_label=sess,
                 source_kind="hotel_pay",
                 source_id=int(hp.id),
+                flow_from=payer,
+                flow_to=wallet,
             )
         )
 
@@ -583,8 +669,10 @@ def list_ledger_entries(
             PaymentMethod,
             HotelBooking.reference,
             HotelBooking.id,
+            HotelBooking.guest_name,
             HotelRoom.number,
             HotelRoom.name_ar,
+            HotelBookingPaymentRefund.hotel_shift_id,
         )
         .join(
             HotelBookingPayment,
@@ -595,11 +683,29 @@ def list_ledger_entries(
         .outerjoin(HotelRoom, HotelRoom.id == HotelBooking.room_id)
         .where(refund_pm_id.in_(method_ids))
     ).all()
-    for hr, pm, booking_ref, booking_id, room_num, room_name in hr_rows:
+    for (
+        hr,
+        pm,
+        booking_ref,
+        booking_id,
+        guest_name,
+        room_num,
+        room_name,
+        hotel_shift_id,
+    ) in hr_rows:
         amt = Decimal(str(hr.amount or 0)).quantize(Decimal("0.001"))
         if amt <= 0:
             continue
         ref = (booking_ref or "").strip() or f"#{booking_id}"
+        wallet = _wallet_label(db, pm, gl_info)
+        room = _room_label(room_num, room_name)
+        guest = (guest_name or "").strip() or f"حجز {ref}"
+        payee = f"{guest}" + (f" · شقة {room}" if room else "")
+        sess = (
+            f"استقبال #{int(hotel_shift_id)}"
+            if hotel_shift_id
+            else ""
+        )
         entries.append(
             LedgerEntry(
                 at=hr.created_at or datetime.now(timezone.utc),
@@ -607,14 +713,17 @@ def list_ledger_entries(
                 amount=amt,
                 category_ar="مرتجع حجز",
                 reference=ref,
-                method_name=_wallet_label(db, pm, gl_info),
+                method_name=wallet,
                 method_id=pm.id,
-                room_label=_room_label(room_num, room_name),
+                room_label=room,
                 employee_name=_user_label(db, hr.approved_by_id),
                 detail_url=f"/admin/hotel/bookings/{booking_id}",
                 notes="مرتجع حجز " + (ref or ""),
+                session_label=sess,
                 source_kind="hotel_refund",
                 source_id=int(hr.id),
+                flow_from=wallet,
+                flow_to=payee,
             )
         )
 
@@ -636,6 +745,14 @@ def list_ledger_entries(
             emp = _employee_name_for_user_id(db, tr.created_by_id)
             notes = _user_statement_from_note(tr.note) or (tr.note or "").strip()
             href = f"/reports/transactions/transfer/{tr.id}"
+        wallet = _wallet_label(db, pm, gl_info)
+        src = _wallet_label_by_id(
+            db,
+            tr.from_payment_method_id,
+            gl_info=gl_info,
+            methods_by_id=all_methods,
+        )
+        party = _wallet_topup_party_from_note(notes or (tr.note or ""))
         entries.append(
             LedgerEntry(
                 at=tr.created_at or datetime.now(timezone.utc),
@@ -643,7 +760,7 @@ def list_ledger_entries(
                 amount=amt,
                 category_ar=cat,
                 reference=ref,
-                method_name=_wallet_label(db, pm, gl_info),
+                method_name=wallet,
                 method_id=pm.id,
                 employee_name=emp,
                 detail_url=href,
@@ -651,6 +768,8 @@ def list_ledger_entries(
                 session_label=sess,
                 source_kind="transfer",
                 source_id=int(tr.id),
+                flow_from=party or src,
+                flow_to=wallet,
             )
         )
 
@@ -672,6 +791,13 @@ def list_ledger_entries(
             emp = _employee_name_for_user_id(db, tr.created_by_id)
             notes = _user_statement_from_note(tr.note) or (tr.note or "").strip()
             href = f"/reports/transactions/transfer/{tr.id}"
+        wallet = _wallet_label(db, pm, gl_info)
+        dest = _wallet_label_by_id(
+            db,
+            tr.to_payment_method_id,
+            gl_info=gl_info,
+            methods_by_id=all_methods,
+        )
         entries.append(
             LedgerEntry(
                 at=tr.created_at or datetime.now(timezone.utc),
@@ -679,7 +805,7 @@ def list_ledger_entries(
                 amount=amt,
                 category_ar=cat,
                 reference=ref,
-                method_name=_wallet_label(db, pm, gl_info),
+                method_name=wallet,
                 method_id=pm.id,
                 employee_name=emp,
                 detail_url=href,
@@ -687,6 +813,8 @@ def list_ledger_entries(
                 session_label=sess,
                 source_kind="transfer",
                 source_id=int(tr.id),
+                flow_from=wallet,
+                flow_to=dest,
             )
         )
 
@@ -704,6 +832,7 @@ def list_ledger_entries(
             amt = Decimal(str(d.amount or 0)).quantize(Decimal("0.001"))
             if amt <= 0:
                 continue
+            wallet = _wallet_label(db, pm, gl_info)
             entries.append(
                 LedgerEntry(
                     at=d.created_at or datetime.now(timezone.utc),
@@ -711,11 +840,13 @@ def list_ledger_entries(
                     amount=amt,
                     category_ar="أجرة توصيل",
                     reference=f"فاتورة #{d.sale_id}",
-                    method_name=_wallet_label(db, pm, gl_info),
+                    method_name=wallet,
                     method_id=pm.id,
                     notes=f"أجرة توصيل فاتورة #{d.sale_id}",
                     source_kind="delivery",
                     source_id=int(d.id),
+                    flow_from=wallet,
+                    flow_to=f"توصيل — فاتورة #{d.sale_id}",
                 )
             )
 

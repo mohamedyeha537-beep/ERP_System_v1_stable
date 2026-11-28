@@ -105,6 +105,17 @@ class Settings(BaseSettings):
         default="development",
         validation_alias=AliasChoices("APP_ENV", "app_env"),
     )
+    # خلفية (مزامنة/رسائل/بصمة): في multi-worker اترك عاملاً واحداً True والباقي false
+    # أو اعتمد على القفل الاستشاري عند الإقلاع (افتراضي).
+    run_background_jobs: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("RUN_BACKGROUND_JOBS", "run_background_jobs"),
+    )
+    # في الإنتاج: يُفضّل alembic upgrade head؛ create_all يبقى آمناً تحت قفل لكن يمكن تعطيله
+    bootstrap_create_all: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("BOOTSTRAP_CREATE_ALL", "bootstrap_create_all"),
+    )
     # ========== مزامنة أوفلاين/أونلاين ==========
     sync_enabled: bool = Field(
         default=False,
@@ -133,6 +144,16 @@ class Settings(BaseSettings):
     sync_pull_enabled: bool = Field(
         default=True,
         validation_alias=AliasChoices("SYNC_PULL_ENABLED", "sync_pull_enabled"),
+    )
+    # local = هذا الجهاز هو الاستقبال: الحجوزات تُدفع ولا تُسحب. فارغ على المركزي فيُطبّق ما يصله.
+    sync_booking_authority: str = Field(
+        default="",
+        validation_alias=AliasChoices("SYNC_BOOKING_AUTHORITY", "sync_booking_authority"),
+    )
+    # نسخة الديسكتوب فقط: تجلب الشقق والأصناف والعملاء من السيرفر المربوط مرة واحدة
+    desktop_bootstrap: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DESKTOP_BOOTSTRAP", "desktop_bootstrap"),
     )
 
     @field_validator("database_url")

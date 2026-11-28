@@ -25,6 +25,12 @@ def make_engine(database_url: str):
             cur.execute("PRAGMA busy_timeout=15000")
             cur.close()
 
+    try:
+        from app.perf_middleware import install_sqlalchemy_query_counter
+
+        install_sqlalchemy_query_counter(eng)
+    except Exception:
+        pass
     return eng
 
 

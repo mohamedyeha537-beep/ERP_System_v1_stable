@@ -13,6 +13,8 @@ from modules.notifications.events import (
     HOTEL_ONLINE_BOOKING_REQUEST,
     HOTEL_CHECKOUT_REMINDER,
     HOTEL_LATE_CHECKOUT_CHARGED,
+    HOTEL_LAUNDRY_ORDER,
+    HOTEL_LAUNDRY_STATUS,
     HOTEL_NIGHT_PAYMENT_DUE,
     HOTEL_PAYMENT_RECEIVED,
     HOTEL_ROOM_CLEANING,
@@ -252,7 +254,7 @@ HOTEL_BOOKING_CONFIRMED_BODY = (
     "{folio_lines}\n"
     "الإجمالي: *{booking_total}* د.ل\n"
     "المدفوع: *{paid_amount}* د.ل\n"
-    "المتبقي: *{balance_due}* د.ل\n"
+    "{account_balance_line}\n"
     "\n"
     "نتطلع لاستقبالك ونتمنى لك إقامة مريحة ومميزة.\n"
     "\n"
@@ -311,7 +313,7 @@ HOTEL_PAYMENT_RECEIVED_BODY = (
     "{folio_lines}\n"
     "الإجمالي: *{booking_total}* د.ل\n"
     "إجمالي المدفوع: *{paid_amount}* د.ل\n"
-    "المتبقي: *{balance_due}* د.ل\n"
+    "{account_balance_line}\n"
     "\n"
     "{invoice_url}"
 )
@@ -324,9 +326,52 @@ def _is_hotel_confirmed_template_current(body: str | None) -> bool:
         and "إيقاف صلاحية مفتاح الشقة" in b
         and "{booking_total}" in b
         and "{paid_amount}" in b
-        and "{balance_due}" in b
+        and ("{account_balance_line}" in b or "{balance_due}" in b)
         and "{folio_lines}" in b
     )
+
+
+def _patch_hotel_account_balance_templates(db: Session) -> None:
+    """ترقية قوالب الفندق — لا تعرض رصيداً سالباً كـ «متبقٍ عليك»."""
+    replacements = (
+        ("المتبقي على الحساب: {balance_due} د.ل", "{account_balance_line}"),
+        ("المتبقي: {balance_due} د.ل", "{account_balance_line}"),
+        ("المتبقي: *{balance_due}* د.ل", "{account_balance_line}"),
+        (
+            "إجمالي الحساب: {booking_total} د.ل — المتبقي: {balance_due} د.ل",
+            "إجمالي الحساب: {booking_total} د.ل\n{account_balance_line}",
+        ),
+        ("المتبقي الحالي: {balance_due} د.ل", "{account_balance_line}"),
+        ("المتبقي المستحق: {balance_due} د.ل", "{account_balance_line}"),
+    )
+    rows = list(
+        db.scalars(
+            select(NotificationTemplate).where(
+                NotificationTemplate.event_key.in_(
+                    (
+                        HOTEL_BOOKING_CREATED,
+                        HOTEL_BOOKING_CONFIRMED,
+                        HOTEL_CHECKOUT_REMINDER,
+                        HOTEL_LATE_CHECKOUT_CHARGED,
+                        HOTEL_NIGHT_PAYMENT_DUE,
+                        HOTEL_BALANCE_CLAIM,
+                        HOTEL_UNPAID_SERVICE_ADDED,
+                        HOTEL_PAYMENT_RECEIVED,
+                    )
+                ),
+                NotificationTemplate.recipient_type == "customer",
+            )
+        ).all()
+    )
+    for row in rows:
+        body = row.body_template or ""
+        if "{account_balance_line}" in body:
+            continue
+        new_body = body
+        for old, new in replacements:
+            new_body = new_body.replace(old, new)
+        if new_body != body:
+            row.body_template = new_body
 
 
 def _is_hotel_payment_template_current(body: str | None) -> bool:
@@ -335,7 +380,7 @@ def _is_hotel_payment_template_current(body: str | None) -> bool:
         "{payment_amount}" in b
         and "{booking_total}" in b
         and "{paid_amount}" in b
-        and "{balance_due}" in b
+        and ("{account_balance_line}" in b or "{balance_due}" in b)
         and "{folio_lines}" in b
     )
 
@@ -767,11 +812,11 @@ def _seed_hotel(db: Session) -> None:
             "مرحباً {guest_name}، تم تسجيل حجزك في {store_name}.\n"
             "رقم الحجز: {booking_reference}\n"
             "الوصول: {check_in_date} · المغادرة: {check_out_date}\n"
-            "الشقة/الغرفة: {room_name} {room_type}\n"
+            "الشقة: {room_name} {room_type}\n"
             "{folio_lines}\n"
             "الإجمالي: {booking_total} د.ل\n"
             "المدفوع: {paid_amount} د.ل\n"
-            "المتبقي: {balance_due} د.ل\n"
+            "{account_balance_line}\n"
             "{booking_url}",
             "interactive",
             '[{"text":"عرض الحجز","id":"hotel_booking_view:{booking_id}"},{"text":"تأكيد الاستلام","id":"hotel_booking_ack:{booking_id}"}]',
@@ -798,7 +843,7 @@ def _seed_hotel(db: Session) -> None:
             "يرجى المغادرة أو طلب التمديد من الاستقبال قبل انتهاء فترة السماح"
             " (حتى الساعة {grace_deadline}).\n"
             "بعدها يُحتسب النظام ليلة إضافية تلقائياً.\n"
-            "المتبقي على الحساب: {balance_due} د.ل",
+            "{account_balance_line}",
             "interactive",
             '[{"text":"عرض الحساب","id":"hotel_booking_view:{booking_id}"}]',
         ),
@@ -808,7 +853,8 @@ def _seed_hotel(db: Session) -> None:
             "تنبيه يا {guest_name}: بسبب عدم المغادرة/التمديد بعد موعد المغادرة "
             "تم تمديد حجزك #{booking_reference} ليلة واحدة تلقائياً.\n"
             "الموعد الجديد للمغادرة: {new_check_out}\n"
-            "إجمالي الحساب: {booking_total} د.ل — المتبقي: {balance_due} د.ل\n"
+            "إجمالي الحساب: {booking_total} د.ل\n"
+            "{account_balance_line}\n"
             "راجع الاستقبال للتسوية أو التمديد.",
             "interactive",
             '[{"text":"عرض الحساب","id":"hotel_booking_view:{booking_id}"}]',
@@ -817,7 +863,7 @@ def _seed_hotel(db: Session) -> None:
             "ليلة فندقية مستحقة السداد",
             HOTEL_NIGHT_PAYMENT_DUE,
             "تنبيه سداد يا {guest_name}: توجد ليلة/رصيد مستحق على حجزك #{booking_reference}.\n"
-            "المتبقي الحالي: {balance_due} د.ل\n"
+            "{account_balance_line}\n"
             "يمكنك السداد لدى الاستقبال.",
             "interactive",
             '[{"text":"عرض الحساب","id":"hotel_booking_view:{booking_id}"}]',
@@ -827,8 +873,8 @@ def _seed_hotel(db: Session) -> None:
             HOTEL_BALANCE_CLAIM,
             "{claim_headline}.\n"
             "{claim_note_line}"
-            "المتبقي المستحق: {balance_due} د.ل\n"
-            "يرجى السداد لدى الاستقبال. عند السداد تتوقف رسائل المطالبة تلقائياً.",
+            "{account_balance_line}\n"
+            "{claim_action_line}",
             "interactive",
             '[{"text":"عرض الحساب","id":"hotel_booking_view:{booking_id}"}]',
         ),
@@ -837,7 +883,7 @@ def _seed_hotel(db: Session) -> None:
             HOTEL_UNPAID_SERVICE_ADDED,
             "{service_added_headline}\n"
             "{service_name} — {service_amount} د.ل\n"
-            "المتبقي الحالي: {balance_due} د.ل",
+            "{account_balance_line}",
             "interactive",
             '[{"text":"عرض الحساب","id":"hotel_booking_view:{booking_id}"}]',
         ),
@@ -871,9 +917,11 @@ def _seed_hotel(db: Session) -> None:
             tpl.message_type = "text"
             tpl.buttons_json = ""
         elif event_key == HOTEL_CHECKOUT_REMINDER:
+            body_txt = tpl.body_template or ""
             if (
-                "موعد مغادرتك اليوم" in (tpl.body_template or "")
-                or "فترة السماح" not in (tpl.body_template or "")
+                "موعد مغادرتك اليوم" in body_txt
+                or "فترة السماح" not in body_txt
+                or "{account_balance_line}" not in body_txt
             ):
                 tpl.body_template = body
             if buttons and not (tpl.buttons_json or "").strip():
@@ -884,7 +932,12 @@ def _seed_hotel(db: Session) -> None:
             if buttons:
                 tpl.buttons_json = buttons
         elif event_key == HOTEL_BALANCE_CLAIM:
-            if "{claim_headline}" not in (tpl.body_template or ""):
+            body_txt = tpl.body_template or ""
+            if (
+                "{claim_headline}" not in body_txt
+                or "{claim_action_line}" not in body_txt
+                or "يرجى السداد لدى الاستقبال" in body_txt
+            ):
                 tpl.body_template = body
             if buttons and not (tpl.buttons_json or "").strip():
                 tpl.buttons_json = buttons
@@ -983,6 +1036,120 @@ def _seed_hotel(db: Session) -> None:
         event_key=HOTEL_ROOM_CLEANING,
         recipient_type="housekeeping_staff",
         template_id=t_clean.id,
+        throttle_minutes=0,
+    )
+
+    t_laundry = _upsert_template(
+        db,
+        name="طلب مغسلة — موظف المغسلة",
+        event_key=HOTEL_LAUNDRY_ORDER,
+        recipient_type="laundry_staff",
+        body=(
+            "🧺 *طلب مغسلة — {store_name}*\n\n"
+            "الشقة: *{room_number}*\n"
+            "النزيل: {guest_name}\n\n"
+            "*الأصناف:*\n"
+            "{lines_summary}\n\n"
+            "الإجمالي: *{laundry_total}* د.ل"
+        ),
+    )
+    t_laundry.body_template = (
+        "🧺 *طلب مغسلة — {store_name}*\n\n"
+        "الشقة: *{room_number}*\n"
+        "النزيل: {guest_name}\n\n"
+        "*الأصناف:*\n"
+        "{lines_summary}\n\n"
+        "الإجمالي: *{laundry_total}* د.ل"
+    )
+    _upsert_rule(
+        db,
+        event_key=HOTEL_LAUNDRY_ORDER,
+        recipient_type="laundry_staff",
+        template_id=t_laundry.id,
+        throttle_minutes=0,
+    )
+    t_laundry_admin = _upsert_template(
+        db,
+        name="طلب مغسلة — إدارة",
+        event_key=HOTEL_LAUNDRY_ORDER,
+        recipient_type="admin",
+        body=(
+            "🧺 طلب مغسلة — شقة {room_number}\n"
+            "النزيل: {guest_name}\n\n"
+            "{lines_summary}\n\n"
+            "الإجمالي: *{laundry_total}* د.ل"
+        ),
+    )
+    t_laundry_admin.body_template = (
+        "🧺 طلب مغسلة — شقة {room_number}\n"
+        "النزيل: {guest_name}\n\n"
+        "{lines_summary}\n\n"
+        "الإجمالي: *{laundry_total}* د.ل"
+    )
+    _upsert_rule(
+        db,
+        event_key=HOTEL_LAUNDRY_ORDER,
+        recipient_type="admin",
+        template_id=t_laundry_admin.id,
+        throttle_minutes=0,
+    )
+    t_laundry_guest = _upsert_template(
+        db,
+        name="طلب مغسلة — نزيل",
+        event_key=HOTEL_LAUNDRY_ORDER,
+        recipient_type="customer",
+        body=(
+            "مرحباً {guest_name} 👋\n\n"
+            "🧺 تم تسجيل طلب مغسلة على شقتك *{room_number}*\n\n"
+            "*تفاصيل الطلب:*\n"
+            "{lines_summary}\n\n"
+            "الإجمالي المطلوب: *{laundry_total}* د.ل\n"
+            "يُضاف على حساب إقامتك.\n\n"
+            "{store_name}"
+        ),
+    )
+    t_laundry_guest.body_template = (
+        "مرحباً {guest_name} 👋\n\n"
+        "🧺 تم تسجيل طلب مغسلة على شقتك *{room_number}*\n\n"
+        "*تفاصيل الطلب:*\n"
+        "{lines_summary}\n\n"
+        "الإجمالي المطلوب: *{laundry_total}* د.ل\n"
+        "يُضاف على حساب إقامتك.\n\n"
+        "{store_name}"
+    )
+    _upsert_rule(
+        db,
+        event_key=HOTEL_LAUNDRY_ORDER,
+        recipient_type="customer",
+        template_id=t_laundry_guest.id,
+        throttle_minutes=0,
+    )
+
+    t_laundry_status = _upsert_template(
+        db,
+        name="تحديث حالة مغسلة — نزيل",
+        event_key=HOTEL_LAUNDRY_STATUS,
+        recipient_type="customer",
+        body=(
+            "مرحباً {guest_name} 👋\n\n"
+            "🧺 تحديث طلب المغسلة — شقة *{room_number}*\n\n"
+            "الحالة: *{laundry_status_label}*\n"
+            "{laundry_status_note}\n\n"
+            "{store_name}"
+        ),
+    )
+    t_laundry_status.body_template = (
+        "مرحباً {guest_name} 👋\n\n"
+        "🧺 تحديث طلب المغسلة — شقة *{room_number}*\n\n"
+        "الحالة: *{laundry_status_label}*\n"
+        "{laundry_status_note}\n\n"
+        "{store_name}"
+    )
+    _upsert_rule(
+        db,
+        event_key=HOTEL_LAUNDRY_STATUS,
+        recipient_type="customer",
+        template_id=t_laundry_status.id,
         throttle_minutes=0,
     )
 
@@ -1115,6 +1282,7 @@ def ensure_notification_defaults(db: Session) -> None:
     _patch_referral_referrer_templates(db)
     _patch_hotel_booking_confirmed_templates(db)
     _patch_hotel_payment_received_templates(db)
+    _patch_hotel_account_balance_templates(db)
     _patch_placeholder_templates(db)
 
 

@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}جلسات {{ domain_label }} — تتبع الحركات{% endblock %}
+{% block body %}
+<p style="margin:0 0 0.5rem"><a href="/admin/session-activity">← تتبع حركات الجلسات</a></p>
+<h1 style="margin-top:0">جلسات {{ domain_label }}</h1>
+<p class="muted" style="margin:-0.35rem 0 1rem">اختر جلسة لعرض سجل الحركات.</p>
+
+<form method="get" action="/admin/session-activity/{{ domain }}" class="card" style="margin-bottom:1rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.65rem;align-items:end">
+  <div>
+    <label style="font-size:0.82rem">من تاريخ</label>
+    <input type="date" name="date_from" value="{{ date_from }}" required />
+  </div>
+  <div>
+    <label style="font-size:0.82rem">إلى تاريخ</label>
+    <input type="date" name="date_to" value="{{ date_to }}" required />
+  </div>
+  <div>
+    <label style="font-size:0.82rem">الموظف</label>
+    <select name="employee_id">
+      <option value="">— الكل —</option>
+      {% for e in employees %}
+      <option value="{{ e.id }}"{% if employee_id == e.id %} selected{% endif %}>{{ e.full_name_ar }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% if domain != 'laundry' %}
+  <div>
+    <label style="font-size:0.82rem">الحالة</label>
+    <select name="status">
+      <option value="all"{% if status_filter == 'all' %} selected{% endif %}>الكل</option>
+      <option value="closed"{% if status_filter == 'closed' %} selected{% endif %}>مغلقة</option>
+      <option value="open"{% if status_filter == 'open' %} selected{% endif %}>مفتوحة</option>
+    </select>
+  </div>
+  {% endif %}
+  <div>
+    <button class="btn btn-primary" type="submit">تطبيق</button>
+  </div>
+</form>
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
+    <h2 style="margin:0">{{ domain_label }}</h2>
+    <span class="muted" style="font-size:0.88rem">{{ total }} جلسة</span>
+  </div>
+
+  {% if domain == 'restaurant' %}
+  <div class="sticky-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>الجلسة</th>
+          <th>الموظف</th>
+          <th>فتح</th>
+          <th>إغلاق</th>
+          <th>الحالة</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in pos_rows %}
+        <tr>
+          <td><strong>#{{ r.shift_id }}</strong></td>
+          <td>{{ r.cashier_label }}</td>
+          <td dir="ltr">{% if r.opened_at %}{{ pos_format_dt(r.opened_at) }}{% else %}—{% endif %}</td>
+          <td dir="ltr">{% if r.closed_at %}{{ pos_format_dt(r.closed_at) }}{% else %}—{% endif %}</td>
+          <td>{% if r.status == 'OPEN' %}<span class="badge" style="background:#dbeafe;color:#1d4ed8">مفتوحة</span>{% else %}<span class="badge">مغلقة</span>{% endif %}</td>
+          <td><a class="btn btn-primary" style="padding:0.25rem 0.55rem;font-size:0.82rem" href="/admin/session-activity/restaurant/{{ r.shift_id }}">الحركات</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="muted" style="text-align:center;padding:1.5rem">لا توجد جلسات في هذه الفترة.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif domain == 'hotel' %}
+  <div class="sticky-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>الوردية</th>
+          <th>الموظف</th>
+          <th>فتح</th>
+          <th>إغلاق</th>
+          <th>الحالة</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in hotel_rows %}
+        <tr>
+          <td>
+            <strong>#{{ r.shift_id }}</strong>
+            <div class="muted" style="font-size:0.78rem">{{ r.shift_name_ar }}</div>
+          </td>
+          <td>{{ r.operator_label }}</td>
+          <td dir="ltr">{% if r.opened_at %}{{ pos_format_dt(r.opened_at) }}{% else %}—{% endif %}</td>
+          <td dir="ltr">{% if r.closed_at %}{{ pos_format_dt(r.closed_at) }}{% else %}—{% endif %}</td>
+          <td>{% if r.status == 'OPEN' %}<span class="badge" style="background:#dbeafe;color:#1d4ed8">مفتوحة</span>{% else %}<span class="badge">مغلقة</span>{% endif %}</td>
+          <td><a class="btn btn-primary" style="padding:0.25rem 0.55rem;font-size:0.82rem" href="/admin/session-activity/hotel/{{ r.shift_id }}">الحركات</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="muted" style="text-align:center;padding:1.5rem">لا توجد ورديات في هذه الفترة.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="sticky-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>العامل</th>
+          <th>اليوم</th>
+          <th>أحداث</th>
+          <th>أول نشاط</th>
+          <th>آخر نشاط</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in laundry_rows %}
+        <tr>
+          <td>{{ r.actor_name }}</td>
+          <td dir="ltr">{{ r.day }}</td>
+          <td>{{ r.event_count }}</td>
+          <td dir="ltr">{% if r.first_at %}{{ pos_format_dt(r.first_at) }}{% else %}—{% endif %}</td>
+          <td dir="ltr">{% if r.last_at %}{{ pos_format_dt(r.last_at) }}{% else %}—{% endif %}</td>
+          <td><a class="btn btn-primary" style="padding:0.25rem 0.55rem;font-size:0.82rem" href="/admin/session-activity/laundry/{{ r.key }}">الحركات</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="muted" style="text-align:center;padding:1.5rem">لا يوجد نشاط مغسلة مسجّل في هذه الفترة.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if pages > 1 %}
+  <div style="display:flex;gap:0.5rem;margin-top:1rem;flex-wrap:wrap">
+    {% if page > 1 %}
+    <a class="btn" href="/admin/session-activity/{{ domain }}?{{ filter_qs|replace('page=' ~ page, 'page=' ~ (page - 1)) }}">السابق</a>
+    {% endif %}
+    <span class="muted" style="align-self:center">صفحة {{ page }} / {{ pages }}</span>
+    {% if page < pages %}
+    <a class="btn" href="/admin/session-activity/{{ domain }}?{{ filter_qs|replace('page=' ~ page, 'page=' ~ (page + 1)) }}">التالي</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

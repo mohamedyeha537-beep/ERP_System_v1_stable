@@ -1,4 +1,4 @@
-"""تسوية مالية فندق → مطعم لفواتير الغرفة (وجبات النزيل)."""
+"""تسوية مالية فندق → مطعم لفواتير الشقة (وجبات النزيل)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from modules.payments.shift_handoff_service import is_main_treasury_payment_meth
 
 
 def ensure_room_settle_clearing_pm(db: Session) -> PaymentMethod:
-    """حساب مقاصة: يُستخدم فقط لتسجيل سداد فاتورة الغرفة بعد تحويل النقد."""
+    """حساب مقاصة: يُستخدم فقط لتسجيل سداد فاتورة الشقة بعد تحويل النقد."""
     row = db.scalar(
         select(PaymentMethod).where(PaymentMethod.name_ar == ROOM_SETTLE_CLEARING_PM_NAME)
     )
@@ -140,104 +140,81 @@ def is_hotel_settle_wallet(pm: PaymentMethod | None) -> bool:
 
 
 def is_restaurant_settle_wallet(pm: PaymentMethod | None) -> bool:
+    """وجهة التسوية الثابتة: خزينة المطعم الرئيسية كاش أو مصرف فقط."""
     if pm is None:
         return False
-    if is_main_treasury_payment_method(pm) and payment_method_is_strict_domain(
-        pm, PaymentMethodDomain.RESTAURANT
-    ):
-        return True
-    return payment_method_is_strict_domain(pm, PaymentMethodDomain.RESTAURANT)
+    return is_main_treasury_payment_method(pm)
 
 
 def is_settle_source_wallet(pm: PaymentMethod | None, *, allow_main: bool = False) -> bool:
-    """مصدر التحويل: محافظ/خزينة الفندق، وللأدمن وأمين الخزينة أيضاً الخزينة الرئيسية."""
+    """مصدر التسوية الثابت: خزينة الفندق الرئيسية كاش أو مصرف فقط.
+
+    allow_main مُتجاهَل (للتوافق مع الاستدعاءات القديمة) — لا تُستخدم خزائن المطعم
+    ولا عهدة المشتريات ولا محافظ الاستقبال في شاشة التسوية.
+    """
+    del allow_main  # توافق توقيع قديم
     if pm is None:
         return False
-    if is_hotel_settle_wallet(pm):
-        return True
-    if allow_main and is_main_treasury_payment_method(pm):
-        return True
-    return False
+    from modules.payments.service import is_hotel_treasury_payment_method
+
+    return is_hotel_treasury_payment_method(pm)
 
 
 def pick_hotel_treasury_with_balance(
     db: Session, amount: Decimal, *, allow_main: bool = False
 ) -> PaymentMethod:
-    """يختار مصدر فندق برصيد كافٍ — مصرف/توا أولاً ثم الكاش."""
+    """يختار خزينة الفندق الرئيسية برصيد كافٍ — مصرف أولاً ثم الكاش."""
+    del allow_main
     from modules.payments.service import (
-        ensure_hotel_reception_payment_methods,
         ensure_hotel_treasury_payment_methods,
         method_current_balance,
     )
-    from modules.payments.shift_handoff_service import (
-        ensure_main_treasury_payment_methods,
-    )
 
     need = Decimal(str(amount or 0)).quantize(Decimal("0.001"))
-    recv = ensure_hotel_reception_payment_methods(db)
     hotels = ensure_hotel_treasury_payment_methods(db)
-    candidates = [
-        hotels["BANK"],
-        recv["BANK"],
-        hotels["CASH"],
-        recv["CASH"],
-    ]
-    if allow_main:
-        mains = ensure_main_treasury_payment_methods(db)
-        candidates.extend([mains["BANK"], mains["CASH"]])
+    candidates = [hotels["BANK"], hotels["CASH"]]
     gl_info = _gl_info_map(db)
     candidates.sort(key=lambda m: settle_wallet_preference_key(m, gl_info=gl_info))
     for pm in candidates:
         bal = method_current_balance(db, int(pm.id))
         if bal + Decimal("0.0005") >= need:
             return pm
-    cash_bal = method_current_balance(db, int(recv["CASH"].id)) + method_current_balance(
-        db, int(hotels["CASH"].id)
-    )
-    bank_bal = method_current_balance(db, int(recv["BANK"].id)) + method_current_balance(
-        db, int(hotels["BANK"].id)
-    )
-    extra = ""
-    if allow_main:
-        mains = ensure_main_treasury_payment_methods(db)
-        main_c = method_current_balance(db, int(mains["CASH"].id))
-        main_b = method_current_balance(db, int(mains["BANK"].id))
-        extra = f" · الخزينة الرئيسية كاش: {main_c} · مصرف: {main_b}"
+    cash_bal = method_current_balance(db, int(hotels["CASH"].id))
+    bank_bal = method_current_balance(db, int(hotels["BANK"].id))
     raise PaymentsError(
-        f"رصيد محفظة/خزينة الفندق غير كافٍ لتحويل {need} د.ل إلى المطعم "
-        f"(كاش: {cash_bal} · مصرف: {bank_bal}{extra})."
+        f"رصيد خزينة الفندق الرئيسية غير كافٍ لتحويل {need} د.ل إلى المطعم "
+        f"(كاش: {cash_bal} · مصرف: {bank_bal})."
     )
 
 
-def list_settle_source_methods(db: Session, *, user=None) -> list[PaymentMethod]:
-    """مصادر التحويل في التسوية: فندق (+ الخزينة الرئيسية للأدمن وأمين الخزينة)."""
-    from modules.authz.capability import can_settle_from_main_treasury
-    from modules.payments.service import list_hotel_settle_payment_methods
+def list_settle_source_methods(db: Session, *, user=None, session=None) -> list[PaymentMethod]:
+    """مصادر التسوية — ثابتة: خزينة الفندق الرئيسية كاش + مصرف فقط.
 
-    allow_main = can_settle_from_main_treasury(user)
-    rows = list_hotel_settle_payment_methods(
-        db, only_active=True, include_restaurant=allow_main, user=user
-    )
-    out = [m for m in rows if is_settle_source_wallet(m, allow_main=allow_main)]
+    لا يُطبَّق تخصيص خزائن التحويل للمستخدم (حالة خاصة للتسوية).
+    """
+    del user, session
+    from modules.payments.service import ensure_hotel_treasury_payment_methods
+
+    hotels = ensure_hotel_treasury_payment_methods(db)
+    out = [hotels["CASH"], hotels["BANK"]]
     gl_info = _gl_info_map(db)
     out.sort(key=lambda m: settle_wallet_preference_key(m, gl_info=gl_info))
     return out
 
 
-def list_restaurant_settle_targets(db: Session) -> list[PaymentMethod]:
-    """خزائن المطعم التي يمكن التحويل إليها عند التسوية."""
-    from modules.payments.shift_handoff_service import ensure_main_treasury_payment_methods
-    from modules.payments.service import list_payment_methods
+def list_restaurant_settle_targets(db: Session, *, user=None) -> list[PaymentMethod]:
+    """وجهات التسوية — ثابتة: خزينة المطعم الرئيسية كاش + مصرف فقط.
 
-    ensure_main_treasury_payment_methods(db)
-    rows = [
-        m
-        for m in list_payment_methods(db, only_active=True)
-        if is_restaurant_settle_wallet(m)
-    ]
+    لا يُطبَّق تخصيص خزائن التحويل للمستخدم (حالة خاصة للتسوية).
+    """
+    del user
+    from modules.payments.shift_handoff_service import ensure_main_treasury_payment_methods
+
+    mains = ensure_main_treasury_payment_methods(db)
+    out = [mains["CASH"], mains["BANK"]]
     gl_info = _gl_info_map(db)
-    rows.sort(key=lambda m: settle_wallet_preference_key(m, gl_info=gl_info))
-    return rows
+    out.sort(key=lambda m: settle_wallet_preference_key(m, gl_info=gl_info))
+    return out
 
 
 def transfer_hotel_to_restaurant_for_meal(
@@ -263,15 +240,17 @@ def transfer_hotel_to_restaurant_for_meal(
     from_pm = db.get(PaymentMethod, int(from_payment_method_id))
     if from_pm is None:
         raise PaymentsError("محفظة مصدر التسوية غير موجودة.")
-    if not is_settle_source_wallet(from_pm, allow_main=True):
+    if not is_settle_source_wallet(from_pm):
         raise PaymentsError(
-            "مصدر التحويل يجب أن يكون خزينة فندق أو الخزينة الرئيسية (كاش أو مصرف)."
+            "مصدر التحويل في التسوية يجب أن يكون خزينة الفندق الرئيسية (كاش أو مصرف) فقط."
         )
 
     if to_payment_method_id is not None:
         to_pm = db.get(PaymentMethod, int(to_payment_method_id))
         if to_pm is None or not is_restaurant_settle_wallet(to_pm):
-            raise PaymentsError("وجهة التحويل يجب أن تكون خزينة مطعم (كاش أو مصرف).")
+            raise PaymentsError(
+                "وجهة التحويل في التسوية يجب أن تكون خزينة المطعم الرئيسية (كاش أو مصرف) فقط."
+            )
     else:
         kind = (
             from_pm.kind
@@ -286,7 +265,7 @@ def transfer_hotel_to_restaurant_for_meal(
     if sale_id:
         bits.append(f"فاتورة #{sale_id}")
     if room_id:
-        bits.append(f"غرفة #{room_id}")
+        bits.append(f"شقة #{room_id}")
     return record_manual_transfer(
         db,
         from_payment_method_id=int(from_pm.id),

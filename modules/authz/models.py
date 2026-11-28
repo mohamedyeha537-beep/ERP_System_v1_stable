@@ -92,7 +92,7 @@ class Role(Base):
 
 
 class UserWalletAccess(Base):
-    """حسابات التحويل المسموحة لموظف معيّن (من / إلى)."""
+    """حسابات التحويل المسموحة لموظف معيّن (من / إلى حسب وضع العمل)."""
 
     __tablename__ = "user_wallet_access"
 
@@ -103,7 +103,12 @@ class UserWalletAccess(Base):
         ForeignKey("payment_methods.id", ondelete="CASCADE"), primary_key=True
     )
     can_send: Mapped[bool] = mapped_column(Boolean, default=False)
+    # توافق خلفي: أي استقبال (فندق أو مطعم)
     can_receive: Mapped[bool] = mapped_column(Boolean, default=False)
+    # يظهر في «إلى حساب» عند وضع الفندق
+    can_receive_hotel: Mapped[bool] = mapped_column(Boolean, default=False)
+    # يظهر في «إلى حساب» عند وضع المطعم
+    can_receive_restaurant: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class Permission(Base):

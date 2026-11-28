@@ -230,9 +230,21 @@
       </label>
     </div>
 
+    <h2 style="margin: 0.4rem 0">جلسة المغسلة</h2>
+    <div class="help" style="background:#ecfdf5;border-color:#5eead4;color:#0f766e">
+      مطلوب: مجال العمل = <strong>فندق</strong> + تفعيل هذا الخيار + الرقم السري — لدخول جلسة المغسلة وتتبع الطلبات باسم العامل.
+    </div>
+    <div class="field">
+      <label>
+        <input type="checkbox" name="is_laundry_staff" value="on"
+          {% if emp and emp.is_laundry_staff %}checked{% endif %} />
+        موظف مغسلة (رقم سري جلسة)
+      </label>
+    </div>
+
     <h2 style="margin: 0.4rem 0">حساب دخول النظام (اختياري)</h2>
     <p class="muted" style="font-size:0.88rem;margin:0 0 0.5rem">
-      كلمة مرور الحساب = دخول الجهاز. الرقم السري أعلاه = بداية وردية الكاشير / الاستقبال.
+      كلمة مرور الحساب = دخول الجهاز. الرقم السري أعلاه = بداية وردية الكاشير / الاستقبال / جلسة المغسلة.
     </p>
     {% if not emp or not emp.user_id %}
     <div class="field" style="margin-bottom:0.5rem">
@@ -266,6 +278,23 @@
       <div class="field">
         <label for="treasury_password">كلمة مرور الحساب</label>
         <input id="treasury_password" name="treasury_password" type="password" autocomplete="new-password" />
+      </div>
+    </div>
+    <div class="field" style="margin:0.75rem 0 0.5rem">
+      <label>
+        <input type="checkbox" name="create_laundry_user" id="createLaundryUser" value="on" />
+        إنشاء حساب موظف مغسلة (فندق فقط — شاشة المغسلة + رقم سري)
+      </label>
+      <small class="muted">فعّل أيضاً «موظف مغسلة» وعيّن الرقم السري أعلاه. بعد الدخول يطلب النظام الرقم السري لتمييز العامل.</small>
+    </div>
+    <div id="laundryUserFields" class="grid-2" style="display:none">
+      <div class="field">
+        <label for="laundry_username">اسم المستخدم</label>
+        <input id="laundry_username" name="laundry_username" placeholder="مثال: laundry_sara" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="laundry_password">كلمة مرور الحساب</label>
+        <input id="laundry_password" name="laundry_password" type="password" autocomplete="new-password" />
       </div>
     </div>
     {% elif linked_username %}
@@ -310,21 +339,48 @@
   var posBox = document.getElementById("posUserFields");
   var trCb = document.getElementById("createTreasuryUser");
   var trBox = document.getElementById("treasuryUserFields");
+  var laCb = document.getElementById("createLaundryUser");
+  var laBox = document.getElementById("laundryUserFields");
   var domainSel = document.getElementById("emp-domain");
+  var laundryStaff = document.querySelector('input[name="is_laundry_staff"]');
   function sync() {
     if (posBox) posBox.style.display = posCb && posCb.checked ? "grid" : "none";
     if (trBox) trBox.style.display = trCb && trCb.checked ? "grid" : "none";
+    if (laBox) laBox.style.display = laCb && laCb.checked ? "grid" : "none";
     if (trCb && trCb.checked && posCb) posCb.checked = false;
     if (posCb && posCb.checked && trCb) trCb.checked = false;
+    if (laCb && laCb.checked) {
+      if (posCb) posCb.checked = false;
+      if (trCb) trCb.checked = false;
+      if (laundryStaff) laundryStaff.checked = true;
+      if (domainSel) domainSel.value = "hotel";
+    }
     if (trCb && trCb.checked && domainSel) domainSel.value = "shared";
   }
-  if (posCb) posCb.addEventListener("change", function () {
-    if (posCb.checked && trCb) trCb.checked = false;
+  function exclusive(which) {
+    if (which === "pos") {
+      if (trCb) trCb.checked = false;
+      if (laCb) laCb.checked = false;
+    } else if (which === "treasury") {
+      if (posCb) posCb.checked = false;
+      if (laCb) laCb.checked = false;
+    } else if (which === "laundry") {
+      if (posCb) posCb.checked = false;
+      if (trCb) trCb.checked = false;
+    }
     sync();
+  }
+  if (posCb) posCb.addEventListener("change", function () {
+    if (posCb.checked) exclusive("pos");
+    else sync();
   });
   if (trCb) trCb.addEventListener("change", function () {
-    if (trCb.checked && posCb) posCb.checked = false;
-    sync();
+    if (trCb.checked) exclusive("treasury");
+    else sync();
+  });
+  if (laCb) laCb.addEventListener("change", function () {
+    if (laCb.checked) exclusive("laundry");
+    else sync();
   });
   sync();
 })();

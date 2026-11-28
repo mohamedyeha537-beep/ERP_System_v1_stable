@@ -2,18 +2,32 @@
 {% set hotel_badge_counts = pos_hotel_nav_badges(request) %}
 {% set _badge_clean = hotel_badge_counts.get('hotel_cleaning', 0)|int %}
 {% set _badge_maint = hotel_badge_counts.get('hotel_maintenance', 0)|int %}
-{% set _summary_clean = (summary.dirty|int) if summary is defined and summary.dirty is defined else 0 %}
-{% set _summary_maint = (summary.maintenance|int) if summary is defined and summary.maintenance is defined else 0 %}
+{% if front_desk_summary is defined and front_desk_summary is not none %}
+{% set _summary_clean = front_desk_summary.dirty|int %}
+{% set _summary_maint = front_desk_summary.maintenance|int %}
+{% else %}
+{% set _summary_clean = 0 %}
+{% set _summary_maint = 0 %}
+{% endif %}
 {% set _hk_clean = _badge_clean if _badge_clean >= _summary_clean else _summary_clean %}
 {% set _hk_maint = _badge_maint if _badge_maint >= _summary_maint else _summary_maint %}
 {% set _badge_debts = hotel_badge_counts.get('hotel_debts', 0)|int %}
+{% set _badge_wallet_credits = hotel_badge_counts.get('hotel_wallet_credits', 0)|int %}
 {% set _badge_bookings = hotel_badge_counts.get('hotel_bookings', 0)|int %}
 
-{# أعداد محطة الاستقبال — من summary إن وُجد، وإلا من شارات التنقل (كل صفحات الفندق/الإدمن) #}
-{% set _n_available = (summary.available|int) if summary is defined and summary.available is defined else (hotel_badge_counts.get('hotel_available', 0)|int) %}
-{% set _n_occupied = (summary.occupied|int) if summary is defined and summary.occupied is defined else (hotel_badge_counts.get('hotel_occupied', 0)|int) %}
-{% set _n_checkout = (summary.checkout_due|int) if summary is defined and summary.checkout_due is defined else (hotel_badge_counts.get('hotel_checkout_due', 0)|int) %}
-{% set _n_arrivals = (summary.arrivals_today|int) if summary is defined and summary.arrivals_today is defined else (hotel_badge_counts.get('hotel_arrivals', 0)|int) %}
+{# أعداد محطة الاستقبال — لوحة الشقق تمرّر front_desk_summary؛ باقي الصفحات من شارات قاعدة البيانات فقط.
+   لا تُستخدم summary العامة هنا: تقرير التأجير يمرّر HotelBookingsReportSummary وخلطها كان يعرض أصفاراً مضلّلة. #}
+{% if front_desk_summary is defined and front_desk_summary is not none %}
+{% set _n_available = front_desk_summary.available|int %}
+{% set _n_occupied = front_desk_summary.occupied|int %}
+{% set _n_checkout = front_desk_summary.checkout_due|int %}
+{% set _n_arrivals = front_desk_summary.arrivals_today|int %}
+{% else %}
+{% set _n_available = hotel_badge_counts.get('hotel_available', 0)|int %}
+{% set _n_occupied = hotel_badge_counts.get('hotel_occupied', 0)|int %}
+{% set _n_checkout = hotel_badge_counts.get('hotel_checkout_due', 0)|int %}
+{% set _n_arrivals = hotel_badge_counts.get('hotel_arrivals', 0)|int %}
+{% endif %}
 
 {# ════════════════════════════════════════════════════════════
    محطة الاستقبال — نفس الترتيب والأيقونات للأدمن ولموظف الاستقبال
@@ -70,12 +84,21 @@
       <div class="qhint">عدّ الكاش والمصرف — مثل المطعم</div>
     </div>
   </a>
+  <a class="qlink{% if active == 'shift_expense' %} qlink--active{% endif %}"
+     href="/admin/hotel/shift/expense" style="--accent:#dc2626"
+     title="تسجيل مصروف من درج الاستقبال دون فتح شاشة الإقفال">
+    <div class="qicon" aria-hidden="true">💸</div>
+    <div>
+      <div class="qtitle">المصروفات</div>
+      <div class="qhint">صيانة · سلفة · تشغيل</div>
+    </div>
+  </a>
   {% endif %}
 
   {% if pos_perm(request)('hotel:debts:view') and pos_ui_show(request, 'ui_hotel_nav_debts') %}
   <a class="qlink{% if active == 'debts' %} qlink--active{% endif %}{% if _badge_debts > 0 %} qlink--alert{% endif %}"
      href="/admin/hotel/debts" style="--accent:#ea580c"
-     title="{% if _badge_debts > 0 %}{{ _badge_debts }} حجز/شقة عليها دين{% endif %}">
+     title="{% if _badge_debts > 0 %}{{ _badge_debts }} حجز/شقة عليها مستحق{% endif %}">
     {% if _badge_debts > 0 %}
     <span class="ql-badge ql-badge--bell"><span class="ql-badge__bell" aria-hidden="true">🔔</span>{{ _badge_debts }}</span>
     {% endif %}
@@ -86,6 +109,36 @@
     <div>
       <div class="qtitle">ذمم الحجوزات</div>
       <div class="qhint">تحصيل · تذكير · متابعة</div>
+    </div>
+  </a>
+  {% endif %}
+
+  {% if (pos_perm(request)('hotel:booking:view') or pos_perm(request)('customers:view') or pos_perm(request)('customers:manage')) and pos_ui_show(request, 'ui_hotel_nav_customers') %}
+  <a class="qlink{% if active == 'customers' %} qlink--active{% endif %}"
+     href="/admin/hotel/customers" style="--accent:#7c3aed"
+     title="إنشاء وإدارة أفراد وشركات الفندق دون حجز">
+    <div class="qicon" aria-hidden="true">👥</div>
+    <div>
+      <div class="qtitle">إدارة العملاء</div>
+      <div class="qhint">فرد · شركة · بدون حجز</div>
+    </div>
+  </a>
+  {% endif %}
+
+  {% if (pos_perm(request)('hotel:booking:view') or pos_perm(request)('customers:view') or pos_perm(request)('customers:manage')) and pos_ui_show(request, 'ui_hotel_nav_wallet_credits') %}
+  <a class="qlink{% if active == 'wallet_credits' %} qlink--active{% endif %}{% if _badge_wallet_credits > 0 %} qlink--alert{% endif %}"
+     href="/admin/hotel/wallet-credits" style="--accent:#059669"
+     title="{% if _badge_wallet_credits > 0 %}{{ _badge_wallet_credits }} عميل لهم رصيد يُسترد{% endif %}">
+    {% if _badge_wallet_credits > 0 %}
+    <span class="ql-badge ql-badge--bell" style="background:#059669"><span class="ql-badge__bell" aria-hidden="true">🔔</span>{{ _badge_wallet_credits }}</span>
+    {% endif %}
+    <div class="qicon{% if _badge_wallet_credits > 0 %} qicon--hk-alert{% endif %}" aria-hidden="true">
+      💰
+      {% if _badge_wallet_credits > 0 %}<span class="qicon-bell" aria-hidden="true">🔔</span>{% endif %}
+    </div>
+    <div>
+      <div class="qtitle">أرصدة للصرف</div>
+      <div class="qhint">استرداد محفظة الزبائن</div>
     </div>
   </a>
   {% endif %}
@@ -120,6 +173,18 @@
   </a>
   {% endif %}
 
+  {% if pos_perm(request)('laundry:pos') or pos_perm(request)('laundry:manage') or pos_perm(request)('hotel:charge') %}
+  <a class="qlink{% if active == 'laundry' %} qlink--active{% endif %}"
+     href="/laundry" style="--accent:#0d9488"
+     title="جلسة المغسلة — قيد طلب على حساب الشقة">
+    <div class="qicon" aria-hidden="true">🧺</div>
+    <div>
+      <div class="qtitle">المغسلة</div>
+      <div class="qhint">طلب غسيل · كي</div>
+    </div>
+  </a>
+  {% endif %}
+
   {% if pos_perm(request)('hotel:booking:view') and pos_ui_show(request, 'ui_hotel_nav_reports') %}
   <a class="qlink{% if active == 'reports' %} qlink--active{% endif %}"
      href="/admin/hotel/reports" style="--accent:#64748b"
@@ -128,6 +193,18 @@
     <div>
       <div class="qtitle">التقارير</div>
       <div class="qhint">جهات أمنية · تأجير</div>
+    </div>
+  </a>
+  {% endif %}
+
+  {% if pos_perm(request)('hotel:booking:create') or pos_perm(request)('hotel:booking:manage') or pos_perm(request)('customers:manage') %}
+  <a class="qlink{% if active == 'wallet_topup' %} qlink--active{% endif %}"
+     href="/admin/hotel/wallet-topup" style="--accent:#2563eb"
+     title="شحن محفظة فرد أو شركة بإيصال قبض دون فتح حجز">
+    <div class="qicon" aria-hidden="true">💳</div>
+    <div>
+      <div class="qtitle">شحن محفظة</div>
+      <div class="qhint">رصيد بدون حجز</div>
     </div>
   </a>
   {% endif %}
@@ -147,7 +224,7 @@
   </a>
   {% endif %}
   {% if pos_ui_show(request, 'ui_hotel_nav_bookings') %}
-  <a class="qlink" href="/suites" target="_blank" style="--accent:#2563eb">
+  <a class="qlink" href="/suites" style="--accent:#2563eb">
     <div class="qicon" aria-hidden="true">🔎</div>
     <div><div class="qtitle">بحث ذكي</div><div class="qhint">متجر · هاتف</div></div>
   </a>
@@ -176,6 +253,10 @@
   <a class="qlink{% if active == 'room-types' %} qlink--active{% endif %}" href="/admin/hotel/room-types" style="--accent:#0ea5e9">
     <div class="qicon" aria-hidden="true">🏷️</div>
     <div><div class="qtitle">أنواع الشقق</div><div class="qhint">جناح · عائلي · VIP</div></div>
+  </a>
+  <a class="qlink{% if active == 'pricing-events' %} qlink--active{% endif %}" href="/admin/hotel/pricing-events" style="--accent:#db2777">
+    <div class="qicon" aria-hidden="true">💹</div>
+    <div><div class="qtitle">أحداث التسعير</div><div class="qhint">مواسم · إعادة تسعير</div></div>
   </a>
   {% endif %}
   {% if pos_ui_show(request, 'ui_hotel_nav_shift') %}

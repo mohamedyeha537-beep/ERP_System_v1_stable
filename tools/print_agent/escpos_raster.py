@@ -187,3 +187,112 @@ def build_logo_block(
     except Exception as exc:
         LOG.warning("تخطّي الشعار (%s): %s", logo_url, exc)
         return b""
+
+
+_ARABIC_RE = __import__("re").compile(r"[\u0600-\u06FF]")
+
+_FONT_CANDIDATES = (
+    Path(r"C:\Windows\Fonts\NotoNaskhArabic-Regular.ttf"),
+    Path(r"C:\Windows\Fonts\NotoSansArabic-Regular.ttf"),
+    Path(r"C:\Windows\Fonts\tahoma.ttf"),
+    Path(r"C:\Windows\Fonts\arial.ttf"),
+    Path(r"C:\Windows\Fonts\segoeui.ttf"),
+    Path(r"C:\Windows\Fonts\trado.ttf"),
+)
+
+
+def text_has_arabic(text: str) -> bool:
+    return bool(_ARABIC_RE.search(text or ""))
+
+
+def _shape_line_for_image(line: str) -> str:
+    """ربط الحروف + اتجاه صحيح لرسم الصورة (ليس لـ ESC/POS نصي)."""
+    raw = (line or "").replace("\t", " ")
+    if not raw.strip():
+        return ""
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+
+        return get_display(arabic_reshaper.reshape(raw))
+    except Exception:
+        return raw
+
+
+def _load_receipt_font(size: int = 28):
+    from PIL import ImageFont
+
+    for path in _FONT_CANDIDATES:
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def build_text_raster_block(
+    text: str,
+    paper_width: int,
+    *,
+    threshold: int = 160,
+    font_size: int = 24,
+    align: str = "right",
+) -> bytes:
+    """يرسم نص الفاتورة كصورة ثم يحوّله لـ ESC/POS raster — أفضل للعربية على Xprinter.
+
+    align: right (افتراضي للفاتورة) | center (أوامر المطبخ) | left
+    """
+    from PIL import Image, ImageDraw
+
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if not any(ln.strip() for ln in lines):
+        raise ValueError("نص فارغ للطباعة كصورة")
+
+    mode = (align or "right").strip().lower()
+    if mode not in ("right", "center", "left"):
+        mode = "right"
+
+    full_w = paper_width_dots(paper_width)
+    margin = 8
+    usable = max(64, full_w - margin * 2)
+    font = _load_receipt_font(font_size)
+    shaped = [_shape_line_for_image(ln) for ln in lines]
+
+    # قياس الارتفاع
+    probe = Image.new("L", (full_w, 10), 255)
+    probe_draw = ImageDraw.Draw(probe)
+    line_gap = max(4, font_size // 5)
+    heights: list[int] = []
+    for ln in shaped:
+        if not ln:
+            heights.append(font_size // 2)
+            continue
+        bbox = probe_draw.textbbox((0, 0), ln, font=font)
+        heights.append(max(font_size, bbox[3] - bbox[1]) + line_gap)
+
+    total_h = sum(heights) + margin * 2 + 16
+    img = Image.new("L", (full_w, max(total_h, font_size + margin * 2)), 255)
+    draw = ImageDraw.Draw(img)
+    y = margin
+    for ln, lh in zip(shaped, heights):
+        if ln:
+            bbox = draw.textbbox((0, 0), ln, font=font)
+            tw = bbox[2] - bbox[0]
+            if tw > usable:
+                x = margin
+            elif mode == "center":
+                x = max(margin, (full_w - tw) // 2)
+            elif mode == "left":
+                x = margin
+            else:
+                # محاذاة يمين للعربي / الإيصالات
+                x = max(margin, full_w - margin - tw)
+            draw.text((x, y), ln, fill=0, font=font)
+        y += lh
+
+    mono = img.point(lambda p: 0 if p < threshold else 255, mode="1")
+    raster = _mono_image_to_escpos_raster(
+        mono, fragment_height=_max_strip_rows(full_w)
+    )
+    return b"\x1b\x40" + raster + b"\n\n\x1dV\x00"

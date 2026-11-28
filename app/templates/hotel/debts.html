@@ -87,11 +87,15 @@
   </div>
   {% elif saved == 'debt_watch' %}
   <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
-    <p style="margin:0;color:#065f46">تم تفعيل تتبّع الدين — سيظهر التنبيه حتى التحصيل ✓</p>
+    <p style="margin:0;color:#065f46">تم تفعيل تتبّع المستحق — سيظهر التنبيه حتى التحصيل ✓</p>
   </div>
   {% elif saved == 'debt_watch_cleared' %}
   <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
-    <p style="margin:0;color:#065f46">تم إيقاف تتبّع الدين.</p>
+    <p style="margin:0;color:#065f46">تم إيقاف تتبّع المستحق.</p>
+  </div>
+  {% elif saved == 'debt_corrected' %}
+  <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
+    <p style="margin:0;color:#065f46">تمت تسوية الدين دون تسجيل خسارة ودون أي حركة على الخزينة ✓</p>
   </div>
   {% endif %}
 
@@ -133,7 +137,26 @@
         </div>
         <div style="text-align:end;flex-shrink:0">
           <div style="font-size:0.75rem;color:#64748b;font-weight:600">المطلوب</div>
+          {% if can_write_off|default(false) %}
+          <details style="text-align:start">
+            <summary style="cursor:pointer;list-style:none;font-size:1.45rem;font-weight:900;color:#b91c1c;line-height:1.1"
+                     title="انقر لإعفاء المديونية الوهمية">
+              {{ '%.3f'|format(bal) }} <span style="font-size:0.85rem">د.ل</span> ↩
+            </summary>
+            <form method="post" action="/admin/hotel/bookings/{{ r.booking_id }}/correct-false-balance"
+                  style="margin-top:0.4rem;padding:0.55rem;border:1px solid #fcd34d;border-radius:8px;background:#fffbeb;min-width:14rem"
+                  onsubmit="return confirm('إعفاء هذا المبلغ دون تسجيل خسارة؟');">
+              <input type="hidden" name="next" value="/admin/hotel/debts" />
+              <div style="font-size:0.78rem;color:#92400e;margin-bottom:0.35rem;line-height:1.4">
+                تسوية الأدمن دون تأثير على الخزائن — يُحذف الدين إن كان خطأً، ولا يدخل المبلغ للصندوق
+              </div>
+              <input name="reason" required minlength="4" placeholder="سبب التصحيح *" style="width:100%;margin-bottom:0.3rem;font-size:0.8rem" />
+              <button class="btn" type="submit" style="font-size:0.8rem;width:100%;background:#b45309;border-color:#92400e;color:#fff">تسوية الدين دون حركة خزينة</button>
+            </form>
+          </details>
+          {% else %}
           <div style="font-size:1.45rem;font-weight:900;color:#b91c1c;line-height:1.1">{{ '%.3f'|format(bal) }} <span style="font-size:0.85rem">د.ل</span></div>
+          {% endif %}
         </div>
       </div>
       <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.55rem">
@@ -141,7 +164,7 @@
         {% if not watched %}
         <form method="post" action="/admin/hotel/bookings/{{ r.booking_id }}/debt-watch" style="margin:0">
           <input type="hidden" name="next" value="/admin/hotel/debts" />
-          <input type="hidden" name="note" value="دين أثناء الإقامة — مطالبة حتى التحصيل" />
+          <input type="hidden" name="note" value="مستحق أثناء الإقامة — مطالبة حتى التحصيل" />
           <button class="btn" type="submit" style="background:#ea580c;border-color:#c2410c;color:#fff">🔔 تتبّع</button>
         </form>
         {% else %}
@@ -162,7 +185,7 @@
         <label style="display:block;font-size:0.82rem">
           وسيلة الدفع
           <select name="payment_method_id" required style="width:100%">
-            {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
+            {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>{% endfor %}
           </select>
         </label>
         <div style="display:flex;gap:0.35rem;flex-wrap:wrap">
@@ -197,7 +220,26 @@
         </div>
         <div style="text-align:end;flex-shrink:0">
           <div style="font-size:0.75rem;color:#64748b;font-weight:600">المطلوب</div>
+          {% if can_write_off|default(false) %}
+          <details style="text-align:start">
+            <summary style="cursor:pointer;list-style:none;font-size:1.45rem;font-weight:900;color:#b91c1c;line-height:1.1"
+                     title="انقر لإعفاء المديونية الوهمية">
+              {{ '%.3f'|format(bal) }} <span style="font-size:0.85rem">د.ل</span> ↩
+            </summary>
+            <form method="post" action="/admin/hotel/bookings/{{ r.booking_id }}/correct-false-balance"
+                  style="margin-top:0.4rem;padding:0.55rem;border:1px solid #fcd34d;border-radius:8px;background:#fffbeb;min-width:14rem"
+                  onsubmit="return confirm('إعفاء هذا المبلغ دون تسجيل خسارة؟ استخدمه فقط إذا كان الدين وهمياً (خطأ عدم إقفال الحجز).');">
+              <input type="hidden" name="next" value="/admin/hotel/debts" />
+              <div style="font-size:0.78rem;color:#92400e;margin-bottom:0.35rem;line-height:1.4">
+                تسوية الأدمن دون تأثير على الخزائن — يُحذف الدين إن كان خطأً، ولا يدخل المبلغ للصندوق
+              </div>
+              <input name="reason" required minlength="4" placeholder="سبب التصحيح *" style="width:100%;margin-bottom:0.3rem;font-size:0.8rem" />
+              <button class="btn" type="submit" style="font-size:0.8rem;width:100%;background:#b45309;border-color:#92400e;color:#fff">تسوية الدين دون حركة خزينة</button>
+            </form>
+          </details>
+          {% else %}
           <div style="font-size:1.45rem;font-weight:900;color:#b91c1c;line-height:1.1">{{ '%.3f'|format(bal) }} <span style="font-size:0.85rem">د.ل</span></div>
+          {% endif %}
         </div>
       </div>
       <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.55rem">
@@ -213,7 +255,7 @@
         <label style="display:block;font-size:0.82rem">
           وسيلة الدفع
           <select name="payment_method_id" required style="width:100%">
-            {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
+            {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>{% endfor %}
           </select>
         </label>
         <div style="display:flex;gap:0.35rem;flex-wrap:wrap">
@@ -251,7 +293,26 @@
         </div>
         <div style="text-align:end;flex-shrink:0">
           <div style="font-size:0.75rem;color:#64748b;font-weight:600">المطلوب</div>
+          {% if can_write_off|default(false) %}
+          <details style="text-align:start">
+            <summary style="cursor:pointer;list-style:none;font-size:1.45rem;font-weight:900;color:#b91c1c;line-height:1.1"
+                     title="انقر لإعفاء المديونية الوهمية">
+              {{ '%.3f'|format(rem) }} <span style="font-size:0.85rem">د.ل</span> ↩
+            </summary>
+            <form method="post" action="/admin/hotel/debts/{{ d.id }}/correct"
+                  style="margin-top:0.4rem;padding:0.55rem;border:1px solid #fcd34d;border-radius:8px;background:#fffbeb;min-width:14rem"
+                  onsubmit="return confirm('إعفاء هذه المديونية دون تسجيل خسارة؟');">
+              <input type="hidden" name="next" value="/admin/hotel/debts" />
+              <div style="font-size:0.78rem;color:#92400e;margin-bottom:0.35rem;line-height:1.4">
+                تسوية الأدمن دون تأثير على الخزائن — يُحذف الدين إن كان خطأً، ولا يدخل المبلغ للصندوق
+              </div>
+              <input name="reason" required minlength="4" placeholder="سبب التصحيح *" style="width:100%;margin-bottom:0.3rem;font-size:0.8rem" />
+              <button class="btn" type="submit" style="font-size:0.8rem;width:100%;background:#b45309;border-color:#92400e;color:#fff">تسوية الدين دون حركة خزينة</button>
+            </form>
+          </details>
+          {% else %}
           <div style="font-size:1.45rem;font-weight:900;color:#b91c1c;line-height:1.1">{{ '%.3f'|format(rem) }} <span style="font-size:0.85rem">د.ل</span></div>
+          {% endif %}
         </div>
       </div>
 
@@ -266,7 +327,7 @@
           <label style="display:block;font-size:0.82rem;margin-bottom:0.35rem">
             وسيلة الدفع
             <select name="payment_method_id" required style="width:100%">
-              {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
+              {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>{% endfor %}
             </select>
           </label>
           <label style="display:block;font-size:0.82rem;margin-bottom:0.45rem">

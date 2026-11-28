@@ -36,8 +36,8 @@
     </div>
     <div style="color:#15803d;font-size:0.9rem;text-align:end">
       {% if customer.points_balance and customer.points_balance > 0 %}
-      ⭐ {{ '%.0f' % customer.points_balance }} نقطة =
-      {{ pos_money(customer_points_value if customer_points_value is defined else (customer.points_balance * loyalty.redeem_value_per_point)) }}
+      ⭐ {{ pos_loyalty_points(customer.points_balance) }} نقطة =
+      {{ pos_loyalty_money(customer_points_value if customer_points_value is defined else (customer.points_balance * loyalty.redeem_value_per_point)) }}
       <span class="money-currency">د.ل</span><br>
       {% endif %}
       يمكن استخدام النقاط كخصم عند الدفع إن بلغ الحد الأدنى، وتُمنح نقاط جديدة على المبلغ المدفوع.
@@ -224,7 +224,7 @@
         <label class="pay-tile" data-pay-tile>
           <input type="radio" name="payment_method_id" value="{{ m.id }}" />
           {% include "_payment_method_icon.html" %}
-          <span class="pay-tile-name">{{ pos_wallet_label(m) }}</span>
+          <span class="pay-tile-name">{{ pos_wallet_option_label(m) }}</span>
           <span class="pay-tile-kind">{{ {'CASH': 'كاش', 'BANK': 'مصرف', 'OTHER': 'أخرى'}.get(m.kind.value, '') }}</span>
         </label>
         {% endfor %}
@@ -244,7 +244,7 @@
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.65rem">
             {% for m in methods %}
             <div>
-              <label style="font-size:0.82rem;color:var(--muted)">{{ pos_wallet_label(m) }}</label>
+              <label style="font-size:0.82rem;color:var(--muted)">{{ pos_wallet_option_label(m) }}</label>
               <input class="input split-payment-amount" type="number" step="0.001" min="0" inputmode="decimal"
                      name="split_amount_{{ m.id }}" data-method-kind="{{ m.kind.value }}" placeholder="0.000"
                      style="width:100%;max-width:none" />

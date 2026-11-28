@@ -123,6 +123,13 @@
     <p class="muted" style="margin-top:-0.35rem;font-size:0.85rem">
       قسم المطبخ للطباعة يُحدَّد تلقائياً من <a href="/catalog/categories">فئة الصنف</a>.
     </p>
+    <label for="prep_minutes">زمن التحضير المتوقع (دقيقة) — للمطبخ وتنبيه التأخير</label>
+    <input id="prep_minutes" name="prep_minutes" type="number" min="1" max="240" step="1"
+      value="{{ product.prep_minutes if product and product.prep_minutes else '' }}"
+      placeholder="مثال: 15" style="max-width:8rem" />
+    <p class="muted" style="margin-top:-0.35rem;font-size:0.85rem">
+      اتركه فارغاً إن لم يُستخدم تنبيه التأخير لهذا الصنف. زمن التذكرة = أطول زمن بين أصنافها.
+    </p>
     <label for="barcode">الباركود (للمسح في نقطة البيع)</label>
     <input id="barcode" name="barcode" value="{{ product.barcode if product and product.barcode else '' }}" placeholder="EAN / داخلي" />
     <label for="image">صورة المنتج (jpg / png / webp)</label>

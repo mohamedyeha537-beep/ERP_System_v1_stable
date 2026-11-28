@@ -10,10 +10,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
-from app.deps import DBSession, require_permission
+from app.deps import DBSession, require_any_permission, require_permission
 from app.jinja_env import templates
 from modules.authz.models import User
-from modules.authz.permissions import MESSAGING_MANAGE
+from modules.authz.permissions import ADMIN_SETTINGS, MESSAGING_MANAGE
 from modules.notifications.events import ALL_EVENT_KEYS, PHASE1_EVENT_KEYS, PHASE3_EVENT_KEYS, PHASE4_EVENT_KEYS, PHASE5_EVENT_KEYS, WIRED_EVENT_KEYS
 from modules.notifications.analytics import build_notification_analytics
 from modules.notifications.event_settings import (
@@ -22,8 +22,10 @@ from modules.notifications.event_settings import (
     toggle_notification_event,
 )
 from modules.notifications.module_settings import (
+    NOTIFICATION_MODULE_GROUPS,
     NOTIFICATION_MODULES,
     module_enabled_map,
+    set_module_group_enabled,
     toggle_notification_module,
 )
 from modules.notifications.models import (
@@ -40,7 +42,18 @@ from modules.settings.service import get_bool, get_setting, invalidate_settings_
 
 router = APIRouter(prefix="/admin/notifications", tags=["notifications"])
 _perm = require_permission(MESSAGING_MANAGE)
+_perm_delivery = require_any_permission(MESSAGING_MANAGE, ADMIN_SETTINGS)
 _STATIC_ROOT = Path(__file__).resolve().parents[2] / "app" / "static"
+
+
+def _mask_secret(value: str | None) -> str:
+    """عرض مقنّع للمفتاح المحفوظ (•••• + آخر 4) دون كشف القيمة كاملة."""
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 4:
+        return "••••"
+    return f"••••{text[-4:]}"
 
 
 def _nav_ctx(active: str) -> dict:
@@ -82,7 +95,12 @@ def notifications_hub(request: Request, db: DBSession, _: User = Depends(_perm))
             "supervisor_phones": get_setting(db, "notification_supervisor_phones", ""),
             "treasury_phones": get_setting(db, "notification_treasury_phones", ""),
             "modules": NOTIFICATION_MODULES,
+            "module_groups": NOTIFICATION_MODULE_GROUPS,
             "module_enabled": module_enabled_map(db),
+            "domain_hotel_on": get_bool(db, "messaging_domain_hotel_enabled", True),
+            "domain_restaurant_on": get_bool(
+                db, "messaging_domain_restaurant_enabled", True
+            ),
             "events": ALL_EVENT_KEYS,
             "event_enabled": event_enabled_map(db, event_keys),
             "phase1": PHASE1_EVENT_KEYS,
@@ -165,6 +183,29 @@ def toggle_module(
     state = "on" if new_state else "off"
     return RedirectResponse(
         f"/admin/notifications?tab=modules&saved=1&module={quote(key)}&state={state}",
+        status_code=302,
+    )
+
+
+@router.post("/modules/group-toggle", response_class=HTMLResponse)
+def toggle_module_group(
+    db: DBSession,
+    _: User = Depends(_perm),
+    group_key: str = Form(...),
+    enable: str = Form("0"),
+):
+    key = (group_key or "").strip()
+    valid = {g for g, _l, _c in NOTIFICATION_MODULE_GROUPS}
+    if key not in valid:
+        return RedirectResponse(
+            "/admin/notifications?tab=modules&err=" + quote("مجموعة غير معروفة."),
+            status_code=302,
+        )
+    set_module_group_enabled(db, key, enabled=enable == "1")
+    db.commit()
+    state = "on" if enable == "1" else "off"
+    return RedirectResponse(
+        f"/admin/notifications?tab=modules&saved=1&group={quote(key)}&state={state}",
         status_code=302,
     )
 
@@ -356,18 +397,22 @@ async def templates_import_json(
 
 
 @router.get("/delivery", response_class=HTMLResponse)
-def delivery_settings_page(request: Request, db: DBSession, _: User = Depends(_perm)):
+def delivery_settings_page(request: Request, db: DBSession, _: User = Depends(_perm_delivery)):
     from modules.messaging.service import messaging_enabled
     from modules.messaging.outbox import pending_outbox_count, whatsapp_provider
 
     s = {k: get_setting(db, k, "") for k in (
         "messaging_textmebot_apikey",
+        "messaging_textmebot_apikey_hotel",
         "messaging_textmebot_base_url",
+        "messaging_textmebot_base_url_hotel",
         "messaging_whatsapp_provider",
         "messaging_country_code",
         "messaging_admin_phone",
         "shop_online_staff_phone",
+        "kitchen_delay_whatsapp_phone",
         "hotel_online_staff_phone",
+        "hotel_laundry_phone",
         "messaging_test_phone",
         "messaging_send_delay_seconds",
         "messaging_outbox_batch_size",
@@ -387,10 +432,16 @@ def delivery_settings_page(request: Request, db: DBSession, _: User = Depends(_p
             "worker_on": get_bool(db, "messaging_outbox_worker_enabled", True),
             "inbound_on": get_bool(db, "messaging_inbound_enabled", False),
             "use_n8n_json": get_bool(db, "messaging_use_n8n_json", True),
+            "domain_hotel_on": get_bool(db, "messaging_domain_hotel_enabled", True),
+            "domain_restaurant_on": get_bool(
+                db, "messaging_domain_restaurant_enabled", True
+            ),
             "enabled": messaging_enabled(db),
             "pending": pending,
             "provider": whatsapp_provider(db),
             "s": s,
+            "restaurant_key_mask": _mask_secret(s.get("messaging_textmebot_apikey")),
+            "hotel_key_mask": _mask_secret(s.get("messaging_textmebot_apikey_hotel")),
             "inbound_url": str(request.base_url).rstrip("/") + "/api/messaging/inbound",
             "saved": request.query_params.get("saved"),
             "test": request.query_params.get("test"),
@@ -403,17 +454,25 @@ def delivery_settings_page(request: Request, db: DBSession, _: User = Depends(_p
 @router.post("/delivery/save", response_class=HTMLResponse)
 def delivery_settings_save(
     db: DBSession,
-    _: User = Depends(_perm),
+    _: User = Depends(_perm_delivery),
     messaging_enabled_flag: str = Form("", alias="messaging_enabled"),
     messaging_outbox_worker_enabled: str = Form(""),
     messaging_inbound_enabled: str = Form(""),
+    messaging_domain_hotel_enabled: str = Form(""),
+    messaging_domain_restaurant_enabled: str = Form(""),
     messaging_whatsapp_provider: str = Form("textmebot"),
     messaging_textmebot_apikey: str = Form(""),
+    messaging_textmebot_apikey_hotel: str = Form(""),
+    clear_messaging_textmebot_apikey: str = Form(""),
+    clear_messaging_textmebot_apikey_hotel: str = Form(""),
     messaging_textmebot_base_url: str = Form("http://api.textmebot.com/send.php"),
+    messaging_textmebot_base_url_hotel: str = Form(""),
     messaging_country_code: str = Form("218"),
     messaging_admin_phone: str = Form(""),
     shop_online_staff_phone: str = Form(""),
+    kitchen_delay_whatsapp_phone: str = Form(""),
     hotel_online_staff_phone: str = Form(""),
+    hotel_laundry_phone: str = Form(""),
     messaging_test_phone: str = Form(""),
     messaging_send_delay_seconds: str = Form("10"),
     messaging_outbox_batch_size: str = Form("1"),
@@ -436,21 +495,62 @@ def delivery_settings_save(
         "messaging_inbound_enabled",
         "1" if messaging_inbound_enabled == "on" else "0",
     )
+    set_setting(
+        db,
+        "messaging_domain_hotel_enabled",
+        "1" if messaging_domain_hotel_enabled == "on" else "0",
+    )
+    set_setting(
+        db,
+        "messaging_domain_restaurant_enabled",
+        "1" if messaging_domain_restaurant_enabled == "on" else "0",
+    )
     prov = (messaging_whatsapp_provider or "textmebot").strip().lower()
     if prov not in ("webhook", "textmebot"):
         prov = "textmebot"
     set_setting(db, "messaging_whatsapp_provider", prov)
-    if messaging_textmebot_apikey.strip():
+    hotel_domain_on = messaging_domain_hotel_enabled == "on"
+    clear_hotel_key = clear_messaging_textmebot_apikey_hotel in ("1", "on")
+    clear_restaurant_key = clear_messaging_textmebot_apikey in ("1", "on")
+    if clear_restaurant_key:
+        set_setting(db, "messaging_textmebot_apikey", "")
+    elif messaging_textmebot_apikey.strip():
         set_setting(db, "messaging_textmebot_apikey", messaging_textmebot_apikey.strip())
+    if clear_hotel_key:
+        set_setting(db, "messaging_textmebot_apikey_hotel", "")
+    elif messaging_textmebot_apikey_hotel.strip():
+        set_setting(
+            db,
+            "messaging_textmebot_apikey_hotel",
+            messaging_textmebot_apikey_hotel.strip(),
+        )
+    if clear_hotel_key or not hotel_domain_on:
+        try:
+            from modules.messaging.outbox import cancel_pending_outbox
+
+            cancel_pending_outbox(db, event_type_prefix="hotel.")
+        except Exception:  # noqa: BLE001
+            pass
     set_setting(
         db,
         "messaging_textmebot_base_url",
         messaging_textmebot_base_url.strip() or "http://api.textmebot.com/send.php",
     )
+    set_setting(
+        db,
+        "messaging_textmebot_base_url_hotel",
+        messaging_textmebot_base_url_hotel.strip(),
+    )
     set_setting(db, "messaging_country_code", messaging_country_code.strip() or "218")
     set_setting(db, "messaging_admin_phone", messaging_admin_phone.strip()[:40])
     set_setting(db, "shop_online_staff_phone", shop_online_staff_phone.strip()[:40])
+    set_setting(
+        db,
+        "kitchen_delay_whatsapp_phone",
+        kitchen_delay_whatsapp_phone.strip()[:80],
+    )
     set_setting(db, "hotel_online_staff_phone", hotel_online_staff_phone.strip()[:40])
+    set_setting(db, "hotel_laundry_phone", hotel_laundry_phone.strip()[:40])
     set_setting(db, "messaging_test_phone", messaging_test_phone.strip())
     try:
         _delay = max(10, int((messaging_send_delay_seconds or "10").strip() or "10"))
@@ -463,7 +563,17 @@ def delivery_settings_save(
         "messaging_worker_interval_seconds",
         messaging_worker_interval_seconds.strip() or "30",
     )
-    set_setting(db, "messaging_webhook_url", messaging_webhook_url.strip())
+    wh_url = messaging_webhook_url.strip()
+    if wh_url:
+        from modules.common.safe_http_url import assert_safe_http_url
+
+        try:
+            assert_safe_http_url(wh_url, allow_http=True)
+        except ValueError as exc:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=400, detail="عنوان Webhook غير مسموح (SSRF).") from exc
+    set_setting(db, "messaging_webhook_url", wh_url)
     set_setting(db, "messaging_webhook_method", messaging_webhook_method.strip().upper())
     set_setting(db, "messaging_webhook_param", messaging_webhook_param.strip() or "text")
     set_setting(db, "messaging_use_n8n_json", "1" if messaging_use_n8n_json == "on" else "0")

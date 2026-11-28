@@ -71,9 +71,10 @@ def build_sale_receipt_text(
     lines.append(sep)
     lines.append(_line(f"رقم: {sale.id}"))
     if sale.created_at:
-        from app.datetime_local import format_local_dt
+        from app.datetime_local import format_local_dt, now_local
 
-        lines.append(_line(format_local_dt(sale.created_at, "%Y-%m-%d %H:%M")))
+        lines.append(_line(f"فتح: {format_local_dt(sale.created_at, '%Y-%m-%d %H:%M')}"))
+        lines.append(_line(f"طباعة: {format_local_dt(now_local(), '%Y-%m-%d %H:%M:%S')}"))
     if cashier_name:
         lines.append(_line(f"الكاشير: {cashier_name}"))
     if sale.table is not None:
@@ -100,9 +101,10 @@ def build_sale_receipt_text(
             if cp:
                 lines.append(_line(f"هاتف: {cp}"))
 
-    lines.append(_line("-" * cols))
-    lines.append(_line("الصنف | كم | سعر | جملة"))
-    lines.append(_line("-" * cols))
+    if is_prebill:
+        lines.append(_line("الصنف | الكمية"))
+    else:
+        lines.append(_line("الصنف | كم | سعر | جملة"))
 
     sections = build_receipt_sections(db, sale)
     for sec in sections:
@@ -115,69 +117,73 @@ def build_sale_receipt_text(
                     continue
                 name = ln.product.name_ar or "-"
                 qty = format_qty_plain(ln.quantity)
-                unit = format_money_plain(ln.unit_price)
-                total = format_money_plain(ln.line_total)
                 lines.append(_line(name))
-                lines.append(_line(f"  {qty} x {unit} = {total} د.ل"))
+                if is_prebill:
+                    lines.append(_line(f"  × {qty}"))
+                else:
+                    unit = format_money_plain(ln.unit_price)
+                    total = format_money_plain(ln.line_total)
+                    lines.append(_line(f"  {qty} x {unit} = {total} د.ل"))
                 note = (getattr(ln, "line_note", None) or "").strip()
                 if note:
                     lines.append(_line(f"  ملاحظة: {note}"))
-        lines.append("")
 
     lines.append(sep)
-    total_label = "الإجمالي"
-    if (
-        sale.context_type == SaleContext.EXTERNAL
-        and sale.external_order_type == ExternalOrderType.DELIVERY
-    ):
-        total_label = "قيمة الطلب"
-    if receipt_show_payment_breakdown:
-        inv = receipt_invoice_total_display or format_money_plain(sale.total)
-        disc = receipt_loyalty_discount_display or "0"
-        paid = receipt_amount_paid_display or "0"
-        lines.append(_line(f"{total_label}: {inv} د.ل"))
-        lines.append(_line(f"خصم نقاط ولاء: -{disc} د.ل"))
-        lines.append(_line(f"المدفوع: {paid} د.ل"))
-    else:
-        lines.append(_line(f"{total_label}: {format_money_plain(sale.total)} د.ل"))
-    if (
-        sale.context_type == SaleContext.EXTERNAL
-        and sale.external_order_type == ExternalOrderType.DELIVERY
-    ):
-        fee = sale.delivery_fee or Decimal("0")
-        lines.append(_line(f"أجرة التوصيل: {format_money_plain(fee)} د.ل"))
-        if receipt_show_payment_breakdown and receipt_amount_customer_total_display:
-            cust_total = receipt_amount_customer_total_display
+    if not is_prebill:
+        total_label = "الإجمالي"
+        if (
+            sale.context_type == SaleContext.EXTERNAL
+            and sale.external_order_type == ExternalOrderType.DELIVERY
+        ):
+            total_label = "قيمة الطلب"
+        if receipt_show_payment_breakdown:
+            inv = receipt_invoice_total_display or format_money_plain(sale.total)
+            disc = receipt_loyalty_discount_display or "0"
+            paid = receipt_amount_paid_display or "0"
+            lines.append(_line(f"{total_label}: {inv} د.ل"))
+            lines.append(_line(f"خصم نقاط ولاء: -{disc} د.ل"))
+            lines.append(_line(f"المدفوع: {paid} د.ل"))
         else:
-            cust_total = format_money_plain(sale.total + fee)
-        lines.append(_line(f"الاجمالي على الزبون: {cust_total} د.ل"))
-    pay_line = None
-    if payment_method_name:
-        pay_line = f"طريقة الدفع: {payment_method_name}"
-    elif not is_prebill and sale.context_type == SaleContext.ROOM:
-        pay_line = (
-            "على حساب الشقة"
-            + (f" {room_hint}" if room_hint else "")
-            + " — يُحصَّل لاحقاً"
-        )
-    if pay_line:
-        lines.append(_line(pay_line))
-    if loyalty_show_earned or (
-        loyalty_show_footer and (loyalty_points_display or "0") not in ("0", "")
-    ):
-        redeemed = loyalty_points_redeemed_display or "0"
-        if redeemed not in ("0", "") and not receipt_show_payment_breakdown:
-            dinar = loyalty_redeem_dinar_display or "0"
-            lines.append(
-                _line(f"خصم نقاط: {redeemed} (-{dinar} د.ل)")
+            lines.append(_line(f"{total_label}: {format_money_plain(sale.total)} د.ل"))
+        if (
+            sale.context_type == SaleContext.EXTERNAL
+            and sale.external_order_type == ExternalOrderType.DELIVERY
+        ):
+            fee = sale.delivery_fee or Decimal("0")
+            lines.append(_line(f"أجرة التوصيل: {format_money_plain(fee)} د.ل"))
+            if receipt_show_payment_breakdown and receipt_amount_customer_total_display:
+                cust_total = receipt_amount_customer_total_display
+            else:
+                cust_total = format_money_plain(sale.total + fee)
+            lines.append(_line(f"الاجمالي على الزبون: {cust_total} د.ل"))
+    if not is_prebill:
+        pay_line = None
+        if payment_method_name:
+            pay_line = f"طريقة الدفع: {payment_method_name}"
+        elif sale.context_type == SaleContext.ROOM:
+            pay_line = (
+                "على حساب الشقة"
+                + (f" {room_hint}" if room_hint else "")
+                + " — يُحصَّل لاحقاً"
             )
-        earned = loyalty_points_display if loyalty_points_display is not None else "0"
-        earned_dinar = loyalty_points_earned_dinar_display or "0"
-        lines.append(_line(f"نقاط مكتسبة: {earned} نقطة ({earned_dinar} د.ل)"))
-    elif loyalty_points_display is not None and loyalty_points_display not in ("0", ""):
-        lines.append(_line(f"النقاط المكتسبة: {loyalty_points_display}"))
+        if pay_line:
+            lines.append(_line(pay_line))
+        if loyalty_show_earned or (
+            loyalty_show_footer and (loyalty_points_display or "0") not in ("0", "")
+        ):
+            redeemed = loyalty_points_redeemed_display or "0"
+            if redeemed not in ("0", "") and not receipt_show_payment_breakdown:
+                dinar = loyalty_redeem_dinar_display or "0"
+                lines.append(
+                    _line(f"خصم نقاط: {redeemed} (-{dinar} د.ل)")
+                )
+            earned = loyalty_points_display if loyalty_points_display is not None else "0"
+            earned_dinar = loyalty_points_earned_dinar_display or "0"
+            lines.append(_line(f"نقاط مكتسبة: {earned} نقطة ({earned_dinar} د.ل)"))
+        elif loyalty_points_display is not None and loyalty_points_display not in ("0", ""):
+            lines.append(_line(f"النقاط المكتسبة: {loyalty_points_display}"))
     if is_prebill:
-        lines.append(_line("(غير مدفوع)"))
+        lines.append(_line("(للتنفيذ — بلا أسعار)"))
     elif sale.context_type == SaleContext.ROOM:
         lines.append("")
         lines.append(_line("الاسم: _________________________________"))

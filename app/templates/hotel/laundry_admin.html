@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}إدارة أصناف المغسلة{% endblock %}
+{% block body %}
+<div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;justify-content:space-between;margin-bottom:0.85rem">
+  <div>
+    <h1 style="margin:0">أصناف المغسلة</h1>
+    <p class="muted" style="margin:0.25rem 0 0;font-size:0.9rem">
+      عرّف الصنف مرة واحدة مع أسعار عادية ومستعجلة لكل خيار: غسيل، مكوى، غسيل ومكوى.
+      اترك سعر المستعجل فارغاً إن لم يتوفر هذا الخيار مستعجلاً.
+    </p>
+  </div>
+  <div style="display:flex;gap:0.4rem;flex-wrap:wrap">
+    {% if can_pos %}<a class="btn btn-primary" href="/laundry">فتح جلسة المغسلة</a>{% endif %}
+    <a class="btn" href="/admin/hotel/settings">إعدادات الفندق</a>
+  </div>
+</div>
+
+{% if error %}<div class="alert" style="background:#fef2f2;border-color:#fca5a5;color:#991b1b">{{ error }}</div>{% endif %}
+{% if saved %}<div class="alert" style="background:#ecfdf5;border-color:#86efac;color:#065f46">تم الحفظ ✓</div>{% endif %}
+
+<div class="card card--wide" style="margin-bottom:1rem">
+  <h2 style="margin-top:0;font-size:1.05rem">إضافة صنف</h2>
+  <form method="post" action="/admin/hotel/laundry/save" enctype="multipart/form-data" style="display:grid;gap:0.75rem">
+    <div style="display:flex;flex-wrap:wrap;gap:0.65rem;align-items:end">
+      <label style="flex:1 1 12rem">الاسم *
+        <input name="name_ar" placeholder="مثال: قميص" required />
+      </label>
+      <label>الترتيب
+        <input name="sort_order" type="number" value="0" style="width:5rem" />
+      </label>
+      <label>أيقونة / صورة
+        <input name="icon" type="file" accept="image/jpeg,image/png,image/webp" />
+      </label>
+    </div>
+    <div style="overflow-x:auto">
+      <table style="width:100%;min-width:32rem;font-size:0.9rem">
+        <thead>
+          <tr>
+            <th></th>
+            <th>غسيل</th>
+            <th>مكوى</th>
+            <th>غسيل ومكوى</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>عادي</strong></td>
+            <td><input name="price_wash" type="number" step="0.001" min="0" placeholder="—" style="width:100%" /></td>
+            <td><input name="price_press" type="number" step="0.001" min="0" placeholder="—" style="width:100%" /></td>
+            <td><input name="price_wash_press" type="number" step="0.001" min="0" placeholder="—" style="width:100%" /></td>
+          </tr>
+          <tr>
+            <td><strong>مستعجل</strong></td>
+            <td><input name="price_wash_express" type="number" step="0.001" min="0" placeholder="—" style="width:100%" /></td>
+            <td><input name="price_press_express" type="number" step="0.001" min="0" placeholder="—" style="width:100%" /></td>
+            <td><input name="price_wash_press_express" type="number" step="0.001" min="0" placeholder="—" style="width:100%" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <button class="btn btn-primary" type="submit">إضافة</button>
+      <p class="muted" style="font-size:0.82rem;margin:0.5rem 0 0">سعر عادي واحد على الأقل مطلوب. المستعجل اختياري لكل خيار له سعر عادي.</p>
+    </div>
+  </form>
+</div>
+
+{% if rows %}
+<table>
+  <thead>
+    <tr>
+      <th>الأيقونة</th>
+      <th>الاسم</th>
+      <th>الأسعار (عادي / مستعجل)</th>
+      <th>الترتيب</th>
+      <th>الحالة</th>
+      <th>إجراء</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for row in rows %}
+  {% set s = row.item %}
+  <tr{% if not s.is_active %} style="opacity:0.72;background:#f9fafb"{% endif %}>
+    <td>
+      {% if row.icon_url %}
+      <img src="{{ row.icon_url }}" alt="" style="width:44px;height:44px;object-fit:contain;border-radius:8px;background:#f8fafc" />
+      {% else %}<span class="muted">—</span>{% endif %}
+    </td>
+    <td><strong>{{ s.name_ar }}</strong></td>
+    <td style="font-size:0.88rem">
+      {% for o in row.options %}
+      <div>
+        {{ o.label }}:
+        <strong>{{ '%.3f'|format(o.price) }}</strong>
+        {% set xp = o.get('express_price') if o is mapping else o.express_price %}
+        {% if xp is not none %}
+        · مستعجل <strong style="color:#b45309">{{ '%.3f'|format(xp) }}</strong>
+        {% else %}
+        <span class="muted">· بدون مستعجل</span>
+        {% endif %}
+        د.ل
+      </div>
+      {% else %}<span class="muted">لا أسعار</span>{% endfor %}
+    </td>
+    <td>{{ s.sort_order }}</td>
+    <td>{% if s.is_active %}<span class="hotel-badge hotel-badge--ok">متاح</span>{% else %}<span class="hotel-badge hotel-badge--muted">معطّل</span>{% endif %}</td>
+    <td>
+      <div style="display:flex;flex-wrap:wrap;gap:0.35rem">
+        <details>
+          <summary class="btn" style="cursor:pointer;display:inline-block">تعديل</summary>
+          <form method="post" action="/admin/hotel/laundry/save" enctype="multipart/form-data" style="margin-top:0.5rem;display:flex;flex-direction:column;gap:0.4rem;min-width:280px">
+            <input type="hidden" name="item_id" value="{{ s.id }}" />
+            <input name="name_ar" value="{{ s.name_ar }}" required />
+            <fieldset style="border:1px solid #e2e8f0;border-radius:8px;padding:0.5rem;margin:0">
+              <legend style="font-size:0.82rem;padding:0 0.25rem">عادي</legend>
+              <label>غسيل <input name="price_wash" type="number" step="0.001" min="0" value="{{ s.price_wash if s.price_wash is not none else '' }}" /></label>
+              <label>مكوى <input name="price_press" type="number" step="0.001" min="0" value="{{ s.price_press if s.price_press is not none else '' }}" /></label>
+              <label>غسيل ومكوى <input name="price_wash_press" type="number" step="0.001" min="0" value="{{ s.price_wash_press if s.price_wash_press is not none else '' }}" /></label>
+            </fieldset>
+            <fieldset style="border:1px solid #fde68a;border-radius:8px;padding:0.5rem;margin:0;background:#fffbeb">
+              <legend style="font-size:0.82rem;padding:0 0.25rem;color:#92400e">مستعجل</legend>
+              <label>غسيل <input name="price_wash_express" type="number" step="0.001" min="0" value="{{ s.price_wash_express if s.price_wash_express is not none else '' }}" /></label>
+              <label>مكوى <input name="price_press_express" type="number" step="0.001" min="0" value="{{ s.price_press_express if s.price_press_express is not none else '' }}" /></label>
+              <label>غسيل ومكوى <input name="price_wash_press_express" type="number" step="0.001" min="0" value="{{ s.price_wash_press_express if s.price_wash_press_express is not none else '' }}" /></label>
+            </fieldset>
+            <input name="sort_order" type="number" value="{{ s.sort_order }}" />
+            <label style="font-size:0.85rem"><input type="checkbox" name="is_active" value="1" {% if s.is_active %}checked{% endif %} /> متاح</label>
+            <label style="font-size:0.85rem">أيقونة جديدة <input name="icon" type="file" accept="image/jpeg,image/png,image/webp" /></label>
+            {% if s.icon_filename %}
+            <label style="font-size:0.85rem"><input type="checkbox" name="clear_icon" value="1" /> حذف الأيقونة الحالية</label>
+            {% endif %}
+            <button class="btn btn-primary" type="submit">حفظ</button>
+          </form>
+        </details>
+        <form method="post" action="/admin/hotel/laundry/{{ s.id }}/toggle">
+          <input type="hidden" name="active" value="{% if s.is_active %}0{% else %}1{% endif %}" />
+          <button class="btn" type="submit">{% if s.is_active %}تعطيل{% else %}تفعيل{% endif %}</button>
+        </form>
+        <form method="post" action="/admin/hotel/laundry/{{ s.id }}/delete" onsubmit="return confirm('حذف الصنف؟');">
+          <button class="btn" type="submit" style="color:#b91c1c">حذف</button>
+        </form>
+      </div>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">لا توجد أصناف بعد.</p>
+{% endif %}
+{% endblock %}

@@ -121,7 +121,11 @@ def emit_referral_first_order_completed(
     referrer_points: Decimal,
     buyer_points: Decimal,
 ) -> None:
-    from modules.customers.service import format_money_plain, points_to_dinars
+    from modules.customers.service import (
+        format_loyalty_points_display,
+        format_money_plain,
+        points_to_dinars,
+    )
 
     buyer_pts_val = format_money_plain(points_to_dinars(db, buyer_points))
     own_code = (buyer.referral_code or "").strip()
@@ -130,6 +134,8 @@ def emit_referral_first_order_completed(
         referral_share_block = (
             f"🎁 كود إحالتك للمشاركة مع أصدقائك: {own_code}\n\n"
         )
+    ref_pts = format_loyalty_points_display(referrer_points)
+    buy_pts = format_loyalty_points_display(buyer_points)
     emit_event_safe(
         db,
         event_key=REFERRAL_FIRST_ORDER,
@@ -147,14 +153,14 @@ def emit_referral_first_order_completed(
             "referrer_phone": referrer.phone or "",
             "customer_name": buyer.name or "",
             "phone": buyer.phone or "",
-            "referrer_points": f"{referrer_points:.0f}",
-            "buyer_points": f"{buyer_points:.0f}",
+            "referrer_points": ref_pts,
+            "buyer_points": buy_pts,
             "buyer_points_value": buyer_pts_val,
-            "points": f"{buyer_points:.0f}",
+            "points": buy_pts,
             "points_value": buyer_pts_val,
             "message": (
                 f"إحالة ناجحة! فاتورة #{sale_id}\n"
-                f"المُحيل: +{referrer_points:.0f} نقطة — المشتري: +{buyer_points:.0f} نقطة"
+                f"المُحيل: +{ref_pts} نقطة — المشتري: +{buy_pts} نقطة"
             ),
         },
     )
@@ -171,9 +177,14 @@ def emit_referral_referrer_rewarded(
 ) -> None:
     if referrer_points <= 0:
         return
-    from modules.customers.service import format_money_plain, points_to_dinars
+    from modules.customers.service import (
+        format_loyalty_points_display,
+        format_money_plain,
+        points_to_dinars,
+    )
 
     pts_val = format_money_plain(points_to_dinars(db, referrer_points))
+    pts = format_loyalty_points_display(referrer_points)
     emit_event_safe(
         db,
         event_key=REFERRAL_REFERRER_REWARDED,
@@ -188,8 +199,8 @@ def emit_referral_referrer_rewarded(
             "phone": referrer.phone or "",
             "buyer_name": buyer.name or "",
             "referral_code": referral_code,
-            "referrer_points": f"{referrer_points:.0f}",
-            "points": f"{referrer_points:.0f}",
+            "referrer_points": pts,
+            "points": pts,
             "points_value": pts_val,
             "sale_id": sale_id,
             "order_id": sale_id,
@@ -198,6 +209,8 @@ def emit_referral_referrer_rewarded(
 
 
 def emit_loyalty_account_created(db: Session, customer: Customer) -> None:
+    from modules.customers.service import format_loyalty_points_display
+
     emit_event_safe(
         db,
         event_key=LOYALTY_ACCOUNT_CREATED,
@@ -207,7 +220,7 @@ def emit_loyalty_account_created(db: Session, customer: Customer) -> None:
             "customer_id": customer.id,
             "customer_name": customer.name or "",
             "phone": customer.phone or "",
-            "balance": f"{Decimal(customer.points_balance or 0):.0f}",
+            "balance": format_loyalty_points_display(customer.points_balance or 0),
         },
     )
 

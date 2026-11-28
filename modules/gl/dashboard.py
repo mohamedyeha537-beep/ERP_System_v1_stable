@@ -49,11 +49,21 @@ def _card_kind(acc: GlAccount) -> str:
     return "asset"
 
 
-def gl_dashboard_treasury_cards(db: Session, domain=None) -> list[GlDashboardCard]:
+def gl_dashboard_treasury_cards(
+    db: Session,
+    domain=None,
+    *,
+    include_owner_equity: bool = True,
+) -> list[GlDashboardCard]:
     """خزائن النقد = رصيد أسلوب الدفع نفسه المستخدم في التحويل. الذمم من GL."""
     from modules.gl.domain import filter_gl_accounts
+    from modules.payments.models import (
+        OWNER_EQUITY_GL_BANK_CODE,
+        OWNER_EQUITY_GL_CASH_CODE,
+    )
     from modules.payments.service import (
         ensure_hotel_treasury_payment_methods,
+        is_owner_equity_payment_method,
         list_payment_methods_for_dashboard,
         payment_method_balances_map,
     )
@@ -63,6 +73,13 @@ def gl_dashboard_treasury_cards(db: Session, domain=None) -> list[GlDashboardCar
         return []
     ensure_main_treasury_payment_methods(db)
     ensure_hotel_treasury_payment_methods(db)
+    from modules.payments.shift_handoff_service import (
+        ensure_cashier_collection_wallets_on_dashboard,
+        is_pos_cashier_collection_wallet,
+    )
+
+    ensure_cashier_collection_wallets_on_dashboard(db)
+    owner_codes = frozenset({OWNER_EQUITY_GL_CASH_CODE, OWNER_EQUITY_GL_BANK_CODE})
     headers = header_account_ids(db)
     pm_balances = payment_method_balances_map(db)
     pm_to_gl: dict[int, GlAccount] = {}
@@ -75,14 +92,28 @@ def gl_dashboard_treasury_cards(db: Session, domain=None) -> list[GlDashboardCar
     cards: list[GlDashboardCard] = []
     seen_pm: set[int] = set()
     for pm in list_payment_methods_for_dashboard(db, only_active=True, domain=domain):
+        if not include_owner_equity and is_owner_equity_payment_method(pm):
+            continue
         seen_pm.add(int(pm.id))
         gl = pm_to_gl.get(int(pm.id))
         kind = "bank" if pm.kind.value == "BANK" else "cash"
+        if gl is not None:
+            label = str(gl.name_ar)
+            code = str(gl.code)
+            account_id = int(gl.id)
+        elif is_pos_cashier_collection_wallet(pm):
+            label = f"{pm.name_ar} (قبض الكاشير)"
+            code = ""
+            account_id = 0
+        else:
+            label = str(pm.name_ar)
+            code = ""
+            account_id = 0
         cards.append(
             GlDashboardCard(
-                account_id=int(gl.id) if gl is not None else 0,
-                code=str(gl.code) if gl is not None else "",
-                name_ar=str(gl.name_ar) if gl is not None else str(pm.name_ar),
+                account_id=account_id,
+                code=code,
+                name_ar=label,
                 card_kind=kind,
                 balance=Decimal(str(pm_balances.get(int(pm.id), _ZERO))).quantize(
                     Decimal("0.001")
@@ -108,6 +139,8 @@ def gl_dashboard_treasury_cards(db: Session, domain=None) -> list[GlDashboardCar
     gl_bals = display_balances_map(db, account_balances_map(db, domain=None))
     for acc in accounts:
         if acc.id in headers or is_header_account(db, int(acc.id)):
+            continue
+        if not include_owner_equity and str(acc.code or "") in owner_codes:
             continue
         kind = _card_kind(acc)
         if kind in ("cash", "bank"):

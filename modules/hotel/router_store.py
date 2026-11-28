@@ -25,6 +25,7 @@ from modules.hotel.store_service import (
     StoreError,
     create_online_booking_request,
     get_store_room,
+    guest_room_description,
     list_store_rooms,
     quote_stay,
     room_media_gallery,
@@ -60,6 +61,8 @@ def _store_ctx(
     *,
     page_path: str = "/suites",
     page_title: str | None = None,
+    entity_type: str | None = None,
+    entity_id: int | None = None,
     **extra,
 ):
     brand = get_hotel_store_branding(db)
@@ -77,6 +80,8 @@ def _store_ctx(
             page_path=page_path,
             page_title=page_title,
             default_title=f"{brand['store_name']} — حجز الشقق",
+            entity_type=entity_type,
+            entity_id=entity_id,
         )
     except Exception:  # noqa: BLE001
         web_mkt = None
@@ -229,8 +234,11 @@ def suites_room_detail(
             db,
             page_path=f"/suites/room/{room_id}",
             page_title=f"{room_label} — حجز شقة",
+            entity_type="hotel_room",
+            entity_id=int(room_id),
             room=room,
             gallery=room_media_gallery(room),
+            guest_description=guest_room_description(room),
             check_in=ci,
             check_out=co,
             quote=quote,

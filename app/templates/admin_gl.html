@@ -163,7 +163,7 @@
       <label class="muted" style="font-size:0.8rem;display:block">المحفظة</label>
       <select name="payment_method_id" required>
         {% for pm in unmapped_methods %}
-        <option value="{{ pm.id }}">{{ pos_wallet_label(pm) }}</option>
+        <option value="{{ pm.id }}">{{ pos_wallet_option_label(pm) }}</option>
         {% endfor %}
       </select>
     </div>

@@ -766,9 +766,10 @@ def inventory_snapshot(
 
 
 def inventory_value(db: Session, warehouse_id: int | None = None) -> Decimal:
-    """قيمة المخزون = Σ(الكمية × متوسط التكلفة). بدون warehouse_id: كل المخازن."""
+    """قيمة المخزون = Σ(الكمية × متوسط التكلفة). تجميع حركات واحد — بدون N+1."""
     from modules.catalog.models import Product, ProductKind
-    from modules.inventory.service import get_balance, list_warehouses, resolve_warehouse_id
+    from modules.inventory.service import list_warehouses, resolve_warehouse_id
+    from modules.inventory.models import StockMovement
 
     avg_costs = avg_unit_cost_per_product(db)
     products = list(
@@ -789,11 +790,26 @@ def inventory_value(db: Session, warehouse_id: int | None = None) -> Decimal:
         warehouse_ids = [resolve_warehouse_id(db, warehouse_id)]
     else:
         warehouse_ids = [w.id for w in list_warehouses(db)]
+    if not warehouse_ids or not products:
+        return Decimal("0.000")
+    sums = db.execute(
+        select(
+            StockMovement.product_id,
+            StockMovement.warehouse_id,
+            func.coalesce(func.sum(StockMovement.quantity), 0),
+        )
+        .where(StockMovement.warehouse_id.in_(warehouse_ids))
+        .group_by(StockMovement.product_id, StockMovement.warehouse_id)
+    ).all()
+    qty_map = {
+        (int(pid), int(wid)): Decimal(str(qty or 0)) for pid, wid, qty in sums
+    }
     val = Decimal("0")
-    for p in products:
-        unit_cost = avg_costs.get(p.id, Decimal("0"))
-        for wid in warehouse_ids:
-            val += get_balance(db, p.id, wid) * unit_cost
+    product_ids = {int(p.id) for p in products}
+    for (pid, wid), qty in qty_map.items():
+        if pid not in product_ids:
+            continue
+        val += qty * avg_costs.get(pid, Decimal("0"))
     return val.quantize(Decimal("0.001"))
 
 

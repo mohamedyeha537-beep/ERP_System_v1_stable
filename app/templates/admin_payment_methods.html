@@ -18,7 +18,7 @@
   <strong>نقطة البيع</strong> (قبض زبائن) ·
   <strong>استلام تحويلات</strong> (تغذية من حساب آخر) ·
   <strong>صرف وتحويل صادر</strong> (شراء، مصروف، إرسال لحساب آخر).
-  حساب المالك يستقبل السحوبات ويُصرف منه الإيداعات دون ظهور في نقطة البيع.
+  حسابا المالك (كاش ومصرف) يستقبلان السحوبات ويُصرف منهما الإيداعات دون ظهور في نقطة البيع.
   {% endif %}
   <br />
   <strong>المجال:</strong> عيّن كل حساب «مطعم» أو «فندق» أو «مشترك» — موظف المطعم يرى حسابات المطعم والمشتركة فقط، وموظف الفندق يرى حسابات الفندق والمشتركة فقط.
@@ -113,7 +113,7 @@
     </thead>
     <tbody>
       {% for m in methods %}
-      {% set is_owner_acct = (m.name_ar == owner_equity_name) %}
+      {% set is_owner_acct = (m.name_ar in owner_equity_names) %}
       <tr {% if m.is_system %}style="background:#f8fafc"{% endif %}>
         <td>{{ m.id }}</td>
         <td style="vertical-align:top;padding-top:0.65rem">

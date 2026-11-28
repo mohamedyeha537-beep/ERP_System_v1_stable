@@ -79,6 +79,8 @@ def _load_purchases_with_paid(
     end: datetime | None = None,
     kind: PurchaseKind | None = None,
     domain=None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[tuple[Purchase, Decimal]]:
     from modules.platform.business_domain import purchase_domain_db_values
 
@@ -108,6 +110,8 @@ def _load_purchases_with_paid(
     domain_vals = purchase_domain_db_values(domain)
     if domain_vals is not None:
         stmt = stmt.where(Purchase.business_domain.in_(domain_vals))
+    if limit is not None:
+        stmt = stmt.offset(max(0, int(offset or 0))).limit(max(1, min(int(limit), 500)))
     rows = db.execute(stmt).all()
     return [(p, Decimal(str(paid or 0))) for p, paid in rows]
 
@@ -121,13 +125,31 @@ def build_payable_rows(
     pay_filter: str | None = None,
     only_with_balance: bool = False,
     domain=None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[PayablePurchaseRow]:
+    from modules.payments.cost_reference import is_cost_reference_purchase
+
+    # عند الترقيم مع فلاتر الحالة: حمّل نافذة أوسع ثم صفّ ثم قطّع
+    fetch_limit = None
+    fetch_offset = 0
+    if limit is not None and (pay_filter in (None, "all") and not only_with_balance):
+        fetch_limit = max(1, min(int(limit), 100))
+        fetch_offset = max(0, int(offset or 0))
+    elif limit is not None:
+        fetch_limit = min(2000, max(int(limit) * 20, 200))
+        fetch_offset = 0
+
     out: list[PayablePurchaseRow] = []
     for purchase, paid_raw in _load_purchases_with_paid(
-        db, start=start, end=end, kind=kind, domain=domain
+        db,
+        start=start,
+        end=end,
+        kind=kind,
+        domain=domain,
+        limit=fetch_limit,
+        offset=fetch_offset,
     ):
-        from modules.payments.cost_reference import is_cost_reference_purchase
-
         if is_cost_reference_purchase(purchase):
             continue
         total = Decimal(str(purchase.amount or 0)).quantize(Decimal("0.001"))
@@ -162,32 +184,85 @@ def build_payable_rows(
                 wallet_label=_wallet_label(purchase, paid),
             )
         )
+
+    if limit is not None and not (
+        pay_filter in (None, "all") and not only_with_balance
+    ):
+        off = max(0, int(offset or 0))
+        lim = max(1, min(int(limit), 100))
+        return out[off : off + lim]
     return out
+
+
+def count_payable_rows(
+    db: Session,
+    *,
+    kind: PurchaseKind | None = PurchaseKind.INVENTORY,
+    pay_filter: str | None = None,
+    only_with_balance: bool = False,
+    domain=None,
+) -> int:
+    return len(
+        build_payable_rows(
+            db,
+            kind=kind,
+            pay_filter=pay_filter,
+            only_with_balance=only_with_balance,
+            domain=domain,
+        )
+    )
 
 
 def payables_summary(
     db: Session, kind: PurchaseKind | None = PurchaseKind.INVENTORY, domain=None
 ) -> PayablesSummary:
-    rows = build_payable_rows(db, kind=kind, domain=domain)
+    from modules.payments.cost_reference import is_cost_reference_purchase
+    from modules.platform.business_domain import purchase_domain_db_values
+
+    paid_sq = (
+        select(
+            PurchasePayment.purchase_id.label("purchase_id"),
+            func.coalesce(func.sum(PurchasePayment.amount), 0).label("paid"),
+        )
+        .group_by(PurchasePayment.purchase_id)
+        .subquery()
+    )
+    stmt = select(
+        Purchase,
+        func.coalesce(paid_sq.c.paid, 0),
+    ).outerjoin(paid_sq, paid_sq.c.purchase_id == Purchase.id)
+    if kind is not None:
+        stmt = stmt.where(Purchase.kind == kind)
+    domain_vals = purchase_domain_db_values(domain)
+    if domain_vals is not None:
+        stmt = stmt.where(Purchase.business_domain.in_(domain_vals))
+
     total = Decimal("0")
-    with_bal = 0
-    unpaid = partial = paid = 0
-    for r in rows:
-        if r.outstanding > 0:
-            total += r.outstanding
+    with_bal = unpaid = partial = paid_n = 0
+    for purchase, paid_raw in db.execute(stmt).all():
+        if is_cost_reference_purchase(purchase):
+            continue
+        inv = Decimal(str(purchase.amount or 0)).quantize(Decimal("0.001"))
+        paid = Decimal(str(paid_raw or 0)).quantize(Decimal("0.001"))
+        outstanding = (inv - paid).quantize(Decimal("0.001"))
+        if outstanding < 0:
+            outstanding = Decimal("0")
+        status = _classify_pay_status(inv, paid, outstanding)
+        if outstanding > 0:
+            total += outstanding
             with_bal += 1
-        if r.pay_status == PurchasePayStatus.UNPAID:
+        if status == PurchasePayStatus.UNPAID:
             unpaid += 1
-        elif r.pay_status == PurchasePayStatus.PARTIAL:
+        elif status == PurchasePayStatus.PARTIAL:
             partial += 1
         else:
-            paid += 1
+            paid_n += 1
     return PayablesSummary(
         total_outstanding=total.quantize(Decimal("0.001")),
         invoice_count_with_balance=with_bal,
         unpaid_count=unpaid,
         partial_count=partial,
-        paid_count=paid,
+        paid_count=paid_n,
     )
 
 

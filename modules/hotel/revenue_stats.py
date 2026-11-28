@@ -152,8 +152,13 @@ def hotel_collections_detail(
     end: datetime,
     *,
     hotel_shift_id: int | None = None,
+    include_untagged: bool = True,
 ) -> tuple[list[HotelCollectionRow], HotelCollectionsSummary]:
-    """سجل تحصيلات ومرتجعات الحجز للفترة (أو لجلسة استقبال محددة)."""
+    """سجل تحصيلات ومرتجعات الحجز للفترة (أو لجلسة استقبال محددة).
+
+    ``include_untagged=False``: فقط الحركات ذات ``hotel_shift_id`` المطابق
+    (لإقفال الدرج — بدون دمج كل دفعات النظام غير الموسومة في النافذة).
+    """
     from modules.authz.models import User
     from modules.hr.models import Employee
     from modules.payments.models import PaymentMethod
@@ -167,27 +172,34 @@ def hotel_collections_detail(
         HotelBookingPaymentRefund.created_at < end,
     ]
     if hotel_shift_id is not None:
-        # حركات مربوطة بالجلسة + توافق للبيانات القديمة داخل نافذة الوقت
-        pay_filters = [
-            (
-                (HotelBookingPayment.hotel_shift_id == hotel_shift_id)
-                | (
-                    HotelBookingPayment.hotel_shift_id.is_(None)
-                    & (HotelBookingPayment.created_at >= start)
-                    & (HotelBookingPayment.created_at < end)
+        if include_untagged:
+            # تقارير عامة: مربوطة بالجلسة + قديمة بلا وسم داخل النافذة
+            pay_filters = [
+                (
+                    (HotelBookingPayment.hotel_shift_id == hotel_shift_id)
+                    | (
+                        HotelBookingPayment.hotel_shift_id.is_(None)
+                        & (HotelBookingPayment.created_at >= start)
+                        & (HotelBookingPayment.created_at < end)
+                    )
                 )
-            )
-        ]
-        refund_filters = [
-            (
-                (HotelBookingPaymentRefund.hotel_shift_id == hotel_shift_id)
-                | (
-                    HotelBookingPaymentRefund.hotel_shift_id.is_(None)
-                    & (HotelBookingPaymentRefund.created_at >= start)
-                    & (HotelBookingPaymentRefund.created_at < end)
+            ]
+            refund_filters = [
+                (
+                    (HotelBookingPaymentRefund.hotel_shift_id == hotel_shift_id)
+                    | (
+                        HotelBookingPaymentRefund.hotel_shift_id.is_(None)
+                        & (HotelBookingPaymentRefund.created_at >= start)
+                        & (HotelBookingPaymentRefund.created_at < end)
+                    )
                 )
-            )
-        ]
+            ]
+        else:
+            # إقفال الدرج: فقط ما وُسم بهذه الجلسة
+            pay_filters = [HotelBookingPayment.hotel_shift_id == hotel_shift_id]
+            refund_filters = [
+                HotelBookingPaymentRefund.hotel_shift_id == hotel_shift_id
+            ]
 
     pay_rows = db.execute(
         select(

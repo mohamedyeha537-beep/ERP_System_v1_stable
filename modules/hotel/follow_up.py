@@ -13,16 +13,20 @@ from modules.hotel.booking_service import BookingError
 
 
 def clear_claim_wa_if_settled(db: Session, booking: HotelBooking) -> bool:
-    """يوقف مطالبات الواتساب عند تصفير رصيد الحجز. يعيد True إن تغيّر شيء."""
-    from modules.hotel.folio import booking_balance_due
+    """يوقف مطالبات الواتساب عند تصفير رصيد جهة الإشعار أو بعد المغادرة."""
+    from modules.hotel.folio import claimable_whatsapp_due
 
     if not getattr(booking, "claim_wa_until_paid", False):
         return False
-    balance = booking_balance_due(db, booking.id)
+    st = getattr(booking.booking_status, "value", booking.booking_status)
+    if str(st or "").strip().upper() != BookingStatus.CHECKED_IN.value:
+        booking.claim_wa_until_paid = False
+        booking.follow_up_at = None
+        return True
+    balance = claimable_whatsapp_due(db, booking)
     if balance > Decimal("0.001"):
         return False
     booking.claim_wa_until_paid = False
-    # نبقي follow_up_at إن وُجد كتذكير داخلي فقط — أو نمسحه عند السداد الكامل
     booking.follow_up_at = None
     return True
 
@@ -36,23 +40,23 @@ def mark_stay_debt_watch(
     clear: bool = False,
 ) -> HotelBooking:
     """
-    تتبّع دين أثناء الإقامة — يظهر دائماً في الذمم / الشارات حتى السداد.
+    تتبّع مستحق أثناء الإقامة — يظهر دائماً في الذمم / الشارات حتى السداد.
     لا يتطلب مغادرة؛ يعتمد على رصيد الفوليو الحالي.
     """
-    from modules.hotel.folio import booking_balance_due
+    from modules.hotel.folio import party_claimable_due
     from modules.hotel.nav_badges import invalidate_hotel_nav_badges
 
     booking = db.get(HotelBooking, booking_id)
     if booking is None:
         raise BookingError("الحجز غير موجود.")
     if getattr(booking, "record_kind", None) == RecordKind.QUOTATION:
-        raise BookingError("لا يُتتبّع دين على عرض سعر.")
+        raise BookingError("لا يُتتبّع مستحق على عرض سعر.")
     if booking.booking_status not in (
         BookingStatus.CHECKED_IN,
         BookingStatus.CONFIRMED,
         BookingStatus.PENDING,
     ):
-        raise BookingError("تتبّع الدين أثناء الإقامة للحجوزات النشطة فقط.")
+        raise BookingError("تتبّع المستحق أثناء الإقامة للحجوزات النشطة فقط.")
 
     if clear:
         booking.claim_wa_until_paid = False
@@ -73,9 +77,9 @@ def mark_stay_debt_watch(
         db.flush()
         return booking
 
-    balance = booking_balance_due(db, booking.id)
+    balance = party_claimable_due(db, booking)
     if balance <= Decimal("0.001"):
-        raise BookingError("لا يوجد متبقٍ على الحساب لتسجيله كدين.")
+        raise BookingError("لا يوجد متبقٍ على الحساب لتسجيله كمستحق.")
 
     today = date.today()
     try:
@@ -90,7 +94,7 @@ def mark_stay_debt_watch(
     cleaned = (note or "").strip() or booking.follow_up_note
     if not cleaned:
         cleaned = (
-            f"دين أثناء الإقامة — متبقي {balance.quantize(Decimal('0.001'))} د.ل "
+            f"مستحق أثناء الإقامة — متبقي {balance.quantize(Decimal('0.001'))} د.ل "
             "— مطالبة حتى التحصيل"
         )
     booking.follow_up_note = cleaned
@@ -138,9 +142,14 @@ def set_booking_follow_up(
         return booking
 
     if claim_wa_until_paid:
-        from modules.hotel.folio import booking_balance_due
+        from modules.hotel.folio import claimable_whatsapp_due
 
-        if booking_balance_due(db, booking.id) <= Decimal("0.001"):
+        st = getattr(booking.booking_status, "value", booking.booking_status)
+        if str(st) != BookingStatus.CHECKED_IN.value:
+            raise BookingError(
+                "تتبّع مطالبة واتساب للمسكنين فقط — المغادر يُحصَّل من الذمم دون رسائل."
+            )
+        if claimable_whatsapp_due(db, booking) <= Decimal("0.001"):
             raise BookingError("لا يوجد متبقٍ على الحساب — لا حاجة لمطالبة واتساب.")
         phone = (booking.guest_phone or "").strip()
         if not phone and booking.guest_type and booking.guest_type.value == "COMPANY":
@@ -177,9 +186,15 @@ def send_booking_claim_whatsapp(
     booking = db.get(HotelBooking, booking_id)
     if booking is None:
         raise BookingError("الحجز غير موجود.")
-    from modules.hotel.folio import booking_balance_due
+    st = getattr(booking.booking_status, "value", booking.booking_status)
+    if str(st) != BookingStatus.CHECKED_IN.value:
+        raise BookingError(
+            "لا تُرسل مطالبة واتساب بعد المغادرة أو لغير المسكنين — "
+            "استخدم قائمة الذمم للتحصيل."
+        )
+    from modules.hotel.folio import claimable_whatsapp_due
 
-    balance = booking_balance_due(db, booking.id)
+    balance = claimable_whatsapp_due(db, booking)
     if balance <= Decimal("0.001"):
         clear_claim_wa_if_settled(db, booking)
         raise BookingError("الحساب مسدّد — لا متبقٍ للمطالبة.")

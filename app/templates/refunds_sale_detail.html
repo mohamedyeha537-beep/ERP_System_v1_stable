@@ -102,11 +102,13 @@
             {% endif %}
           </td>
           <td style="vertical-align:middle">
-            {% if row.remaining_qty > 0 %}
+            {% if row.remaining_qty > 0 and can_override|default(false) %}
             <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.88rem;white-space:nowrap">
               <input type="checkbox" name="skip_restock_{{ row.sale_line.id }}" value="1" />
               <span class="muted">بدون عودة للمخزن (مطهى / هالك)</span>
             </label>
+            {% elif row.remaining_qty > 0 %}
+            <span class="muted" style="font-size:0.82rem">يُعاد للمخزن تلقائياً</span>
             {% else %}
             <span class="muted">—</span>
             {% endif %}
@@ -130,14 +132,14 @@
     <div class="card" style="margin-top:1rem;background:#f8fafc">
       <h3 style="margin-top:0">المعالجة المالية</h3>
       {% if summary.room_charge %}
-      <p class="muted" style="margin:0">هذه الفاتورة غير مسددة وتخص غرفة. سيتم تخفيض رصيد الغرفة فقط.</p>
+      <p class="muted" style="margin:0">هذه الفاتورة غير مسددة وتخص شقة. سيتم تخفيض رصيد الشقة فقط.</p>
       {% elif summary.payments %}
       {% set original_method = summary.payments[0].method if summary.payments and summary.payments[0].method else None %}
       {% if can_override %}
       <label class="muted" style="font-size:0.82rem;display:block;margin-bottom:0.2rem">وسيلة رد المبلغ</label>
       <select class="input" name="refund_payment_method_id" style="max-width:280px">
         {% for m in methods %}
-        <option value="{{ m.id }}" {% if original_method and original_method.id == m.id %}selected{% endif %}>{{ pos_wallet_label(m) }}</option>
+        <option value="{{ m.id }}" {% if original_method and original_method.id == m.id %}selected{% endif %}>{{ pos_wallet_option_label(m) }}</option>
         {% endfor %}
       </select>
       <p class="muted" style="margin:0.5rem 0 0">إذا اخترت وسيلة مختلفة عن الأصل، سيسجل النظام قيد تسوية بين الوسيلتين.</p>

@@ -6,10 +6,11 @@ from modules.marketing_room.pipeline import _fallback_bundle, _normalize_bundle
 
 
 def test_eight_agent_cards():
-    assert len(AGENT_CARDS) == 8
+    assert len(AGENT_CARDS) == 9
     roles = {a.role for a in AGENT_CARDS}
     assert "chief" in roles
     assert "customer_service" in roles
+    assert "campaign_manager" in roles
     cs = next(a for a in AGENT_CARDS if a.role == "customer_service")
     assert cs.external_href == "/admin/messaging/inbox"
 

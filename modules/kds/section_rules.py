@@ -1,4 +1,15 @@
-"""قواعد ربط الفئات والمنتجات بأقسام المطبخ — تلقائي للمنتجات الجديدة."""
+"""قواعد ربط الفئات والمنتجات بأقسام المطبخ — تلقائي للمنتجات الجديدة.
+
+سياسة الأقسام (للتوجيه وKDS):
+  DRINKS  مشروبات — شجرة المقهى وكل المشروبات
+  PASTA   معجنات — البيتزا والباقيت فقط
+  GRILL   مشويات — كل باقي أصناف المطعم (برجر، شوربة، مقبلات، لحوم، أسماك، باستا…)
+
+سياسة طباعة التجهيز:
+  PASTA + GRILL → تذاكر مطبخ على جهاز KDS
+  DRINKS → تذكرة تنفيذ على طابعة جهاز نقطة البيع (البار)
+  الفاتورة النهائية → عند التحصيل على طابعة الكاشير
+"""
 from __future__ import annotations
 
 import re
@@ -13,7 +24,7 @@ from modules.printing.models import KitchenSection
 if TYPE_CHECKING:
     from modules.catalog.models import Product, ProductCategory
 
-# (رمز القسم, كلمات مفتاحية في اسم الفئة — عربي)
+# الترتيب مهم: أول تطابق يفوز — PASTA قبل GRILL حتى لا تُبتلع البيتزا
 _SECTION_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "DRINKS",
@@ -34,7 +45,6 @@ _SECTION_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "مقه",
             "كافيه",
             "كافي",
-            "بار",
             "سموذي",
             "كوكتيل",
             "كوكتيلات",
@@ -55,6 +65,18 @@ _SECTION_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "PASTA",
+        (
+            "بيتزا",
+            "بيتز",
+            "باقيت",
+            "باجيت",
+            "baguette",
+            "معجنات",
+            "pizza",
+        ),
+    ),
+    (
         "GRILL",
         (
             "مشويات",
@@ -68,61 +90,48 @@ _SECTION_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "ستيك",
             "كباب",
             "كفتة",
-            "كفتة",
             "شيش",
             "تكة",
             "تكا",
-            "دجاج مشوي",
+            "دجاج",
             "فيليه",
             "ريش",
             "ضلوع",
             "مشاوي",
             "جريل",
             "grill",
-        ),
-    ),
-    (
-        "SALAD",
-        (
+            "مقبلات",
+            "شوربة",
+            "شورب",
+            "سمك",
+            "أسماك",
+            "اسماك",
             "سلط",
             "سلطة",
             "سلطات",
-            "مقبلات",
-            "مقبلات باردة",
+            "سلطه",
             "حمص",
             "تبولة",
             "فتوش",
-            "ذرة",
-            "سلطة خضر",
-            "باردة",
-            "خضار طازج",
-            "سلطه",
-        ),
-    ),
-    (
-        "PASTA",
-        (
-            "أرز",
-            "ارز",
-            "رز",
             "مكرونة",
             "مكرونه",
             "معكرونة",
             "معكرونه",
             "باستا",
-            "بيتزا",
-            "بيتز",
-            "معجنات",
             "لازانيا",
             "سباغيتي",
             "سباجيتي",
             "نودلز",
+            "أرز",
+            "ارز",
+            "رز",
             "برياني",
             "كشري",
             "مندي",
             "كبسة",
-            "رز بخاري",
-            "مكرون",
+            "مطعم",
+            "إفطار",
+            "افطار",
             "pasta",
             "rice",
         ),
@@ -141,6 +150,9 @@ def suggest_section_code(name_ar: str) -> str | None:
     name = _normalize_name(name_ar)
     if not name:
         return None
+    # لا تُعامل «سباقيتي» كباقيت (تطابق جزئي لكلمة باقيت)
+    if any(x in name for x in ("سباقيت", "سباغي", "سباجيت", "spaghetti")):
+        return "GRILL"
     for code, keywords in _SECTION_KEYWORDS:
         for kw in keywords:
             if kw in name:
@@ -181,7 +193,6 @@ def assign_category_kitchen_section(
 ) -> bool:
     """يحدّث kitchen_section_id للفئة حسب القواعد."""
     if not force and category.kitchen_section_id is not None:
-        # احترام اختيار يدوي سابق — إلا عند المزامنة الشاملة force=True
         return False
     sec_id = resolve_kitchen_section_for_category(db, category)
     if sec_id is None:
@@ -220,7 +231,6 @@ def sync_all_categories_kitchen_sections(db: Session) -> int:
 
     changed = 0
     cats = list(db.scalars(select(ProductCategory).order_by(ProductCategory.id)).all())
-    # الجذور أولاً ثم الفروع ليسهل الوراثة
     cats.sort(key=lambda c: (c.parent_id is not None, c.parent_id or 0, c.id))
     for cat in cats:
         if assign_category_kitchen_section(db, cat, force=True):
@@ -266,13 +276,13 @@ def match_menu_section_code(text: str) -> str | None:
 
 
 def section_display_name(code: str) -> str:
-    names = {c: n for n, c, _ in DEFAULT_KITCHEN_SECTIONS}
+    names = {c: n for n, c, *_ in DEFAULT_KITCHEN_SECTIONS}
     return names.get(code, code)
 
 
 def keyword_hints_for_admin() -> list[tuple[str, str, str]]:
     """للعرض في لوحة الإدارة."""
-    names = {c: n for n, c, _ in DEFAULT_KITCHEN_SECTIONS}
+    names = {c: n for n, c, *_ in DEFAULT_KITCHEN_SECTIONS}
     out: list[tuple[str, str, str]] = []
     for code, keywords in _SECTION_KEYWORDS:
         out.append((names.get(code, code), code, "، ".join(keywords[:8]) + "…"))

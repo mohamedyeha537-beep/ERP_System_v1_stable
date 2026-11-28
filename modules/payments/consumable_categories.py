@@ -13,10 +13,11 @@ SETTING_KEY = "consumable_purchase_categories_json"
 
 DEFAULT_CATEGORIES: list[dict] = [
     {"key": "tissues", "label": "مناديل وورق", "active": True},
-    {"key": "cleaners", "label": "منظفات", "active": True},
+    {"key": "cleaners", "label": "منظفات ومعطرات", "active": True},
     {"key": "office", "label": "أدوات مكتبية", "active": True},
     {"key": "kitchen", "label": "مستهلكات مطبخ", "active": True},
-    {"key": "other", "label": "أخرى", "active": True},
+    {"key": "linens", "label": "مفارش ومستلزمات غرف", "active": True},
+    {"key": "other", "label": "مستهلكات أخرى", "active": True},
 ]
 
 
@@ -38,6 +39,7 @@ def load_consumable_categories(db: Session) -> list[dict]:
     if not isinstance(data, list):
         return [dict(c) for c in DEFAULT_CATEGORIES]
     out: list[dict] = []
+    seen: set[str] = set()
     for item in data:
         if not isinstance(item, dict):
             continue
@@ -45,13 +47,24 @@ def load_consumable_categories(db: Session) -> list[dict]:
         label = str(item.get("label") or "").strip()
         if not key or not label:
             continue
+        seen.add(key)
+        # الصيانة مصروف وليست مستهلكاً — أوقف التصنيف القديم إن وُجد
+        active = bool(item.get("active", True))
+        if key == "maintenance":
+            active = False
         out.append(
             {
                 "key": key[:48],
-                "label": label[:80],
-                "active": bool(item.get("active", True)),
+                "label": label[:80] if key != "maintenance" else "صيانة (نُقلت للمصروفات — معطّل)",
+                "active": active,
             }
         )
+    # أضف التصنيفات الافتراضية الناقصة دون مسح إعدادات المستخدم
+    # (لا نُضيف «صيانة» هنا — الصيانة مصروف وليست مستهلكاً)
+    for c in DEFAULT_CATEGORIES:
+        if c["key"] not in seen:
+            out.append(dict(c))
+            seen.add(c["key"])
     return out or [dict(c) for c in DEFAULT_CATEGORIES]
 
 

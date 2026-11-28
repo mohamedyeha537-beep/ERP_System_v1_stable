@@ -374,6 +374,23 @@ def resolve_recipient(
             name = saved_name
         return ResolvedRecipient(phone=phone, name=name)
 
+    if rt in ("laundry_staff", "laundry"):
+        phone = (payload.get("laundry_phone") or payload.get("phone") or "").strip()
+        name = (
+            payload.get("laundry_staff_name") or payload.get("name") or ""
+        ).strip() or "المغسلة"
+        if not phone:
+            phone = (get_setting(db, "hotel_laundry_phone") or "").strip()
+        if not phone:
+            return None
+        from modules.messaging.phone_utils import normalize_whatsapp_phone
+
+        phone = normalize_whatsapp_phone(phone)
+        saved_name = (get_setting(db, "hotel_laundry_name") or "").strip()
+        if saved_name and (not name or name == "المغسلة"):
+            name = saved_name
+        return ResolvedRecipient(phone=phone, name=name)
+
     if rt == "hotel_shift_supervisor":
         phone = (
             (payload.get("supervisor_phone") or "").strip()

@@ -164,7 +164,11 @@ def _pos_home_url(request: Request) -> str:
     """المسار الافتراضي لزر الرئيسية / الشعار حسب نطاق المستخدم."""
     from modules.authz.domain_scope import default_landing_path
 
-    return default_landing_path(_pos_user(request))
+    landing = default_landing_path(_pos_user(request))
+    # مسار صريح للوحة التحكم — يتجنب التباس / مع إعادة التوجيه لنقطة البيع
+    if landing in ("/", ""):
+        return "/dashboard"
+    return landing
 
 
 def _pos_is_hotel_scope(request: Request) -> bool:
@@ -385,11 +389,47 @@ def _pos_hotel_nav_badges(request: Request) -> dict:
         return {}
 
 
+def _pos_treasury_debts_alert(request: Request) -> dict:
+    """شارة الديون/الذمم لشريط أمين الخزينة."""
+    cached = getattr(request.state, "treasury_debts_alert", None)
+    if isinstance(cached, dict):
+        return cached
+    path = getattr(request.url, "path", "") or ""
+    if not (
+        path.startswith("/pos/treasury")
+        or path.startswith("/admin/expenses")
+        or path.startswith("/admin/purchases")
+        or path.startswith("/admin/payroll")
+        or path.startswith("/admin/attendance")
+        or path.startswith("/admin/advances")
+        or path.startswith("/admin/bonuses")
+        or path.startswith("/admin/deductions")
+        or path.startswith("/admin/shift-variances")
+        or path.startswith("/admin/treasury-pay-categories")
+    ):
+        return {"hotel_count": 0, "hotel_total": 0, "has_alert": False, "badge": 0}
+    try:
+        from infra.db import get_session_factory
+        from modules.payments.treasury_debts_alert import treasury_debts_alert
+
+        Session = get_session_factory()
+        db = Session()
+        try:
+            data = treasury_debts_alert(db)
+        finally:
+            db.close()
+        request.state.treasury_debts_alert = data
+        return data
+    except Exception:
+        return {"hotel_count": 0, "hotel_total": 0, "has_alert": False, "badge": 0}
+
+
 # نُتيح هذه الدوال في every القوالب — البادئة `pos_` لتجنّب التعارض
 templates.env.globals["pos_page_trail"] = _pos_page_trail
 templates.env.globals["pos_is_admin"] = _pos_is_admin
 templates.env.globals["pos_activity_unread"] = _pos_activity_unread
 templates.env.globals["pos_hotel_nav_badges"] = _pos_hotel_nav_badges
+templates.env.globals["pos_treasury_debts_alert"] = _pos_treasury_debts_alert
 templates.env.globals["pos_view_mode"] = _pos_view_mode
 templates.env.globals["pos_can_switch_view_mode"] = _pos_can_switch_view_mode
 templates.env.globals["pos_nav_show_hotel"] = _pos_nav_show_hotel
@@ -435,6 +475,29 @@ templates.env.globals["pos_qty"] = _pos_qty
 templates.env.globals["pos_qty_plain"] = _pos_qty_plain
 templates.env.globals["pos_money"] = _pos_money
 templates.env.globals["pos_money_plain"] = _pos_money_plain
+
+
+def _pos_loyalty_points(value: Any) -> str:
+    from modules.customers.service import format_loyalty_points_display
+
+    return format_loyalty_points_display(value)
+
+
+def _pos_loyalty_points_signed(value: Any) -> str:
+    from modules.customers.service import format_loyalty_points_signed
+
+    return format_loyalty_points_signed(value)
+
+
+def _pos_loyalty_money(value: Any) -> str:
+    from modules.customers.service import format_loyalty_money_display
+
+    return format_loyalty_money_display(value)
+
+
+templates.env.globals["pos_loyalty_points"] = _pos_loyalty_points
+templates.env.globals["pos_loyalty_points_signed"] = _pos_loyalty_points_signed
+templates.env.globals["pos_loyalty_money"] = _pos_loyalty_money
 templates.env.globals["pos_payroll_hours"] = _pos_payroll_hours
 templates.env.globals["pos_format_dt"] = _pos_format_dt
 templates.env.globals["pos_is_main_treasury_wallet"] = _pos_is_main_treasury_wallet
@@ -465,6 +528,41 @@ def _wallet_label_cache(request: Request | None) -> dict[int, dict[str, str]]:
     return cached
 
 
+def _wallet_balance_cache(request: Request | None) -> dict[int, Any]:
+    """أرصدة المحافظ مرة واحدة لكل طلب — لعرضها في قوائم الاختيار."""
+    if request is None:
+        return {}
+    cached = getattr(request.state, "_wallet_balances", None)
+    if isinstance(cached, dict):
+        return cached
+    try:
+        from decimal import Decimal
+
+        from infra.db import get_session_factory
+        from modules.payments.service import payment_method_balances_map
+
+        db = get_session_factory()()
+        try:
+            cached = payment_method_balances_map(db)
+        finally:
+            db.close()
+    except Exception:
+        cached = {}
+    # تأكد أن القيم Decimal/قابلة للعرض
+    request.state._wallet_balances = cached if isinstance(cached, dict) else {}
+    return request.state._wallet_balances
+
+
+def _format_wallet_balance(amount: Any) -> str:
+    try:
+        from decimal import Decimal
+
+        val = Decimal(str(amount if amount is not None else 0)).quantize(Decimal("0.001"))
+    except Exception:
+        val = 0
+    return f"{val:,.3f}"
+
+
 @pass_context
 def _pos_wallet_label(ctx, pm: Any, fallback: str | None = None) -> str:
     """رقم حساب GL + اسمه من الشجرة، أو اسم المحفظة إن لم يُربط."""
@@ -484,7 +582,23 @@ def _pos_wallet_label(ctx, pm: Any, fallback: str | None = None) -> str:
     return format_wallet_display(code=info.get("code"), gl_name=info.get("name"), fallback=raw)
 
 
+@pass_context
+def _pos_wallet_option_label(ctx, pm: Any, fallback: str | None = None) -> str:
+    """تسمية للمحافظ في قوائم الاختيار: الاسم + الرصيد (حتى لو صفر)."""
+    base = _pos_wallet_label(ctx, pm, fallback=fallback)
+    request = ctx.get("request") if ctx else None
+    pm_id = getattr(pm, "id", None)
+    if pm_id is None:
+        try:
+            pm_id = int(pm)
+        except (TypeError, ValueError):
+            return base
+    bal = _wallet_balance_cache(request).get(int(pm_id), 0)
+    return f"{base} — رصيد {_format_wallet_balance(bal)} د.ل"
+
+
 templates.env.globals["pos_wallet_label"] = _pos_wallet_label
+templates.env.globals["pos_wallet_option_label"] = _pos_wallet_option_label
 
 _PAY_STATUS_TONES = {
     "unpaid": "unpaid",
@@ -596,14 +710,23 @@ def _guest_id_document_url(filename: str | None) -> str | None:
     return guest_id_document_public_url(filename)
 
 
+def _guest_document_view_path(booking_id: int, guest_id: int) -> str:
+    from modules.hotel.guest_documents import guest_document_view_path
+
+    return guest_document_view_path(booking_id, guest_id)
+
+
 templates.env.globals["product_modifiers"] = _product_modifiers
 templates.env.globals["product_image_url"] = _product_image_url
 templates.env.globals["guest_id_document_url"] = _guest_id_document_url
+templates.env.globals["guest_document_view_path"] = _guest_document_view_path
 
 
 def _csrf_token(request: Request) -> str:
     session = getattr(request, "session", None)
-    if not isinstance(session, dict):
+    from collections.abc import MutableMapping
+
+    if not isinstance(session, MutableMapping):
         return ""
     from app.csrf import ensure_csrf_token
 

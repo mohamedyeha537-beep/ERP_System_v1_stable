@@ -1,0 +1,304 @@
+{% extends "base.html" %}
+{% block title %}أرصدة للصرف — استرداد محفظة{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=27" />
+<style>
+  .wallet-credits-page { margin-top: 0.35rem; }
+  .wallet-credits-page h1 { margin: 0 0 0.35rem; font-size: 1.35rem; color: #0f172a; }
+  .wc-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 0.65rem;
+    margin: 0.75rem 0 1rem;
+  }
+  .wc-stat {
+    border-radius: 12px;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid #a7f3d0;
+    background: #ecfdf5;
+  }
+  .wc-stat .label { font-size: 0.82rem; color: #047857; margin-bottom: 0.25rem; }
+  .wc-stat .value { font-size: 1.15rem; font-weight: 800; color: #065f46; }
+  .wc-card {
+    border: 1px solid #a7f3d0;
+    border-radius: 12px;
+    padding: 0.85rem 1rem;
+    margin-bottom: 0.75rem;
+    background: #fff;
+  }
+  .wc-card--focus { border-color: #34d399; background: #f0fdf4; }
+  .wc-payout {
+    margin-top: 0.75rem;
+    padding: 0.75rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+  }
+  .wc-payout label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; font-weight: 600; }
+  .wc-payout-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 0.55rem;
+    align-items: end;
+  }
+  .wc-awaiting {
+    margin-top: 0.75rem;
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    border: 1px solid #93c5fd;
+    background: #eff6ff;
+  }
+  .wc-awaiting strong { color: #1e40af; display: block; margin-bottom: 0.25rem; }
+  .wc-card--awaiting { border-color: #60a5fa; background: #f8fbff; }
+  .wc-origin {
+    margin-top: 0.45rem;
+    padding: 0.55rem 0.65rem;
+    border-radius: 8px;
+    background: #fff7ed;
+    border: 1px solid #fed7aa;
+    font-size: 0.82rem;
+    color: #9a3412;
+    line-height: 1.45;
+  }
+  .wc-origin--topup, .wc-origin--mixed { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+  .wc-events { margin: 0.35rem 0 0; padding: 0; list-style: none; font-size: 0.78rem; color: #475569; }
+  .wc-events li { margin: 0.15rem 0; }
+  .wc-writeoff {
+    margin-top: 0.65rem;
+    padding: 0.75rem;
+    background: #fffbeb;
+    border: 1px dashed #f59e0b;
+    border-radius: 10px;
+  }
+</style>
+{% endblock %}
+{% block body %}
+{% set active = 'wallet_credits' %}
+{% include "_hotel_nav.html" %}
+
+<div class="wallet-credits-page">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.75rem;flex-wrap:wrap;margin:0.75rem 0">
+    <div>
+      <h1>أرصدة للصرف</h1>
+      <p class="muted" style="margin:0;font-size:0.88rem;line-height:1.45;max-width:40rem">
+        كل صف هنا = محفظة عميل واحدة (حتى لو له عدة حجوزات).
+        الرصيد يظهر لأن النزيل دفع زيادة عن الفاتورة (فائض مغادرة) أو لأن المحفظة شُحنت مسبقاً.
+        <strong>صرف الاسترداد</strong> ينقص كاش/مصرف الاستقبال.
+        <strong>تحويل لأمين الخزينة</strong> يُصرف لاحقاً من خزينة الفندق.
+        إن كان الرصيد غير مستحق للعميل: مدير النظام فقط يستخدم <strong>تسوية بدون تأثير على الخزائن</strong> فيصفّره دون إدخال أو إخراج نقد.
+      </p>
+    </div>
+    <div style="display:flex;gap:0.4rem;flex-wrap:wrap">
+      <a class="btn" href="/admin/hotel/debts">ذمم الحجوزات</a>
+      <a class="btn" href="/admin/hotel/wallet-topup">شحن محفظة</a>
+      {% if can_migrate_booking_credits|default(false) %}
+      <form method="post" action="/admin/hotel/wallet-credits/migrate-booking-overpay" style="margin:0"
+            onsubmit="return confirm('ترحيل كل «رصيد حجز» (بما فيها الملغاة والمغادرة) إلى المحفظة؟\nبعدها الخصم والصرف من المحفظة فقط.');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+        <button type="submit" class="btn" style="background:#ecfdf5;border-color:#34d399;color:#065f46;font-weight:700">
+          ترحيل أرصدة الحجوزات → المحفظة
+        </button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if error %}
+  <div class="card" style="border-color:#fecaca;background:#fef2f2;margin-bottom:0.75rem">
+    <p style="margin:0;color:#b91c1c">{{ error }}</p>
+  </div>
+  {% endif %}
+  {% if saved == 'migrated' %}
+  <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
+    <p style="margin:0;color:#166534;font-weight:700">
+      تم ترحيل أرصدة الحجوزات إلى المحفظة:
+      {{ request.query_params.get('n') or '0' }} حجز —
+      {{ request.query_params.get('moved') or '0' }} د.ل
+    </p>
+  </div>
+  {% elif saved == '1' or saved == 'true' %}
+  <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
+    <p style="margin:0;color:#166534;font-weight:700">تم صرف الاسترداد من المحفظة بنجاح.</p>
+  </div>
+  {% elif saved == 'treasury_request' %}
+  <div class="card" style="border-color:#60a5fa;background:#dbeafe;margin-bottom:0.75rem">
+    <p style="margin:0;color:#1e3a8a;font-weight:800;font-size:1.05rem">✓ تم إرسال طلب الاسترداد إلى أمين الخزينة</p>
+    <p style="margin:0.35rem 0 0;color:#1e40af;font-size:0.9rem;line-height:1.45">
+      البطاقة أدناه ستظهر بحالة «بانتظار أمين الخزينة». لا تعِد إرسال الطلب — الصرف سيتم من خزينة الفندق.
+    </p>
+  </div>
+  {% elif saved == 'write_off' %}
+  <div class="card" style="border-color:#fcd34d;background:#fffbeb;margin-bottom:0.75rem">
+    <p style="margin:0;color:#92400e;font-weight:800">تمت التسوية: صُفّر الرصيد دون أي حركة على الخزينة أو كاش الاستقبال.</p>
+  </div>
+  {% endif %}
+
+  <div class="wc-stats">
+    <div class="wc-stat">
+      <div class="label">عدد العملاء برصيد</div>
+      <div class="value">{{ credit_count }}</div>
+    </div>
+    <div class="wc-stat">
+      <div class="label">إجمالي قابل للصرف</div>
+      <div class="value" dir="ltr">{{ '%.3f'|format(credit_total|float) }} د.ل</div>
+    </div>
+  </div>
+
+  {% if not credit_rows %}
+  <div class="card" style="background:#f8fafc">
+    <p class="muted" style="margin:0">لا توجد أرصدة محفظة للصرف حالياً.</p>
+  </div>
+  {% endif %}
+
+  {% for row in credit_rows %}
+  {% set c = row.customer %}
+  {% set awaiting = row.awaiting_treasury|default(false) or (row.pending_treasury|default(0)|float > 0.0005) %}
+  <div class="wc-card{% if focus_customer_id and focus_customer_id == row.id %} wc-card--focus{% endif %}{% if awaiting %} wc-card--awaiting{% endif %}" id="wc-{{ row.id }}">
+    <div style="display:flex;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;align-items:flex-start">
+      <div>
+        <div style="font-weight:800;font-size:1.05rem">
+          {% if row.is_company %}🏢{% else %}👤{% endif %}
+          {{ row.label }}
+          <span class="muted" style="font-weight:600;font-size:0.85rem">#{{ row.id }}</span>
+          {% if awaiting %}
+          <span style="display:inline-block;margin-inline-start:0.35rem;padding:0.15rem 0.45rem;border-radius:999px;background:#1d4ed8;color:#fff;font-size:0.72rem;font-weight:700;vertical-align:middle">بانتظار أمين الخزينة</span>
+          {% endif %}
+        </div>
+        <p class="muted" style="margin:0.25rem 0 0;font-size:0.85rem" dir="ltr">{{ row.phone or '—' }}</p>
+        {% if row.related_guests %}
+        <p style="margin:0.35rem 0 0;font-size:0.8rem;color:#334155;line-height:1.35">
+          حجوزات مرتبطة بنفس المحفظة:
+          {{ row.related_guests|join(' · ') }}
+        </p>
+        {% endif %}
+        {% if row.origin_label %}
+        <p class="wc-origin wc-origin--{{ row.origin_kind|default('other') }}">
+          <strong>سبب الرصيد:</strong> {{ row.origin_label }}
+        </p>
+        {% endif %}
+        {% if row.credit_events %}
+        <ul class="wc-events">
+          {% for ev in row.credit_events %}
+          <li>
+            <span dir="ltr">+{{ '%.3f'|format(ev.amount|float) }}</span>
+            — {{ ev.note }}
+            {% if ev.at %}<span class="muted">({{ pos_format_dt(ev.at, '%Y-%m-%d') }})</span>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if row.last_credit_note %}
+        <p style="margin:0.35rem 0 0;font-size:0.8rem;color:#065f46">آخر إضافة: {{ row.last_credit_note }}</p>
+        {% endif %}
+        <p class="muted" style="margin:0.3rem 0 0;font-size:0.75rem;line-height:1.35">
+          «مسترد» على حجز قديم = استرداد نقدي لذلك الحجز فقط — لا يلغي رصيد المحفظة من حجز آخر بنفس الهاتف.
+        </p>
+      </div>
+      <div style="text-align:left">
+        <div class="muted" style="font-size:0.78rem">رصيد المحفظة</div>
+        <div style="font-size:1.35rem;font-weight:800;color:#047857" dir="ltr">{{ '%.3f'|format(row.balance|float) }} د.ل</div>
+        {% if awaiting %}
+        <div style="margin-top:0.25rem;font-size:0.85rem;font-weight:700;color:#1d4ed8">محوّل للخزينة: {{ '%.3f'|format(row.pending_treasury|float) }} د.ل</div>
+        <div style="font-size:0.78rem;color:#64748b">متاح من الاستقبال: {{ '%.3f'|format(row.available|float) }} د.ل</div>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if awaiting %}
+    <div class="wc-awaiting" role="status">
+      <strong>✓ تم إرسال طلب الاسترداد إلى أمين الخزينة</strong>
+      <p style="margin:0;font-size:0.88rem;color:#1e40af;line-height:1.45">
+        مبلغ <span dir="ltr">{{ '%.3f'|format(row.pending_treasury|float) }} د.ل</span> بانتظار الصرف من خزينة الفندق.
+        لا حاجة لإعادة الإرسال — عند اكتمال الصرف يختفي الرصيد من هذه القائمة.
+      </p>
+    </div>
+    {% endif %}
+
+    {% if can_payout and row.available|float > 0.0005 %}
+    <form method="post" action="/admin/hotel/wallet-credits/{{ row.id }}/payout" enctype="multipart/form-data" class="wc-payout" autocomplete="off">
+      <div class="wc-payout-grid">
+        <label>
+          مبلغ الصرف *
+          <input name="amount" id="wc-amount-{{ row.id }}" type="number" step="0.001" min="0.001" max="{{ '%.3f'|format(row.available|float) }}"
+                 value="{{ '%.3f'|format(row.available|float) }}" required autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" />
+        </label>
+        <label>
+          وسيلة الصرف *
+          <select name="payment_method_id" id="wc-pm-{{ row.id }}" class="wc-pay-method" required data-wc-id="{{ row.id }}" autocomplete="off">
+            {% for m in methods %}
+            <option value="{{ m.id }}" data-kind="{{ m.kind.value if m.kind.value is defined else m.kind }}">{{ pos_wallet_option_label(m) }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>
+          ملاحظة (اختياري)
+          <input name="note" id="wc-note-{{ row.id }}" placeholder="سبب الصرف / للمستلم" autocomplete="new-password" data-lpignore="true" />
+        </label>
+        <button class="btn btn-primary" type="submit" style="background:#059669;border-color:#047857">صرف الاسترداد</button>
+      </div>
+      <div class="wc-bank-proof" id="wc-bank-{{ row.id }}" style="display:none;margin-top:0.65rem;padding:0.55rem;background:#eff6ff;border:1px dashed #93c5fd;border-radius:8px">
+        <label style="color:#1e40af">رقم العملية المصرفية *</label>
+        <input name="bank_ref" style="margin-top:0.25rem;max-width:280px" />
+        <label style="color:#1e40af;margin-top:0.45rem">صورة إيصال التحويل *</label>
+        <input type="file" name="bank_transfer_proof" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+               style="margin-top:0.25rem;font-size:0.85rem" />
+      </div>
+      <div style="margin-top:0.65rem;padding-top:0.55rem;border-top:1px dashed #cbd5e1;display:flex;flex-wrap:wrap;gap:0.45rem;align-items:center">
+        <button class="btn" type="submit" formaction="/admin/hotel/wallet-credits/{{ row.id }}/request-treasury"
+                formnovalidate
+                style="background:#1d4ed8;border-color:#1e40af;color:#fff"
+                onclick="return confirm('تحويل هذا المبلغ كطلب استرداد لأمين الخزينة؟\nسيُصرف لاحقاً من خزينة الفندق (كاش أو مصرف).');">
+          تحويل الطلب إلى أمين الخزينة
+        </button>
+        <span class="muted" style="font-size:0.78rem;line-height:1.35">عندما لا يكفي رصيد الاستقبال — يُنفَّذ من خزينة الفندق الرئيسية (يؤثر على الخزينة عند الصرف)</span>
+      </div>
+    </form>
+    {% if can_write_off|default(false) %}
+    <form method="post" action="/admin/hotel/wallet-credits/{{ row.id }}/write-off" class="wc-writeoff" autocomplete="off"
+          onsubmit="return confirm('تسوية هذا الرصيد بدون استرداد للعميل وبدون أي أثر على الخزائن؟\nلن يتغير كاش الاستقبال ولا خزينة الفندق.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <p style="margin:0 0 0.5rem;font-size:0.85rem;color:#92400e;font-weight:700;line-height:1.4">
+        تسوية الأدمن بدون تأثير على الخزائن — يُحذف الرصيد إذا لم يكن مستحقاً للعميل. لا يدخل المبلغ للصندوق ولا يخرج منه.
+      </p>
+      <div class="wc-payout-grid">
+        <label>
+          مبلغ التسوية *
+          <input name="amount" type="number" step="0.001" min="0.001" max="{{ '%.3f'|format(row.available|float) }}"
+                 value="{{ '%.3f'|format(row.available|float) }}" required />
+        </label>
+        <label style="grid-column:span 2">
+          السبب *
+          <input name="reason" required minlength="8" placeholder="مثال: فائض حجز قديم غير مطلوب للعميل" />
+        </label>
+        <button class="btn" type="submit" style="background:#b45309;border-color:#92400e;color:#fff">تسوية بدون تأثير على الخزائن</button>
+      </div>
+    </form>
+    {% endif %}
+    {% elif can_payout and not awaiting %}
+    <p class="muted" style="margin:0.55rem 0 0;font-size:0.85rem">لا يوجد مبلغ متاح للصرف من الاستقبال.</p>
+    {% elif not can_payout %}
+    <p class="muted" style="margin:0.55rem 0 0;font-size:0.85rem">عرض فقط — صلاحية الصرف غير متاحة لحسابك.</p>
+    {% endif %}
+    <p style="margin:0.45rem 0 0">
+      <a class="btn btn-sm" href="/admin/customers/{{ row.id }}">بطاقة العميل</a>
+    </p>
+  </div>
+  {% endfor %}
+</div>
+<script>
+(function () {
+  function sync(sel) {
+    var id = sel.getAttribute('data-wc-id');
+    var wrap = document.getElementById('wc-bank-' + id);
+    if (!wrap) return;
+    var opt = sel.options[sel.selectedIndex];
+    var kind = ((opt && opt.getAttribute('data-kind')) || '').toUpperCase();
+    wrap.style.display = kind === 'BANK' ? 'block' : 'none';
+  }
+  document.querySelectorAll('.wc-pay-method').forEach(function (sel) {
+    sel.addEventListener('change', function () { sync(sel); });
+    sync(sel);
+  });
+})();
+</script>
+{% endblock %}

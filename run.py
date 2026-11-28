@@ -115,11 +115,50 @@ def _reload_enabled() -> bool:
     )
 
 
+def _resolve_host() -> str:
+    """0.0.0.0 = متاح من الهاتف على نفس الشبكة؛ 127.0.0.1 = هذا الجهاز فقط."""
+    raw = (os.getenv("POS_HOST") or "0.0.0.0").strip()
+    return raw or "0.0.0.0"
+
+
+def _lan_ipv4s() -> list[str]:
+    """عناوين LAN مفيدة لفتح النظام من الهاتف (بدون VMware/VPN/APIPA)."""
+    skip_prefixes = (
+        "127.",
+        "169.254.",
+        "100.",  # Norton/Tailscale-like
+        "192.168.56.",  # VirtualBox/VMware host-only
+        "192.168.150.",
+        "192.168.248.",
+    )
+    found: list[str] = []
+    try:
+        # UDP connect لا يرسل بيانات؛ يعطينا عنوان الواجهة المستخدمة للإنترنت
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not any(ip.startswith(p) for p in skip_prefixes):
+                found.append(ip)
+    except OSError:
+        pass
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = info[4][0]
+            if any(ip.startswith(p) for p in skip_prefixes):
+                continue
+            if ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    return found
+
+
 if __name__ == "__main__":
     _stop_stale_pos_servers()
-    host = "127.0.0.1"
+    host = _resolve_host()
     preferred = _resolve_port()
-    port = _pick_port(host, preferred)
+    port = _pick_port(host if host != "0.0.0.0" else "127.0.0.1", preferred)
     if port != preferred:
         print(
             f"تحذير: المنفذ {preferred} مشغول — التشغيل على المنفذ {port}.",
@@ -140,7 +179,12 @@ if __name__ == "__main__":
             "agent-transcripts/*",
         ]
         kwargs["reload_delay"] = 0.5
-    print(f"POS: http://{host}:{port}/")
+    print(f"POS: http://127.0.0.1:{port}/")
+    if host in ("0.0.0.0", "::"):
+        for ip in _lan_ipv4s():
+            print(f"هاتف/شبكة: http://{ip}:{port}/admin/kds")
+    else:
+        print(f"POS bind: http://{host}:{port}/")
 
     import logging
 

@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from modules.catalog.models import Product
 from modules.customers.service import get_or_create_by_phone, require_valid_phone
@@ -149,12 +149,67 @@ def _fmt_price(value: Decimal | None) -> str:
     return f"{Decimal(str(value)).quantize(Decimal('0.001'))} د.ل"
 
 
+def sale_items_detail_lines(sale: Sale) -> list[str]:
+    """سطور الأصناف: الاسم والكمية والإجمالي وملاحظة السطر."""
+    rows: list[str] = []
+    for line in list(getattr(sale, "lines", None) or []):
+        pname = ""
+        product = getattr(line, "product", None)
+        if product is not None:
+            pname = (getattr(product, "name_ar", None) or "").strip()
+        if not pname:
+            pname = f"صنف #{getattr(line, 'product_id', '?')}"
+        qty = Decimal(str(getattr(line, "quantity", 0) or 0)).quantize(Decimal("0.001"))
+        line_total = Decimal(str(getattr(line, "line_total", 0) or 0)).quantize(Decimal("0.001"))
+        note = (getattr(line, "line_note", None) or "").strip()
+        row = f"• {pname} × {qty} = {line_total} د.ل"
+        if note:
+            row += f" ({note})"
+        rows.append(row)
+    return rows
+
+
+def sale_items_detail_text(sale: Sale) -> str:
+    return "\n".join(sale_items_detail_lines(sale))
+
+
+def sale_items_summary(sale: Sale, *, limit: int = 8) -> str:
+    """ملخص قصير لقائمة جلسة البيع."""
+    bits: list[str] = []
+    for line in list(getattr(sale, "lines", None) or [])[:limit]:
+        pname = ""
+        product = getattr(line, "product", None)
+        if product is not None:
+            pname = (getattr(product, "name_ar", None) or "").strip()
+        if not pname:
+            pname = f"#{getattr(line, 'product_id', '?')}"
+        qty = Decimal(str(getattr(line, "quantity", 0) or 0)).quantize(Decimal("0.001"))
+        qty_txt = format(qty, "f").rstrip("0").rstrip(".")
+        bits.append(f"{pname} ×{qty_txt or '0'}")
+    extra = len(list(getattr(sale, "lines", None) or [])) - len(bits)
+    text = "، ".join(bits)
+    if extra > 0:
+        text += f" +{extra}"
+    return text
+
+
+def append_order_item_details(rendered: str, template: str, items_text: str) -> str:
+    """يلحق تفاصيل الأصناف إن لم يضعها قالب الرسالة بنفسه."""
+    items = (items_text or "").strip()
+    if not items:
+        return rendered
+    if "{items}" in (template or ""):
+        return rendered
+    return rendered.rstrip() + "\n\nتفاصيل الطلب:\n" + items
+
+
 def _render_order_template(db: Session, session: WebChatSession, sale: Sale) -> str:
     data = load_order_data(session)
     template = (
         get_setting(db, "shop_order_confirmation_text", DEFAULT_SHOP_ORDER_CONFIRMATION_TEXT)
         or DEFAULT_SHOP_ORDER_CONFIRMATION_TEXT
     ).strip()
+    items_text = sale_items_detail_text(sale)
     values = {
         "order_id": sale.id,
         "sale_id": sale.id,
@@ -163,6 +218,7 @@ def _render_order_template(db: Session, session: WebChatSession, sale: Sale) -> 
         "phone": (session.guest_phone or "").strip(),
         "total": _fmt_price(Decimal(str(sale.total or 0))),
         "items_total": _fmt_price(Decimal(str(sale.total or 0))),
+        "items": items_text,
         "delivery_fee": _fmt_price(delivery_fee(session)),
         "customer_total": _fmt_price(customer_total(session)),
         "payment_method": (data.get("payment_method_name") or "").strip(),
@@ -171,9 +227,10 @@ def _render_order_template(db: Session, session: WebChatSession, sale: Sale) -> 
         "delivery_address": (data.get("delivery_address") or "").strip(),
     }
     try:
-        return template.format(**values)
+        rendered = template.format(**values)
     except Exception:
-        return DEFAULT_SHOP_ORDER_CONFIRMATION_TEXT.format(**values)
+        rendered = DEFAULT_SHOP_ORDER_CONFIRMATION_TEXT.format(**values)
+    return append_order_item_details(rendered, template, items_text)
 
 
 def order_confirmation_parts(
@@ -227,7 +284,7 @@ def _enqueue_customer_order_confirmation(db: Session, session: WebChatSession, s
         event_type = (
             "loyalty.program_intro" if idx == 0 and len(parts) > 1 else "shop.order_submitted"
         )
-        enqueue_message(
+        row = enqueue_message(
             db,
             body=body,
             channel=MessageChannel.WHATSAPP.value,
@@ -238,8 +295,16 @@ def _enqueue_customer_order_confirmation(db: Session, session: WebChatSession, s
                 "session_id": int(session.id),
                 "part": idx + 1,
                 "parts_total": len(parts),
+                "whatsapp_channel": "restaurant",
             },
         )
+        try:
+            from modules.messaging.outbox import send_outbox_item_now
+
+            db.flush()
+            send_outbox_item_now(db, row)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def format_cart_summary(session: WebChatSession) -> str:
@@ -346,7 +411,33 @@ def is_web_store_sale(sale: Sale) -> bool:
 
 
 def is_online_guest_sale(sale: Sale) -> bool:
-    return is_web_chat_sale(sale) or is_web_store_sale(sale)
+    if is_web_chat_sale(sale) or is_web_store_sale(sale):
+        return True
+    eid = (sale.external_order_id or "").strip()
+    return sale.source == SaleSource.ONLINE and (
+        eid.startswith("qrtable:") or eid.startswith("qrroom:")
+    )
+
+
+def attach_online_sale_to_open_shift(db: Session, sale: Sale) -> int | None:
+    """يربط طلب المتجر/الشات بآخر جلسة بيع مفتوحة في المطعم."""
+    if sale.pos_shift_id or not is_online_guest_sale(sale):
+        return int(sale.pos_shift_id) if sale.pos_shift_id else None
+    if sale.status != SaleStatus.DRAFT:
+        return None
+    from modules.pos_shifts.models import PosShift, PosShiftStatus
+    from modules.sales.order_pipeline import ensure_sale_shift
+
+    shift_id = db.scalar(
+        select(PosShift.id)
+        .where(PosShift.status == PosShiftStatus.OPEN)
+        .order_by(PosShift.id.desc())
+        .limit(1)
+    )
+    if shift_id is None:
+        return None
+    ensure_sale_shift(db, sale, int(shift_id))
+    return int(shift_id) if sale.pos_shift_id else None
 
 
 def _is_web_chat_sale(sale: Sale) -> bool:
@@ -653,6 +744,7 @@ def attach_receipt_and_submit(
         session.payment_proof_filename = proof_filename
     set_order_phase(session, PHASE_SUBMITTED)
     db.flush()
+    attach_online_sale_to_open_shift(db, sale)
     _enqueue_customer_order_confirmation(db, session, sale)
     try:
         from modules.notifications.hooks import emit_order_created
@@ -673,6 +765,7 @@ def submit_cash_order(db: Session, session: WebChatSession) -> Sale:
     sale = create_or_update_chat_sale(db, session)
     set_order_phase(session, PHASE_SUBMITTED)
     db.flush()
+    attach_online_sale_to_open_shift(db, sale)
     _enqueue_customer_order_confirmation(db, session, sale)
     try:
         from modules.notifications.hooks import emit_order_created
@@ -776,20 +869,28 @@ def _order_cart_preview(session: WebChatSession, sale: Sale | None) -> str:
 
 
 def list_pending_chat_orders(db: Session, *, limit: int = 50) -> list[ChatOrderRow]:
-    rows = db.scalars(
-        select(WebChatSession)
-        .where(
-            WebChatSession.sale_id.isnot(None),
-            WebChatSession.order_phase.in_([PHASE_SUBMITTED, PHASE_AWAIT_RECEIPT]),
-        )
-        .order_by(WebChatSession.last_message_at.desc())
-        .limit(limit)
-    ).all()
+    hard_limit = max(1, min(int(limit or 50), 50))
+    rows = list(
+        db.scalars(
+            select(WebChatSession)
+            .where(
+                WebChatSession.sale_id.isnot(None),
+                WebChatSession.order_phase.in_([PHASE_SUBMITTED, PHASE_AWAIT_RECEIPT]),
+            )
+            .order_by(WebChatSession.last_message_at.desc())
+            .limit(hard_limit)
+        ).all()
+    )
+    sale_ids = [int(s.sale_id) for s in rows if s.sale_id]
+    sales_by_id: dict[int, Sale] = {}
+    if sale_ids:
+        for sale in db.scalars(select(Sale).where(Sale.id.in_(sale_ids))).all():
+            sales_by_id[int(sale.id)] = sale
     out: list[ChatOrderRow] = []
     for s in rows:
         if not s.sale_id:
             continue
-        sale = db.get(Sale, int(s.sale_id))
+        sale = sales_by_id.get(int(s.sale_id))
         if not _pending_web_chat_sale_ok(sale):
             continue
         data = load_order_data(s)
@@ -800,12 +901,12 @@ def list_pending_chat_orders(db: Session, *, limit: int = 50) -> list[ChatOrderR
                 guest_name=s.guest_name,
                 guest_phone=s.guest_phone,
                 sale_id=int(s.sale_id),
-                sale_total=Decimal(str(sale.total or 0)),
+                sale_total=Decimal(str(sale.total or 0)) if sale else Decimal("0"),
                 order_phase=s.order_phase or "",
                 fulfillment=data.get("fulfillment"),
                 payment_kind=data.get("payment_kind"),
                 has_proof=bool(s.payment_proof_filename),
-                created_at=sale.created_at.isoformat() if sale.created_at else None,
+                created_at=sale.created_at.isoformat() if sale and sale.created_at else None,
                 cart_preview=_order_cart_preview(s, sale),
             )
         )

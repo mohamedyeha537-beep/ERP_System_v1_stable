@@ -3,10 +3,10 @@
 {% block title %}{{ brand.pos_label }}{% endblock %}
 {% block head_extra %}
 <link rel="stylesheet" href="/static/pos.css?v=8" />
-<script src="/static/kds_alert_sound.js" defer></script>
-<script src="/static/pos_web_chat_alert.js" defer></script>
+<script src="/static/kds_alert_sound.js?v=3" defer></script>
+<script src="/static/pos_web_chat_alert.js?v=2" defer></script>
 <script src="/static/pos_checkout.js?v=4" defer></script>
-<script src="/static/pos_receipt_print.js?v=8" defer></script>
+<script src="/static/pos_receipt_print.js?v=10" defer></script>
 <script src="/static/receipt_whatsapp.js?v=4" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" crossorigin="anonymous" defer></script>
 {% endblock %}
@@ -15,7 +15,7 @@
 <span class="pos-shift-meta">#{{ open_pos_shift.id }}</span>
 <button type="button" class="pos-topbar-btn" data-shift-expense-open data-next-url="/pos">💸 مصروف</button>
 <button type="button" class="pos-topbar-btn primary" id="pos-all-orders-open-btn">📋 جميع الطلبات</button>
-<a class="pos-topbar-btn" href="/">لوحة التحكم</a>
+<a class="pos-topbar-btn" href="/dashboard">لوحة التحكم</a>
 <a class="pos-topbar-btn" href="/pos/shift">إدارة وإغلاق الجلسة</a>
 <a class="pos-topbar-btn" href="/pos/shift/{{ open_pos_shift.id }}/report" target="_blank">تقرير الجلسة</a>
 {% endif %}
@@ -69,6 +69,10 @@
     <p style="margin: 0 0 0.5rem; color:#92400e; font-weight:600">
       🏨 تم قيد الفاتورة على حساب الشقة بنجاح — لم يتم التحصيل (ينتظر تسوية الاستقبال).
     </p>
+    {% elif request.query_params.get('ok') == 'transferred' %}
+    <p style="margin: 0 0 0.5rem; color:#15803d; font-weight:600">تم نقل فاتورة الشقة إلى الشقة الصحيحة ✓</p>
+    {% elif request.query_params.get('ok') == 'voided' %}
+    <p style="margin: 0 0 0.5rem; color:#15803d; font-weight:600">تم حذف فاتورة الشقة من الحساب ✓</p>
     {% elif request.query_params.get('kitchen_sent') %}
     {% set _ksid = request.query_params.get('kitchen_sent') %}
     <p style="margin: 0 0 0.5rem; color:#15803d; font-weight:600">
@@ -119,7 +123,7 @@
       ✓ تم إرسال الطلب <strong>#{{ sale.id }}</strong> للتجهيز.
     </p>
     <p class="muted" style="margin:0;font-size:0.85rem">
-      الطلب موجود الآن في شاشة المطبخ/المقهى، ويمكن إعادة طباعة أمر التجهيز من زر «طباعة».
+      الطلب موجود الآن في شاشة المطبخ/المقهى، وتُطبَع أوامر التجهيز على جهاز المطبخ عبر الوكيل.
     </p>
   </div>
   {% endif %}
@@ -157,7 +161,7 @@
         </main>
 
         <aside class="pos-context-rail card" id="pos-context-rail">
-          <div id="pos-order-hub" class="pos-order-hub-wrap" data-current-ctx="{{ sale.context_type.value if sale and sale.context_type else 'TABLE' }}" data-current-sale-id="{{ sale.id if sale else '' }}" data-refund-sale-prompt="{{ refund_sale_prompt|default('') }}" data-orders-modal="{{ '1' if orders_modal|default(false) else '0' }}" data-refund-auth-configured="{{ '1' if refund_auth_configured|default(false) else '0' }}" data-pos-refund-otp-required="{{ '1' if pos_refund_otp_required|default(true) else '0' }}">
+          <div id="pos-order-hub" class="pos-order-hub-wrap" data-current-ctx="{{ sale.context_type.value if sale and sale.context_type else 'TABLE' }}" data-current-sale-id="{{ sale.id if sale else '' }}" data-refund-sale-prompt="{{ refund_sale_prompt|default('') }}" data-orders-modal="{{ '1' if orders_modal|default(false) else '0' }}" data-refund-auth-configured="{{ '1' if refund_auth_configured|default(false) else '0' }}" data-pos-refund-otp-required="{{ '1' if pos_refund_otp_required|default(true) else '0' }}" data-pos-void-otp-required="{{ '1' if pos_void_otp_required|default(true) else '0' }}" data-void-otp-min-amount="{{ void_otp_min_amount|default('50') }}">
             {% include "pos_order_hub.html" %}
           </div>
         </aside>
@@ -200,13 +204,13 @@
     <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem;line-height:1.5">
       الخزينة الحالية (المسجّلة على الفاتورة): <strong id="pos-payfix-current-method" style="color:#0f172a">—</strong>
       <br />
-      <span style="font-size:0.82rem">يُنقل المبلغ من هذه الخزينة إلى الخزينة الجديدة التي تختارها أدناه.</span>
+      <span style="font-size:0.82rem">غيّر بين محافظ قبض الكاشير فقط (كاش ↔ مصرف/توا). يُنقل المبلغ تلقائياً.</span>
     </p>
     <label for="pos-payfix-method">الخزينة / وسيلة الدفع الجديدة</label>
     <select id="pos-payfix-method" name="payment_method_id" required class="input" style="width:100%">
       <option value="">اختر…</option>
       {% for m in treasury_pay_methods|default([]) %}
-      <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+      <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
       {% endfor %}
     </select>
     <div style="display:flex;gap:0.5rem;justify-content:flex-end;margin-top:1rem;flex-wrap:wrap">
@@ -275,7 +279,9 @@
   </form>
 </dialog>
 
-<form id="pos-direct-add-form" hx-post="/pos/add-line" hx-target="#pos-sidebar-live" hx-swap="innerHTML" hidden>
+<form id="pos-direct-add-form" method="post" action="/pos/add-line"
+      hx-post="/pos/add-line" hx-target="#pos-sidebar-live" hx-swap="innerHTML" hidden>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
   <input type="hidden" name="product_id" id="pos-direct-add-pid" value="" />
   <input type="hidden" name="quantity" value="1" />
   <input type="hidden" name="direct_add" value="1" />
@@ -585,7 +591,28 @@
     var descEl = document.getElementById("pos-void-modal-desc");
     var reasonIn = document.getElementById("pos-void-reason");
     var pinIn = document.getElementById("pos-void-pin");
+    var otpBlock = document.getElementById("pos-void-otp-block");
+    var otpIn = document.getElementById("pos-void-otp");
+    var otpSend = document.getElementById("pos-void-otp-send");
+    var saleIdIn = document.getElementById("pos-void-sale-id");
     var submitBtn = document.getElementById("pos-void-submit");
+    var hub = document.getElementById("pos-order-hub");
+
+    function voidOtpPolicyOn() {
+      return hub && hub.getAttribute("data-pos-void-otp-required") === "1";
+    }
+    function voidOtpThreshold() {
+      var raw = hub ? hub.getAttribute("data-void-otp-min-amount") : "50";
+      var n = parseFloat(String(raw || "50").replace(",", "."));
+      return isNaN(n) ? 50 : n;
+    }
+    function needsVoidOtp(opts) {
+      if (!voidOtpPolicyOn()) return false;
+      if (opts && opts.fullVoid) return true;
+      var amt = parseFloat(String((opts && opts.amount) || "0").replace(",", "."));
+      if (isNaN(amt)) amt = 0;
+      return amt >= voidOtpThreshold();
+    }
 
     function closeVoidModal() {
       modal.hidden = true;
@@ -593,6 +620,11 @@
       if (form) {
         form.removeAttribute("hx-post");
         form.action = "";
+      }
+      if (otpBlock) otpBlock.hidden = true;
+      if (otpIn) {
+        otpIn.value = "";
+        otpIn.removeAttribute("required");
       }
     }
 
@@ -605,10 +637,59 @@
       if (descEl) descEl.textContent = opts.description || "";
       if (reasonIn) reasonIn.value = "";
       if (pinIn) pinIn.value = "";
+      if (otpIn) otpIn.value = "";
+      if (saleIdIn) {
+        saleIdIn.value = opts.saleId || (hub && hub.getAttribute("data-current-sale-id")) || "";
+      }
+      var needOtp = needsVoidOtp(opts);
+      if (otpBlock) otpBlock.hidden = !needOtp;
+      if (otpIn) {
+        if (needOtp) otpIn.setAttribute("required", "required");
+        else otpIn.removeAttribute("required");
+      }
       if (submitBtn) submitBtn.textContent = opts.submitLabel || "تأكيد";
       modal.hidden = false;
       modal.removeAttribute("aria-hidden");
       if (reasonIn) reasonIn.focus();
+    }
+
+    if (otpSend) {
+      otpSend.addEventListener("click", function () {
+        var sid = saleIdIn && saleIdIn.value ? saleIdIn.value : "";
+        if (!sid) {
+          alert("لا توجد فاتورة نشطة لإرسال الرمز.");
+          return;
+        }
+        otpSend.disabled = true;
+        otpSend.textContent = "جاري الإرسال…";
+        var body = new FormData();
+        body.append("sale_id", sid);
+        var csrfInp = document.querySelector('input[name="csrf_token"]');
+        var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+        var csrf = (csrfInp && csrfInp.value) || (csrfMeta && csrfMeta.getAttribute("content")) || "";
+        if (csrf) body.append("csrf_token", csrf);
+        fetch("/pos/void-otp/request", {
+          method: "POST",
+          body: body,
+          credentials: "same-origin",
+          headers: csrf ? { "X-CSRF-Token": csrf } : {}
+        })
+          .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+          .then(function (res) {
+            if (!res.ok || !res.j || !res.j.ok) {
+              throw new Error((res.j && res.j.error) || "fail");
+            }
+            otpSend.textContent = "أُرسل الرمز — أعد الإرسال إن لزم";
+            if (otpIn) otpIn.focus();
+          })
+          .catch(function (err) {
+            alert((err && err.message) || "تعذّر إرسال رمز OTP. تحقق من مشرف واتساب.");
+            otpSend.textContent = "إرسال رمز للمشرف";
+          })
+          .finally(function () {
+            otpSend.disabled = false;
+          });
+      });
     }
 
     document.body.addEventListener("click", function (e) {
@@ -625,7 +706,10 @@
         openVoidModal({
           action: "/pos/void-line/" + lineId,
           description: "مسح «" + productName + "» من الفاتورة بعد إرساله للمطبخ. يُعاد المخزون وتُطبَع تذكرة إلغاء.",
-          submitLabel: "مسح الصنف"
+          submitLabel: "مسح الصنف",
+          amount: lineBtn.getAttribute("data-line-amount") || "0",
+          fullVoid: false,
+          saleId: hub && hub.getAttribute("data-current-sale-id")
         });
         return;
       }
@@ -634,8 +718,11 @@
         e.preventDefault();
         openVoidModal({
           action: "/pos/void-sale",
-          description: "إلغاء الفاتورة بالكامل بعد الإرسال للمطبخ. يُعاد المخزون وتُبلَّغ المطبخ.",
-          submitLabel: "إلغاء الفاتورة"
+          description: "إلغاء الفاتورة بالكامل بعد الإرسال للمطبخ. يُعاد المخزون وتُبلَّغ المطبخ. يتطلب رمز واتساب.",
+          submitLabel: "إلغاء الفاتورة",
+          amount: saleBtn.getAttribute("data-sale-amount") || "0",
+          fullVoid: true,
+          saleId: saleBtn.getAttribute("data-sale-id") || ""
         });
       }
     });
@@ -982,11 +1069,13 @@
       if (!btn || btn.disabled) return;
       ev.preventDefault();
       var saleId = btn.getAttribute("data-sale-id");
-      if (!saleId || typeof window.posReceiptPrint !== "function") return;
-      btn.disabled = true;
-      window.posReceiptPrint(saleId, true, "receipt").finally(function () {
-        btn.disabled = false;
-      });
+      if (!saleId) return;
+      // فتح فوري بنفس إيماءة النقر — لا await حتى لا يحجب المتصفح النافذة
+      var url = "/pos/receipt/" + encodeURIComponent(saleId) + "?doc=invoice&autoprint=1";
+      var win = window.open(url, "pos_receipt_" + saleId, "noopener,width=480,height=720");
+      if (!win) {
+        window.alert("المتصفح منع النافذة المنبثقة. اسمح بها لهذا الموقع أو استخدم زر «عرض».");
+      }
     });
   }
 
@@ -995,6 +1084,11 @@
     document.body._posKdsRejectedAlertBound = true;
     var inFlight = false;
     var snoozeUntil = 0;
+    var pollTimer = null;
+    var abortCtrl = null;
+    var BASE_MS = 30000;
+    var MAX_MS = 120000;
+    var backoffMs = BASE_MS;
 
     function formatRejectedMessage(item) {
       var parts = ["رفض المطبخ الطلب #" + item.sale_id + "."];
@@ -1006,15 +1100,41 @@
       return parts.join("\n");
     }
 
+    function clearPollTimer() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function schedulePoll(ms) {
+      clearPollTimer();
+      pollTimer = setTimeout(pollRejected, ms);
+    }
+
     function pollRejected() {
-      if (inFlight || Date.now() < snoozeUntil) return;
+      if (document.hidden) {
+        clearPollTimer();
+        return;
+      }
+      if (inFlight || Date.now() < snoozeUntil) {
+        schedulePoll(backoffMs);
+        return;
+      }
       inFlight = true;
-      fetch("/pos/kds-rejected.json", { credentials: "same-origin" })
+      if (abortCtrl) {
+        try { abortCtrl.abort(); } catch (e) {}
+      }
+      abortCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      var opts = { credentials: "same-origin", cache: "no-store" };
+      if (abortCtrl) opts.signal = abortCtrl.signal;
+      fetch("/pos/kds-rejected.json", opts)
         .then(function (res) {
-          if (!res.ok) return null;
+          if (!res.ok) throw new Error("bad status");
           return res.json();
         })
         .then(function (data) {
+          backoffMs = BASE_MS;
           if (!data || !data.ok || !data.items || !data.items.length) return;
           var item = data.items[0];
           var ok = window.confirm(formatRejectedMessage(item));
@@ -1038,14 +1158,29 @@
               window.location.href = "/pos?ok=1";
             });
         })
-        .catch(function () {})
+        .catch(function (err) {
+          if (err && err.name === "AbortError") return;
+          backoffMs = Math.min(MAX_MS, Math.floor(backoffMs * 1.5));
+        })
         .finally(function () {
           inFlight = false;
+          if (!document.hidden) schedulePoll(backoffMs);
         });
     }
 
-    setTimeout(pollRejected, 2500);
-    setInterval(pollRejected, 30000);
+    schedulePoll(2500);
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        clearPollTimer();
+        if (abortCtrl) {
+          try { abortCtrl.abort(); } catch (e) {}
+        }
+        inFlight = false;
+      } else {
+        backoffMs = BASE_MS;
+        schedulePoll(1000);
+      }
+    });
   }
 
   initPosOrderHub();
@@ -1283,9 +1418,9 @@
         var who = st.label || ("طلب #" + st.saleId);
         posAskConfirm({
           title: "إرسال للتجهيز",
-          message: "تأكيد إرسال «" + who + "» للتجهيز وطباعة أوامر المطبخ؟",
+          message: "تأكيد إرسال «" + who + "» للتجهيز؟ المعجنات/المشويات على المطبخ؛ المشروبات أمر تنفيذ على طابعة نقطة البيع.",
           detail: "الإجمالي: " + st.saleTotal.toFixed(3) + " د.ل",
-          confirmLabel: "إرسال للتجهيز وطباعة"
+          confirmLabel: "إرسال للتجهيز"
         }).then(function (ok) {
           if (!ok) return;
           form._posSendConfirmed = true;
@@ -1351,6 +1486,8 @@
   }
 
   function initPosKitchenSentPrint() {
+    // أمر التجهيز يُطبع من هاتف الشيف (KDS + بلوتوث) — لا طباعة تلقائية من كمبيوتر الكاشير.
+    // فاتورة الزبون تُطبع بعد التحصيل عبر initPosCheckoutReceiptPrint.
     try {
       var u = new URL(window.location.href);
       var ks = u.searchParams.get("kitchen_sent");
@@ -1358,11 +1495,6 @@
       var key = "pos-kitchen-print-" + ks;
       if (sessionStorage.getItem(key)) return;
       sessionStorage.setItem(key, "1");
-      if (window.posReceiptPrint) {
-        setTimeout(function () {
-          window.posReceiptPrint(ks, true);
-        }, 400);
-      }
     } catch (e) { /* ignore */ }
   }
 
@@ -1411,7 +1543,9 @@
   function initPosLivePoll() {
     var sidebar = document.getElementById("pos-sidebar-live");
     if (!sidebar || !window.htmx) return;
-    var sec = Math.max(5, parseInt(sidebar.getAttribute("data-live-poll-sec"), 10) || 15);
+    if (document.body._posLivePollTimer) return;
+    var sec = Math.max(8, parseInt(sidebar.getAttribute("data-live-poll-sec"), 10) || 15);
+    var failStreak = 0;
 
     function shouldPausePoll() {
       if (document.hidden) return true;
@@ -1437,15 +1571,22 @@
 
     function tick() {
       if (shouldPausePoll()) return;
-      htmx.trigger(document.body, "pos-live-refresh");
+      try {
+        htmx.trigger(document.body, "pos-live-refresh");
+        failStreak = 0;
+      } catch (e) {
+        failStreak += 1;
+      }
     }
 
-    if (!document.body._posLivePollConfig) {
-      document.body._posLivePollConfig = true;
-    }
-
-    tick();
-    setInterval(tick, sec * 1000);
+    document.body._posLivePollConfig = true;
+    // مؤقت واحد فقط — لا يُعاد إنشاؤه عند htmx:afterSwap
+    document.body._posLivePollTimer = setInterval(tick, sec * 1000);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden && !shouldPausePoll()) tick();
+    });
+    // أول تحديث بعد مهلة قصيرة حتى لا ينافس تحميل الصفحة
+    setTimeout(tick, 2000);
   }
 
   initPosLivePoll();
@@ -1619,6 +1760,18 @@
         var f = document.createElement("form");
         f.method = "post";
         f.action = "/pos/open-order/" + sid;
+        if (window.posEnsureCsrf) window.posEnsureCsrf(f);
+        else {
+          var meta = document.querySelector('meta[name="csrf-token"]');
+          var tok = meta && meta.getAttribute("content");
+          if (tok) {
+            var inp = document.createElement("input");
+            inp.type = "hidden";
+            inp.name = "csrf_token";
+            inp.value = tok;
+            f.appendChild(inp);
+          }
+        }
         document.body.appendChild(f);
         f.submit();
       });

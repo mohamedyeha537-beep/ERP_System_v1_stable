@@ -75,11 +75,13 @@
               {% endif %}
             </td>
             <td>
-              {% if row.remaining_qty > 0 %}
+              {% if row.remaining_qty > 0 and can_skip_restock|default(false) %}
               <label style="font-size:0.82rem;display:flex;align-items:center;gap:0.3rem">
                 <input type="checkbox" name="skip_restock_{{ row.sale_line.id }}" value="1" />
                 <span class="muted">بدون مخزن</span>
               </label>
+              {% elif row.remaining_qty > 0 %}
+              <span class="muted" style="font-size:0.78rem">يُعاد للمخزن</span>
               {% endif %}
             </td>
           </tr>

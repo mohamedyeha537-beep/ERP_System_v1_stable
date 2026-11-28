@@ -16,15 +16,36 @@ DEFAULT_COLOR = "#64748b"
 
 
 def kitchen_section(parent: str, name: str) -> str:
+    """مقهى→DRINKS · بيتزا/باقيت→PASTA · الباقي→GRILL."""
     text = f"{parent} {name}".strip()
-    if "سلط" in text:
-        return "SALAD"
-    if any(k in text for k in ("باست", "مكرون", "أرز", "ارز")):
-        return "PASTA"
-    if parent == "مقهى" or name == "مقهى" or any(k in text for k in ("مشرو", "حلو", "قهو", "كيك")):
+    is_spaghetti = any(
+        x in text for x in ("سباقيت", "سباغي", "سباجيت", "spaghetti")
+    )
+    if parent == "مقهى" or name == "مقهى" or any(
+        k in text for k in ("مشرو", "قهو", "عصير", "شاي", "سموذ")
+    ):
         return "DRINKS"
+    if not is_spaghetti and any(
+        k in text for k in ("بيتز", "باقيت", "باجيت", "معجنات")
+    ):
+        return "PASTA"
     if parent == "مطعم" or name == "مطعم" or any(
-        k in text for k in ("لحم", "برجر", "دجاج", "بيتز", "شور", "مقبل", "فخار", "سمك", "مشو")
+        k in text
+        for k in (
+            "لحم",
+            "برجر",
+            "دجاج",
+            "شور",
+            "مقبل",
+            "فخار",
+            "سمك",
+            "مشو",
+            "سلط",
+            "باست",
+            "مكرون",
+            "أرز",
+            "ارز",
+        )
     ):
         return "GRILL"
     return ""

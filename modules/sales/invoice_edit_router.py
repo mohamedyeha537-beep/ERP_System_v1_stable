@@ -124,18 +124,24 @@ async def invoice_edit_save(
     if settlement_type == "keep" and room_id is not None:
         settlement_type = "room"
 
+    reason = str(form.get("reason") or "").strip() or None
+    settlement_note = str(form.get("settlement_note") or "").strip() or None
+    # إن غيّر التسوية وكتب الملاحظة فقط دون «سبب التعديل» — اعتبر الملاحظة هي السبب
+    if not reason and settlement_note and settlement_type not in ("", "keep"):
+        reason = settlement_note
+
     try:
         edit_completed_invoice(
             db,
             sale_id=sale_id,
             line_updates=updates,
             user_id=user.id,
-            reason=str(form.get("reason") or "").strip() or None,
+            reason=reason,
             settlement_type=settlement_type,
             payment_method_id=payment_method_id,
             room_id=room_id,
             guest_name=str(form.get("guest_name") or "").strip() or None,
-            settlement_note=str(form.get("settlement_note") or "").strip() or None,
+            settlement_note=settlement_note,
         )
         db.commit()
     except InsufficientStock as exc:

@@ -85,6 +85,8 @@ UI_BLOCKS: tuple[UiBlock, ...] = (
     UiBlock("ui_hotel_nav_tourism", "وكالات السياحة والعمولات", "nav", "شريط الفندق — إداري فقط"),
     UiBlock("ui_hotel_nav_settle", "تسوية حسابات الغرف (فندق↔مطعم)", "nav", "شريط الفندق — إخفاؤها عن الاستقبال إن لزم"),
     UiBlock("ui_hotel_nav_debts", "ذمم الحجوزات", "nav", "شريط الفندق"),
+    UiBlock("ui_hotel_nav_wallet_credits", "أرصدة للصرف", "nav", "شريط الفندق — استرداد محفظة"),
+    UiBlock("ui_hotel_nav_customers", "إدارة العملاء", "nav", "شريط الفندق — إنشاء فرد/شركة بدون حجز"),
 )
 
 _UI_BLOCK_MAP = {b.id: b for b in UI_BLOCKS}

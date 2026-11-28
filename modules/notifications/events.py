@@ -61,6 +61,8 @@ HOTEL_UNPAID_SERVICE_ADDED = "hotel.unpaid_service_added"
 HOTEL_PAYMENT_RECEIVED = "hotel.payment_received"
 HOTEL_ROOM_MAINTENANCE = "hotel.room_maintenance"
 HOTEL_ROOM_CLEANING = "hotel.room_cleaning"
+HOTEL_LAUNDRY_ORDER = "hotel.laundry_order"
+HOTEL_LAUNDRY_STATUS = "hotel.laundry_status"
 HOTEL_SHIFT_OPENED = "hotel.shift_opened"
 HOTEL_SHIFT_CLOSED = "hotel.shift_closed"
 HOTEL_SHIFT_OVERDUE = "hotel.shift_overdue"
@@ -141,6 +143,8 @@ ALL_EVENT_KEYS: list[tuple[str, str]] = [
     (HOTEL_PAYMENT_RECEIVED, "سداد حجز فندقي"),
     (HOTEL_ROOM_MAINTENANCE, "طلب صيانة شقة"),
     (HOTEL_ROOM_CLEANING, "مهمة تنظيف شقة"),
+    (HOTEL_LAUNDRY_ORDER, "طلب مغسلة على حساب شقة"),
+    (HOTEL_LAUNDRY_STATUS, "تحديث حالة طلب مغسلة للنزيل"),
     (HOTEL_SHIFT_OPENED, "فتح وردية فندق"),
     (HOTEL_SHIFT_CLOSED, "إقفال وردية فندق"),
     (HOTEL_SHIFT_OVERDUE, "تأخر إقفال وردية"),
@@ -264,6 +268,8 @@ PHASE7_EVENT_KEYS: frozenset[str] = frozenset(
         HOTEL_PAYMENT_RECEIVED,
         HOTEL_ROOM_MAINTENANCE,
         HOTEL_ROOM_CLEANING,
+        HOTEL_LAUNDRY_ORDER,
+        HOTEL_LAUNDRY_STATUS,
     }
 )
 

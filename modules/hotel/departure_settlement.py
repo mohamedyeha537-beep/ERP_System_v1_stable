@@ -51,17 +51,76 @@ class DepartureSettlementPreview:
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False)
 
+    def to_audit_summary_ar(self) -> str:
+        """ملخص قصير لسجل التدقيق — بدون JSON خام."""
+        parts = [
+            f"مغادرة {self.actual_departure}",
+            f"{self.stayed_nights} ليلة",
+        ]
+        if self.is_early_departure and self.cancelled_nights > 0:
+            parts.append(f"مبكرة (−{self.cancelled_nights} ليلة)")
+        parts.append(f"إقامة {self.accommodation_actual} د.ل")
+        paid = self.paid_amount
+        if self.projected_refund_due > Decimal("0.0005"):
+            parts.append(f"فائض متوقع {self.projected_refund_due} د.ل")
+        elif self.refund_due > Decimal("0.0005"):
+            parts.append(f"رصيد {self.refund_due} د.ل")
+        elif self.balance_due > Decimal("0.0005"):
+            parts.append(f"متبقٍ {self.balance_due} د.ل")
+        else:
+            parts.append(f"مدفوع {paid} د.ل · مسدّد")
+        return " · ".join(str(p) for p in parts)[:400]
+
+
+STAFF_NEVER_STAYED_BLOCK = (
+    "«لم يسكن — استرداد كامل» ينقل ما دُفع إلى رصيد صرف. "
+    "هذا القرار للإدارة فقط، ولم تُسجَّل المغادرة ولم تُمس الخزينة. "
+    "تواصل مع المدير ليُبقي الفاتورة أو يسوّي الرصيد دون حركة خزينة."
+)
+
+
+def staff_checkout_block_reason(
+    preview: DepartureSettlementPreview,
+    *,
+    never_stayed: bool,
+) -> str | None:
+    """سبب منع الاستقبال من المغادرة، أو None إن كانت الفاتورة تساوي المدفوع.
+
+    الموظف لا يُنشئ رصيد صرف ولا ديناً جديداً. التسوية بدون أثر على الخزينة للأدمن.
+    """
+    if never_stayed:
+        return STAFF_NEVER_STAYED_BLOCK
+    credit = Decimal(str(preview.projected_refund_due or 0)).quantize(Q)
+    due = Decimal(str(preview.projected_balance_due or 0)).quantize(Q)
+    if credit > Decimal("0.0005"):
+        return (
+            f"هذه المغادرة ستُنشئ رصيد صرف قدره {credit} د.ل لأن المدفوع أكبر من الفاتورة. "
+            "الاستقبال لا يسجّل هذا الرصيد. لم تُغلق المغادرة ولم تُمس الخزينة. "
+            "تواصل مع الإدارة: إبقاء الليالي على الفاتورة، أو تسوية الرصيد دون حركة خزينة، "
+            "أو صرف حقيقي من الخزينة."
+        )
+    if due > Decimal("0.0005"):
+        return (
+            f"هذه المغادرة ستُنشئ ديناً قدره {due} د.ل لأن الفاتورة أكبر من المدفوع. "
+            "الاستقبال لا يسجّل هذا الدين. لم تُغلق المغادرة ولم تُمس الخزينة. "
+            "حصّل الفرق حتى يتساوى المدفوع مع الفاتورة، أو تواصل مع الإدارة إن كان الرقم غير صحيح "
+            "لتسويته دون إدخال مبلغ إلى الخزينة."
+        )
+    return None
+
 
 def preview_departure_settlement(
     db: Session,
     booking: HotelBooking,
     *,
     actual_departure: date | None = None,
+    never_stayed: bool = False,
 ) -> DepartureSettlementPreview:
     """
     الرصيد الرسمي دائماً من build_guest_account (نفس المتغير في أعلى الصفحة).
     أرقام المغادرة المبكرة تُحسب كتقدير منفصل ولا تستبدل الرصيد الرسمي.
     المغادرة بعد الموعد المجدول (Overstay) مسموحة — لا تُرفض؛ الإقامة المسجّلة تبقى كما هي.
+    never_stayed=True: إعفاء كل ليالي الإقامة (استرداد كامل للعربون ناقص خدمات/مطعم).
     """
     if booking.booking_status not in (
         BookingStatus.CHECKED_IN,
@@ -105,7 +164,14 @@ def preview_departure_settlement(
 
     is_early = departure < booking.check_out or same_day_use
     is_late = departure > booking.check_out
-    if is_late or not is_early or departure >= booking.check_out:
+    if never_stayed:
+        stayed_nights = 0
+        cancelled_nights = booked_nights or bill_nights
+        acc_actual = Decimal("0")
+        # إعفاء الإقامة فقط — المطعم/الخدمات تبقى
+        projected_total = (svc_total + pos_total).quantize(Q)
+        is_early = True
+    elif is_late or not is_early or departure >= booking.check_out:
         # في الموعد أو بعده (أو Overstay): بدون تخفيض إقامة
         acc_actual = acc_booked
         projected_total = folio_total
@@ -141,7 +207,10 @@ def preview_departure_settlement(
         paid_amount=paid,
         refund_due=guest.amount_credit,
         balance_due=guest.amount_due,
-        is_early_departure=bool(is_early and departure < booking.check_out and not is_late),
+        is_early_departure=bool(
+            never_stayed
+            or (is_early and departure < booking.check_out and not is_late)
+        ),
         projected_folio_total=projected_total,
         projected_refund_due=projected_refund,
         projected_balance_due=projected_due,
@@ -174,11 +243,17 @@ def accommodation_after_early_departure(
     *,
     actual_departure: date,
     old_check_out: date,
+    never_stayed: bool = False,
 ) -> Decimal:
-    """تخفض الإقامة المخزّنة بنسبة الليالي — عند تقديم/تسجيل المغادرة."""
+    """تخفض الإقامة المخزّنة بنسبة الليالي — عند تقديم/تسجيل المغادرة.
+
+    never_stayed=True: صفر إقامة (النزيل لم يسكن — استرداد كامل للعربون).
+    """
     old_acc = Decimal(str(booking.accommodation_total or 0)).quantize(Q)
     if old_acc <= 0:
         return old_acc
+    if never_stayed:
+        return Decimal("0")
     stay_start = getattr(booking, "first_chargeable_night", None) or booking.check_in
     calendar_nights = max(0, (old_check_out - stay_start).days)
     bill_nights = _accommodation_bill_nights_from_booking(
@@ -193,4 +268,9 @@ def accommodation_after_early_departure(
     stayed = min(max(stayed, 0), bill_nights)
     if stayed <= 0:
         stayed = 1 if old_acc > 0 else 0
+    from modules.hotel.stay_rate_slices import trim_slices_to_nights
+
+    trimmed = trim_slices_to_nights(booking, stayed)
+    if trimmed is not None:
+        return trimmed
     return (old_acc * Decimal(stayed) / Decimal(bill_nights)).quantize(Q)

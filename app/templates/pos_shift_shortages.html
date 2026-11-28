@@ -6,7 +6,7 @@
 <a class="pos-topbar-btn" href="/admin/shift-variances">العجوزات والزيادات</a>
 {% else %}
 {% if not pos_is_kiosk(request) %}
-<a class="pos-topbar-btn" href="/">لوحة التحكم</a>
+<a class="pos-topbar-btn" href="/dashboard">لوحة التحكم</a>
 {% endif %}
 <a class="pos-topbar-btn primary" href="/pos/shift">إدارة الجلسة</a>
 <a class="pos-topbar-btn" href="/admin/shift-variances">العجوزات والزيادات</a>
@@ -198,11 +198,12 @@
           </div>
           <div class="shortage-action-stack" style="flex:0 1 14rem;min-width:12rem">
             {% if r.source is defined and r.source == 'hotel' %}
-            <span class="muted" style="font-size:0.82rem">عجز جلسة فندق — يُخصم من راتب موظف الاستقبال عند الإقفال إن وُجد موظف.</span>
+            <span class="muted" style="font-size:0.82rem">عجز جلسة فندق محفوظ من فرق الإقفال. لا يُخصم من الراتب من هذه الشاشة، ولا يمسحه العفو. السبب في سجل نشاط الجلسات.</span>
             <a class="btn" style="width:100%;padding:0.35rem 0.45rem;font-size:0.82rem;text-align:center" href="{{ r.report_href or ('/admin/hotel/shift/' ~ r.shift_id ~ '/report') }}" target="_blank">تقرير الجلسة</a>
             {% if can_reopen_shift|default(false) %}
             <form method="post" action="/admin/hotel/shift/{{ r.shift_id }}/reopen-draft" style="margin:0"
-                  onsubmit="return confirm('إعادة وردية الفندق #{{ r.shift_id }} إلى مسودة لتعديل المعدود؟');">
+                  onsubmit="return confirm('إعادة وردية الفندق #{{ r.shift_id }} إلى مسودة لتعديل المعدود؟\nإن وُجدت جلسة مفتوحة لاحقة تُقفل إدارياً أولاً.');">
+              <input type="hidden" name="force" value="1" />
               <button type="submit" class="btn" style="width:100%;padding:0.35rem 0.45rem;font-size:0.82rem;background:#eff6ff;border-color:#93c5fd;color:#1d4ed8">↩ إعادة لمسودة</button>
             </form>
             {% endif %}

@@ -29,7 +29,8 @@
 {% endif %}
 
 <p class="muted pos-guide-intro" data-guide-title="ℹ️ عن هذا التقرير" style="margin:0 0 1rem;line-height:1.55">
-  مراجعة كل جلسة بيع على حدة: الإيراد، الفواتير، طرق الدفع، العجز، الفائض، واعتماد الخزينة.
+  مراجعة كل جلسة بيع: الفواتير، وجبات الإفطار (تكلفة فندق بين المطعم والفندق وليست على النزيل)،
+  وجبات حساب الشقق، الكاش والمصرف المعدود، ثم إجمالي المبيعات، والعجز/الفائض واعتماد الخزينة.
 </p>
 
 <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;margin-bottom:1rem">
@@ -55,9 +56,11 @@
           <th>فتح</th>
           <th>إغلاق</th>
           <th>فواتير</th>
-          <th>إجمالي مبيعات</th>
+          <th title="تكلفة فندق — بين المطعم والفندق، ليست على النزيل. يظهر فقط إن وُجدت فواتير إفطار في هذه الجلسة">وجبات الإفطار</th>
+          <th title="مقيّدة على حساب الشقة / النزيل. يظهر فقط إن وُجدت فواتير شقة (غير إفطار) في هذه الجلسة">وجبات حساب الشقق</th>
           <th>كاش معدود</th>
           <th>مصرف معدود</th>
+          <th>إجمالي مبيعات</th>
           <th>عجز</th>
           <th>فائض</th>
           <th>نقاط ولاء</th>
@@ -88,9 +91,20 @@
           <td>{% if r.opened_at %}{{ pos_format_dt(r.opened_at, '%Y-%m-%d %H:%M') }}{% else %}—{% endif %}</td>
           <td>{% if r.closed_at %}{{ pos_format_dt(r.closed_at, '%Y-%m-%d %H:%M') }}{% else %}—{% endif %}</td>
           <td>{{ r.sales_count }}</td>
-          <td>{{ pos_money(r.sales_total) }} <span class="money-currency">د.ل</span></td>
+          <td>
+            {% if r.breakfast_sales and r.breakfast_sales > 0 %}
+            <span style="color:#9a3412;font-weight:600">{{ pos_money(r.breakfast_sales) }}</span>
+            <div class="muted" style="font-size:0.72rem">فندق←مطعم</div>
+            {% else %}—{% endif %}
+          </td>
+          <td>
+            {% if r.room_account_sales and r.room_account_sales > 0 %}
+            {{ pos_money(r.room_account_sales) }}
+            {% else %}—{% endif %}
+          </td>
           <td>{% if r.counted_cash is not none %}{{ pos_money(r.counted_cash) }}{% else %}—{% endif %}</td>
           <td>{% if r.counted_bank is not none %}{{ pos_money(r.counted_bank) }}{% else %}—{% endif %}</td>
+          <td><strong>{{ pos_money(r.sales_total) }}</strong> <span class="money-currency">د.ل</span></td>
           <td>
             {% if r.shortage_total > 0 %}
             <span style="color:#b91c1c;font-weight:600">{{ pos_money(r.shortage_total) }}</span>
@@ -123,7 +137,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="13" class="muted" style="text-align:center;padding:1.5rem">لا توجد جلسات.</td></tr>
+        <tr><td colspan="16" class="muted" style="text-align:center;padding:1.5rem">لا توجد جلسات.</td></tr>
         {% endfor %}
       </tbody>
     </table>

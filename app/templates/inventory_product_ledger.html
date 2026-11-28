@@ -95,6 +95,10 @@
       <label for="counted_qty">الكمية المعدودة ({{ product.unit }})</label>
       <input id="counted_qty" name="counted_qty" type="number" step="0.0001" min="0" required
         value="{{ pos_qty_plain(current_balance) }}" style="width:100%" />
+      <label for="count_supervisor_pin" style="margin-top:0.45rem">PIN مشرف (إلزامي عند زيادة جرد كبيرة)</label>
+      <input id="count_supervisor_pin" name="supervisor_pin" type="password" inputmode="numeric"
+             maxlength="4" pattern="[0-9]*" autocomplete="off" style="width:100%"
+             placeholder="4 أرقام إن لزم" />
       <button type="submit" class="btn btn-primary" style="margin-top:0.65rem">حفظ الجرد</button>
     </form>
   </div>
@@ -116,6 +120,10 @@
       </select>
       <label for="waste_note" style="margin-top:0.45rem">ملاحظة (اختياري)</label>
       <input id="waste_note" name="note" maxlength="200" style="width:100%" />
+      <label for="waste_supervisor_pin" style="margin-top:0.45rem">PIN مشرف (إلزامي للهدر الكبير)</label>
+      <input id="waste_supervisor_pin" name="supervisor_pin" type="password" inputmode="numeric"
+             maxlength="4" pattern="[0-9]*" autocomplete="off" style="width:100%"
+             placeholder="4 أرقام إن لزم" />
       <button type="submit" class="btn" style="margin-top:0.65rem;background:#b91c1c;color:#fff;border-color:#991b1b">تسجيل الهدر</button>
     </form>
   </div>
@@ -154,6 +162,7 @@
         <th>النوع</th>
         <th>الكمية</th>
         <th>الرصيد بعد</th>
+        <th>المستخدم</th>
         <th>التفاصيل</th>
       </tr>
     </thead>
@@ -171,6 +180,7 @@
           {% if row.quantity|float > 0 %}+{% endif %}{{ pos_qty(row.quantity) }}
         </td>
         <td>{{ pos_qty(row.balance_after) }}</td>
+        <td style="font-size:0.85rem">{{ row.user_label or '—' }}</td>
         <td style="font-size:0.85rem">
           {{ row.detail or row.note or '—' }}
           {% if row.purchase_id %}

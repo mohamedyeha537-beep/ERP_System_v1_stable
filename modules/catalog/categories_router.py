@@ -174,6 +174,8 @@ def add_category(
     parent_id: str = Form(""),
     show_in_pos: str = Form(""),
     show_in_shop: str = Form("on"),
+    show_in_table_menu: str = Form("on"),
+    show_in_room_menu: str = Form("on"),
 ):
     """فئة جديدة: بدون أب = رئيسية؛ أو تندرج تحت فئة رئيسية تختارها من القائمة."""
     name = name_ar.strip()
@@ -196,6 +198,8 @@ def add_category(
         color_hex=_normalize_color(color_hex),
         show_in_pos=show_in_pos == "on",
         show_in_shop=show_in_shop == "on",
+        show_in_table_menu=show_in_table_menu == "on",
+        show_in_room_menu=show_in_room_menu == "on",
     )
     db.add(c)
     db.flush()
@@ -223,6 +227,8 @@ def update_category(
     kitchen_section_id: str = Form(""),
     show_in_pos: str = Form(""),
     show_in_shop: str = Form(""),
+    show_in_table_menu: str = Form(""),
+    show_in_room_menu: str = Form(""),
 ):
     cat = db.get(ProductCategory, category_id)
     if cat is None:
@@ -235,6 +241,8 @@ def update_category(
     cat.sort_order = _parse_sort(sort_order)
     cat.show_in_pos = show_in_pos == "on"
     cat.show_in_shop = show_in_shop == "on"
+    cat.show_in_table_menu = show_in_table_menu == "on"
+    cat.show_in_room_menu = show_in_room_menu == "on"
     parent_err = _apply_parent_change(db, cat, parent_root_id)
     if parent_err:
         db.rollback()

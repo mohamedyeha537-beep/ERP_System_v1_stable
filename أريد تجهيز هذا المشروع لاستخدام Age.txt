@@ -1,0 +1,239 @@
+أريد تجهيز هذا المشروع لاستخدام Agent Skills داخل Cursor بشكل احترافي.
+
+مهم جدًا:
+
+* لا تعدل أي كود في المشروع الآن.
+* لا تحذف أي ملف.
+* لا تغير قاعدة البيانات أو .env.
+* لا تنفذ migrations.
+* لا تنشر أي شيء على السيرفر.
+* المطلوب في هذه المرحلة تثبيت وتجهيز المهارات فقط.
+* افحص أي Skill أو script خارجي قبل تشغيله، ولا تشغل أي شيء يقرأ secrets أو .env أو يرسل بيانات المشروع إلى جهة خارجية.
+
+## 1. افحص البيئة
+
+تحقق من:
+
+* إصدار Cursor وطريقة Agent Skills المدعومة.
+* وجود Node.js وnpm وnpx.
+* وجود مجلد `.cursor/skills/`.
+* إن لم يكن موجودًا أنشئه بالطريقة القياسية لـ Cursor.
+
+لا تفترض طريقة تثبيت قديمة. راجع README الحالي لكل مستودع قبل التنفيذ.
+
+## 2. ثبت حزمة التطوير الأساسية
+
+المصدر:
+
+`addyosmani/agent-skills`
+
+أفضل أن تثبت الحزمة الهندسية كاملة لأنها مترابطة:
+
+```bash
+npx skills add addyosmani/agent-skills
+```
+
+وتأكد أن Cursor يستطيع اكتشاف Skills من `.cursor/skills/`.
+
+المهارات ذات الأولوية القصوى لدينا:
+
+* using-agent-skills
+* idea-refine
+* spec-driven-development
+* planning-and-task-breakdown
+* incremental-implementation
+* test-driven-development
+* frontend-ui-engineering
+* api-and-interface-design
+* browser-testing-with-devtools
+* debugging-and-error-recovery
+* code-review-and-quality
+* code-simplification
+* security-and-hardening
+* performance-optimization
+* git-workflow-and-versioning
+* ci-cd-and-automation
+* documentation-and-adrs
+* observability-and-instrumentation
+* shipping-and-launch
+
+## 3. ثبت مهارات التسويق
+
+المصدر:
+
+`erron-ai/marketing-skills`
+
+لا أريد كل المهارات حاليًا. ثبت هذه فقط إن كان CLI الحالي يسمح بذلك:
+
+* product-marketing-context
+* marketing-ideas
+* competitive-intelligence
+* seo-audit
+* ai-seo
+* content-strategy
+* social-content
+* copywriting
+* page-cro
+* analytics-tracking
+* gtm-strategy
+* pricing-strategy
+
+استخدم الصيغة التي يحددها README الحالي، والمتوقع أن تكون مثل:
+
+```bash
+npx skills add erron-ai/marketing-skills --skill product-marketing-context marketing-ideas competitive-intelligence seo-audit ai-seo content-strategy social-content copywriting page-cro analytics-tracking gtm-strategy pricing-strategy
+```
+
+إذا تغيرت صيغة CLI، استخدم الصيغة الرسمية الحالية بدل هذا الأمر.
+
+## 4. أنشئ سياق المشروع
+
+بعد التثبيت، اقرأ المشروع كاملًا Read Only أولًا:
+
+* Architecture
+* Modules
+* Database layer
+* Authentication / Authorization
+* APIs
+* frontend/templates
+* integrations
+* deployment
+* tests
+* configuration
+* security-sensitive areas
+
+ثم أنشئ ملف سياق مناسب للمشروع حتى لا تبدأ Skills من الصفر في كل جلسة.
+
+وبالنسبة للتسويق شغّل أولًا:
+
+`product-marketing-context`
+
+لإنشاء:
+
+`.agents/product-marketing-context.md`
+
+لكن لا تخترع معلومات عن المنتج. استخرج ما تستطيع من المشروع، وضع أي معلومات ناقصة كأسئلة أو TODO.
+
+## 5. طريقة العمل التي أريد اعتمادها بعد التثبيت
+
+عندما أطلب ميزة جديدة:
+
+IDEA
+→ idea-refine
+→ spec-driven-development
+→ planning-and-task-breakdown
+→ incremental-implementation
+→ tests
+→ code-review-and-quality
+→ security-and-hardening
+→ performance review عند الحاجة
+→ shipping-and-launch
+
+وعندما أبلغ عن مشكلة:
+
+debugging-and-error-recovery
+→ تحديد Root Cause
+→ إصلاح بأقل تغيير ممكن
+→ tests
+→ code-review
+→ security review إذا كان التغيير يمس login/auth/API/database/uploads/payments.
+
+ولا أريد إصلاحات عشوائية أو تغييرات واسعة قبل معرفة السبب الحقيقي.
+
+## 6. مراجعات دورية
+
+أريد أن تستطيع استخدام المهارات لإجراء:
+
+### Code Review
+
+مراجعة:
+
+* Bugs
+* architecture
+* maintainability
+* duplicated code
+* dead code
+* database queries
+* error handling
+* concurrency
+* edge cases
+
+### Security Review
+
+فحص:
+
+* Authentication
+* Authorization
+* IDOR
+* CSRF
+* XSS
+* SQL Injection
+* command injection
+* SSRF
+* file uploads
+* session security
+* secrets
+* passwords
+* API security
+* rate limiting
+* dependency vulnerabilities
+* logging of sensitive data
+* privilege escalation
+
+ولا تصلح المشاكل الأمنية تلقائيًا قبل إعطائي تقريرًا بالأولوية:
+CRITICAL / HIGH / MEDIUM / LOW.
+
+### Product Improvement
+
+استخدم:
+
+* idea-refine
+* marketing-ideas
+* competitive-intelligence
+
+لمراجعة النظام واقتراح:
+
+* Features جديدة
+* تحسين UX
+* أتمتة العمليات
+* فرص AI
+* تقليل العمل اليدوي
+* تقارير أفضل
+* أفكار SaaS
+* فرص monetization
+
+مع ترتيب الأفكار حسب:
+Impact / Effort / Risk / Revenue Potential.
+
+### Marketing
+
+استخدم:
+
+* product-marketing-context
+* seo-audit
+* ai-seo
+* content-strategy
+* social-content
+* copywriting
+* page-cro
+* analytics-tracking
+* marketing-ideas
+* gtm-strategy
+
+ولا تنشئ أو تنشر حملات فعلية بدون موافقتي.
+
+## 7. بعد انتهاء التثبيت
+
+لا تبدأ تعديل المشروع.
+
+أعطني تقريرًا مختصرًا يحتوي:
+
+1. Skills التي تم تثبيتها.
+2. مكان تثبيتها.
+3. Skills التي فشل تثبيتها وسبب الفشل.
+4. كيف سيكتشفها Cursor.
+5. أمثلة على الأوامر التي أستطيع أن أطلبها منك.
+6. أي مخاطر أمنية لاحظتها في Skills نفسها.
+7. اقتراحك لأفضل Workflow دائم لهذا المشروع.
+
+ثم توقف وانتظر مني المهمة التالية.

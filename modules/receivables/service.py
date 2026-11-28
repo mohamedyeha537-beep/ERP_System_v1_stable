@@ -127,11 +127,12 @@ def _party_label(
     room_charge: RoomCharge | None,
     customer: Customer | None = None,
     room_number: str | None = None,
+    guest_name: str | None = None,
 ) -> str:
     if sale.context_type == SaleContext.ROOM or room_charge is not None:
         num = room_number or _room_number_from_charge(db, room_charge)
-        guest = None
-        if room_charge is not None:
+        guest = (guest_name or "").strip() or None
+        if not guest and room_charge is not None:
             guest = (room_charge.guest_name_snapshot or "").strip() or None
         return _format_room_party_label(num, guest, sale_id=sale.id)
     if sale.context_type == SaleContext.EXTERNAL and sale.customer_id and customer:
@@ -159,7 +160,7 @@ def _debt_reason(
         if num:
             parts.append(f"قيد على حساب شقة/غرفة رقم {num}")
         else:
-            parts.append(f"قيد على حساب شقة (فاتورة #{sale.id} — رقم الغرفة غير مسجّل)")
+            parts.append(f"قيد على حساب شقة (فاتورة #{sale.id} — رقم الشقة غير مسجّل)")
         if room_charge is not None:
             guest = (room_charge.guest_name_snapshot or "").strip()
             if guest:
@@ -275,6 +276,120 @@ def _aggregate_party_status(
     return InvoicePayStatus.PARTIAL
 
 
+
+def _loyalty_discount_by_sale_ids(db: Session, sale_ids: list[int]) -> dict[int, Decimal]:
+    """خصم الولاء لكل فاتورة — استعلام واحد + تحويل نقاط→دينار."""
+    if not sale_ids:
+        return {}
+    from modules.customers.models import LoyaltyTransaction, LoyaltyTxnKind
+    from modules.customers.service import points_to_dinars
+
+    pts_map: dict[int, Decimal] = {}
+    for sid, pts in db.execute(
+        select(
+            LoyaltyTransaction.sale_id,
+            func.coalesce(func.sum(LoyaltyTransaction.points), 0),
+        )
+        .where(
+            LoyaltyTransaction.sale_id.in_(sale_ids),
+            LoyaltyTransaction.kind == LoyaltyTxnKind.REDEEM,
+        )
+        .group_by(LoyaltyTransaction.sale_id)
+    ).all():
+        if sid is None:
+            continue
+        pts_map[int(sid)] = abs(Decimal(str(pts or 0))).quantize(Decimal("0.001"))
+
+    out: dict[int, Decimal] = {}
+    for sid, pts in pts_map.items():
+        if pts <= 0:
+            continue
+        out[sid] = points_to_dinars(db, pts).quantize(Decimal("0.001"))
+    return out
+
+
+def _hotel_laundry_sale_ids(db: Session, sale_ids: list[int]) -> set[int]:
+    """فواتير مغسلة مربوطة بحجز — تُستبعد من ذمم المطعم (استعلامات مجمّعة)."""
+    if not sale_ids:
+        return set()
+    out: set[int] = set()
+    try:
+        from modules.hotel.booking_models import HotelBookingService
+        from modules.hotel.folio import is_laundry_service
+
+        for sid, code, name in db.execute(
+            select(
+                HotelBookingService.sale_id,
+                HotelBookingService.service_code,
+                HotelBookingService.name_ar,
+            ).where(HotelBookingService.sale_id.in_(sale_ids))
+        ).all():
+            if sid is None:
+                continue
+            c = (code or "").strip().upper()
+            if c == "LAUNDRY" or is_laundry_service(name):
+                out.add(int(sid))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from modules.hotel.folio import is_laundry_service
+
+        for sid, code, note in db.execute(
+            select(RoomCharge.sale_id, RoomCharge.service_code, RoomCharge.note).where(
+                RoomCharge.sale_id.in_(sale_ids)
+            )
+        ).all():
+            if sid is None:
+                continue
+            c = (code or "").strip().upper()
+            if c == "LAUNDRY" or is_laundry_service(note):
+                out.add(int(sid))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _room_charges_for_sale_ids(db: Session, sale_ids: list[int]) -> dict[int, RoomCharge]:
+    if not sale_ids:
+        return {}
+    rows = db.scalars(
+        select(RoomCharge)
+        .where(RoomCharge.sale_id.in_(sale_ids))
+        .options(selectinload(RoomCharge.room))
+    ).all()
+    return {int(rc.sale_id): rc for rc in rows if rc.sale_id is not None}
+
+
+def _open_room_charge_sale_ids_for(db: Session, sale_ids: list[int]) -> set[int]:
+    if not sale_ids:
+        return set()
+    ids = db.scalars(
+        select(RoomCharge.sale_id).where(
+            RoomCharge.sale_id.in_(sale_ids),
+            RoomCharge.is_settled.is_(False),
+        )
+    ).all()
+    return {int(i) for i in ids if i is not None}
+
+
+def _bookings_by_id(db: Session, booking_ids: set[int]) -> dict:
+    if not booking_ids:
+        return {}
+    from modules.hotel.booking_models import HotelBooking
+
+    rows = db.scalars(
+        select(HotelBooking).where(HotelBooking.id.in_(list(booking_ids)))
+    ).all()
+    return {int(b.id): b for b in rows}
+
+
+def _rooms_by_id(db: Session, room_ids: set[int]) -> dict[int, HotelRoom]:
+    if not room_ids:
+        return {}
+    rows = db.scalars(select(HotelRoom).where(HotelRoom.id.in_(list(room_ids)))).all()
+    return {int(r.id): r for r in rows}
+
+
 def build_receivable_rows(
     db: Session,
     *,
@@ -282,22 +397,43 @@ def build_receivable_rows(
     context_filter: str | None = None,
     only_with_balance: bool = False,
     debt_key_filter: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[ReceivableInvoiceRow]:
-    room_open = _open_room_charge_sale_ids(db)
-    room_by_sale = _room_charges_by_sale_id(db)
+    """يبني صفوف الذمم — بدون N+1. limit/offset يقطّعان النتيجة بعد التصفية."""
     raw = _load_completed_sales_with_amounts(db)
+    sale_ids = [int(s.id) for s, _, _ in raw]
+    room_open = _open_room_charge_sale_ids_for(db, sale_ids)
+    room_by_sale = _room_charges_for_sale_ids(db, sale_ids)
+    loyalty_by_sale = _loyalty_discount_by_sale_ids(db, sale_ids)
+    laundry_ids = _hotel_laundry_sale_ids(db, sale_ids)
     customer_ids = {
         int(s.customer_id) for s, _, _ in raw if s.customer_id is not None
     }
     customers = _customers_by_id(db, customer_ids)
+
+    booking_ids: set[int] = set()
+    for sale, _, _ in raw:
+        if int(sale.id) in laundry_ids and getattr(sale, "booking_id", None):
+            continue
+        if sale.context_type == SaleContext.ROOM and int(sale.id) not in room_by_sale:
+            if getattr(sale, "booking_id", None):
+                booking_ids.add(int(sale.booking_id))
+    bookings = _bookings_by_id(db, booking_ids)
+    room_ids = {int(b.room_id) for b in bookings.values() if getattr(b, "room_id", None)}
+    rooms = _rooms_by_id(db, room_ids)
+
     out: list[ReceivableInvoiceRow] = []
     for sale, returned, paid in raw:
+        if int(sale.id) in laundry_ids and getattr(sale, "booking_id", None):
+            continue
+
         net = Decimal(str(sale.total or 0)) - returned
         if net < 0:
             net = Decimal("0")
         net = net.quantize(Decimal("0.001"))
         paid = paid.quantize(Decimal("0.001"))
-        loyalty = sale_loyalty_discount_total(db, int(sale.id))
+        loyalty = loyalty_by_sale.get(int(sale.id), Decimal("0"))
         outstanding = (net - paid - loyalty).quantize(Decimal("0.001"))
         if outstanding < 0:
             outstanding = Decimal("0")
@@ -313,21 +449,27 @@ def build_receivable_rows(
         if rc is not None:
             rid = int(rc.room_id)
             guest = (rc.guest_name_snapshot or "").strip() or None
-            room_num = _room_number_from_charge(db, rc)
-        elif sale.context_type == SaleContext.ROOM:
-            rc_one = db.scalar(
-                select(RoomCharge)
-                .where(RoomCharge.sale_id == sale.id)
-                .options(selectinload(RoomCharge.room))
-            )
-            if rc_one is not None:
-                rc = rc_one
-                rid = int(rc.room_id)
-                guest = (rc.guest_name_snapshot or "").strip() or None
+            if rc.room is not None:
+                room_num = str(rc.room.number or "").strip() or None
+            else:
                 room_num = _room_number_from_charge(db, rc)
+        elif sale.context_type == SaleContext.ROOM and getattr(sale, "booking_id", None):
+            booking = bookings.get(int(sale.booking_id))
+            if booking is not None:
+                if booking.room_id:
+                    rid = int(booking.room_id)
+                    rm = rooms.get(rid)
+                    if rm is not None:
+                        room_num = str(rm.number or "").strip() or None
+                guest = (booking.guest_name or "").strip() or None
 
         party = _party_label(
-            db, sale, room_charge=rc, customer=customer, room_number=room_num
+            db,
+            sale,
+            room_charge=rc,
+            customer=customer,
+            room_number=room_num,
+            guest_name=guest,
         )
         dkey = make_debt_key(sale, room_charge=rc, party_label=party)
 
@@ -374,14 +516,38 @@ def build_receivable_rows(
                 guest_name=guest,
             )
         )
+
+    if limit is not None:
+        off = max(0, int(offset or 0))
+        lim = max(1, min(int(limit), 100))
+        return out[off : off + lim]
     return out
+
+
+def count_receivable_rows(
+    db: Session,
+    *,
+    pay_filter: str | None = None,
+    context_filter: str | None = None,
+    only_with_balance: bool = False,
+    debt_key_filter: str | None = None,
+) -> int:
+    return len(
+        build_receivable_rows(
+            db,
+            pay_filter=pay_filter,
+            context_filter=context_filter,
+            only_with_balance=only_with_balance,
+            debt_key_filter=debt_key_filter,
+        )
+    )
 
 
 def list_unlinked_room_receivable_rows(
     db: Session, *, only_with_balance: bool = True
 ) -> list[ReceivableInvoiceRow]:
     """فواتير سياق شقة بلا قيد غرفة — تظهر في الديون لكن لا في تسوية الغرف."""
-    rows = build_receivable_rows(db, only_with_balance=only_with_balance)
+    rows = build_receivable_rows(db, only_with_balance=only_with_balance, limit=200)
     return [
         r
         for r in rows
@@ -392,6 +558,7 @@ def list_unlinked_room_receivable_rows(
 def receivables_summary(
     db: Session, *, context_filter: str | None = None
 ) -> ReceivablesSummary:
+    # ملخص من نفس المسار المجمّع (بدون ترقيم) — لا N+1
     rows = build_receivable_rows(db, context_filter=context_filter)
     total = Decimal("0")
     with_bal = 0

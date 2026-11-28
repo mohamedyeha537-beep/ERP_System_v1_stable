@@ -6,7 +6,8 @@
   {% if error %}
   <div class="alert">{{ error }}</div>
   {% endif %}
-  <form method="post" action="/auth/login">
+  <form method="post" action="/auth/login" autocomplete="on">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
     <label for="username">اسم المستخدم</label>
     <input id="username" name="username" required autocomplete="username" />
     <label for="password">كلمة المرور</label>

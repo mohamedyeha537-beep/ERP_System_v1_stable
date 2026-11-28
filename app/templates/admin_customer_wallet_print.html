@@ -2,29 +2,108 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <title>حركة محفظة {{ txn.id }}</title>
+  <title>حركة محفظة {{ txn.id }} — {{ hotel_name }}</title>
   <style>
-    body { font-family: Tahoma, Arial, sans-serif; padding: 1.2rem; color: #0f172a; }
-    h1 { font-size: 1.15rem; margin: 0 0 0.75rem; }
+    body {
+      font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+      padding: 1.2rem;
+      color: #0f172a;
+      max-width: 28rem;
+      margin: 0 auto;
+    }
+    .print-actions { margin-bottom: 0.85rem; }
+    .receipt-header {
+      text-align: center;
+      margin-bottom: 1rem;
+      padding-bottom: 0.85rem;
+      border-bottom: 2px solid #e2e8f0;
+    }
+    .receipt-logo-wrap { margin: 0 auto 0.45rem; }
+    .receipt-logo {
+      max-height: 72px;
+      max-width: 200px;
+      object-fit: contain;
+    }
+    .receipt-header h1 {
+      font-size: 1.15rem;
+      margin: 0;
+      font-weight: 800;
+    }
+    .receipt-header .meta {
+      margin: 0.2rem 0 0;
+      font-size: 0.88rem;
+      color: #475569;
+      line-height: 1.45;
+    }
+    .receipt-title {
+      margin: 0.65rem 0 0;
+      font-size: 1rem;
+      font-weight: 800;
+      color: #1e40af;
+    }
     table { width: 100%; border-collapse: collapse; }
-    td { padding: 0.35rem 0; border-bottom: 1px solid #e2e8f0; }
-    td:first-child { color: #64748b; width: 40%; }
-    .amt { font-size: 1.4rem; font-weight: 800; }
-    @media print { button { display: none; } }
+    td { padding: 0.4rem 0; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    td:first-child { color: #64748b; width: 38%; font-size: 0.9rem; }
+    td:last-child { font-weight: 600; text-align: left; }
+    .amt { font-size: 1.4rem; font-weight: 800; color: #047857; }
+    .footer {
+      margin-top: 1rem;
+      text-align: center;
+      font-size: 0.82rem;
+      color: #64748b;
+    }
+    @media print {
+      .print-actions { display: none; }
+      body { padding: 0.4rem; }
+    }
   </style>
 </head>
 <body>
-  <button type="button" onclick="window.print()">طباعة</button>
-  <h1>حركة محفظة — {{ customer.company_name or customer.name or ('عميل #' ~ customer.id) }}</h1>
+  <div class="print-actions">
+    <button type="button" onclick="window.print()">طباعة</button>
+  </div>
+
+  <header class="receipt-header">
+    {% set logo = hotel_brand.hotel_print_logo_url or hotel_brand.hotel_logo_url or hotel_brand.print_logo_url or hotel_brand.logo_url %}
+    {% if logo %}
+    <div class="receipt-logo-wrap">
+      <img class="receipt-logo" src="{{ logo }}" alt="logo" />
+    </div>
+    {% endif %}
+    <h1>{{ hotel_name }}</h1>
+    {% if hotel_brand.header_tagline %}
+    <p class="meta">{{ hotel_brand.header_tagline }}</p>
+    {% endif %}
+    {% if hotel_phone %}
+    <p class="meta">هاتف: <span dir="ltr">{{ hotel_phone }}</span></p>
+    {% endif %}
+    {% if hotel_address %}
+    <p class="meta">{{ hotel_address }}</p>
+    {% endif %}
+    <p class="receipt-title">إيصال حركة محفظة</p>
+  </header>
+
   <table>
+    <tr>
+      <td>العميل</td>
+      <td>{{ customer.company_name or customer.name or ('عميل #' ~ customer.id) }}</td>
+    </tr>
     <tr><td>النوع</td><td>{{ kind_ar }}</td></tr>
-    <tr><td>المبلغ</td><td class="amt">{{ '%.3f' % amount_abs }} د.ل</td></tr>
+    <tr><td>المبلغ</td><td class="amt" dir="ltr">{{ '%.3f' % amount_abs }} د.ل</td></tr>
     <tr><td>رقم الحركة</td><td dir="ltr">W-{{ txn.id }}</td></tr>
     <tr><td>التاريخ</td><td>{{ pos_format_dt(txn.created_at, '%Y-%m-%d %H:%M') }}</td></tr>
     <tr><td>الموظف</td><td>{{ employee }}</td></tr>
-    <tr><td>البيان</td><td>{{ txn.note or '—' }}</td></tr>
-    <tr><td>الهاتف</td><td dir="ltr">{{ customer.phone }}</td></tr>
+    <tr><td>الهاتف</td><td dir="ltr">{{ customer.phone or '—' }}</td></tr>
+    <tr><td>وسيلة الدفع</td><td>{{ payment_label }}</td></tr>
+    {% if txn.proof_filename %}
+    <tr>
+      <td>إيصال التحويل</td>
+      <td><a href="/uploads/{{ txn.proof_filename }}" target="_blank" rel="noopener">عرض المرفق</a></td>
+    </tr>
+    {% endif %}
   </table>
+
+  <p class="footer">شكراً لتعاملكم مع {{ hotel_name }}</p>
   <script>window.addEventListener('load', function () { window.print(); });</script>
 </body>
 </html>

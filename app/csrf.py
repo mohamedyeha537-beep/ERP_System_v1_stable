@@ -34,7 +34,7 @@ _EXEMPT_EXACT = (
 )
 
 _MACHINE_OR_GUEST_API_PREFIXES = (
-    "/api/sync",
+    "/api/sync",  # أيضاً خارج stack الرئيسي عبر SyncApiDispatch
     "/api/integration",
     "/api/print-agent",
     "/api/messaging",
@@ -189,12 +189,18 @@ async def _read_body(receive: Receive) -> bytes:
 
 
 def _replay_receive(body: bytes) -> Receive:
+    """إعادة بث الجسم مرة واحدة ثم http.disconnect.
+
+    BaseHTTPMiddleware (Session / @app.middleware) بعد استهلاك الجسم يتوقع
+    disconnect وليس http.request فارغاً — وإلا: RuntimeError → FastAPI 400
+    «There was an error parsing the body» على /api/sync/push.
+    """
     sent = False
 
     async def inner() -> Message:
         nonlocal sent
         if sent:
-            return {"type": "http.request", "body": b"", "more_body": False}
+            return {"type": "http.disconnect"}
         sent = True
         return {"type": "http.request", "body": body, "more_body": False}
 
@@ -215,6 +221,16 @@ class CsrfMiddleware:
         method = (scope.get("method") or "GET").upper()
         path = scope.get("path") or ""
 
+        session = _session_mapping(scope)
+        if session is not None:
+            ensure_csrf_token(session)
+
+        # مسارات الآلة/الضيوف (مثل /api/sync) وGET: لا نقرأ الجسم —
+        # إعادة البث مع طبقات BaseHTTPMiddleware كانت تكسر JSON → 400 parse body.
+        if method not in {"POST", "PUT", "PATCH", "DELETE"} or _path_exempt(path, scope):
+            await self.app(scope, receive, send)
+            return
+
         try:
             body = await _read_body(receive)
         except ValueError:
@@ -224,38 +240,33 @@ class CsrfMiddleware:
 
         replay = _replay_receive(body)
 
-        session = _session_mapping(scope)
-        if session is not None:
+        if session is None:
+            response = HTMLResponse("جلسة غير صالحة.", status_code=403)
+            await response(scope, replay, send)
+            return
+
+        headers = Headers(scope=scope)
+        content_type = headers.get("content-type", "")
+        provided = await _csrf_token_from_body(content_type, body)
+        if not provided:
+            provided = _token_from_headers(scope)
+
+        if not verify_csrf_token(session, provided):
+            session.pop(SESSION_KEY, None)
             ensure_csrf_token(session)
 
-        if method in {"POST", "PUT", "PATCH", "DELETE"} and not _path_exempt(path, scope):
-            if session is None:
-                response = HTMLResponse("جلسة غير صالحة.", status_code=403)
-                await response(scope, replay, send)
-                return
-
-            headers = Headers(scope=scope)
-            content_type = headers.get("content-type", "")
-            provided = await _csrf_token_from_body(content_type, body)
-            if not provided:
-                provided = _token_from_headers(scope)
-
-            if not verify_csrf_token(session, provided):
-                session.pop(SESSION_KEY, None)
-                ensure_csrf_token(session)
-
-                is_htmx = (headers.get("hx-request") or "").lower() == "true"
-                soft = _soft_redirect_path(path, session)
-                if is_htmx:
-                    response = Response(
-                        status_code=403,
-                        headers={"HX-Redirect": soft or "/auth/login?e=csrf"},
-                    )
-                elif soft:
-                    response = RedirectResponse(soft, status_code=303)
-                else:
-                    response = HTMLResponse(_CSRF_FORBIDDEN_HTML, status_code=403)
-                await response(scope, replay, send)
-                return
+            is_htmx = (headers.get("hx-request") or "").lower() == "true"
+            soft = _soft_redirect_path(path, session)
+            if is_htmx:
+                response = Response(
+                    status_code=403,
+                    headers={"HX-Redirect": soft or "/auth/login?e=csrf"},
+                )
+            elif soft:
+                response = RedirectResponse(soft, status_code=303)
+            else:
+                response = HTMLResponse(_CSRF_FORBIDDEN_HTML, status_code=403)
+            await response(scope, replay, send)
+            return
 
         await self.app(scope, replay, send)

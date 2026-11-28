@@ -17,7 +17,7 @@
     <title>{{ store_name }} — المتجر</title>
     {% endif %}
 
-    <link rel="stylesheet" href="/static/shop.css?v=18" />
+    <link rel="stylesheet" href="/static/shop.css?v=19" />
 
     <style>
 
@@ -72,6 +72,13 @@
       {% elif shop_hours is defined and shop_hours.enforce and shop_hours.is_open %}
       <div class="shop-open-hours-hint" title="ساعات قبول الطلبات الأونلاين">
         ⏱ الطلبات متاحة الآن · {{ shop_hours.hours_label }}
+      </div>
+      {% endif %}
+
+      {% if order_channel is defined and order_channel %}
+      <div class="shop-open-hours-hint" style="background:#eff6ff;border-color:#93c5fd">
+        📍 {{ order_subtitle or order_channel.location_label }}
+        {% if order_channel.channel == 'room' %} · على حساب الشقة{% elif order_channel.channel == 'table' %} · طلب طاولة{% endif %}
       </div>
       {% endif %}
 
@@ -282,13 +289,27 @@
 
         highlightProduct: new URLSearchParams(location.search).get("product") || "",
 
-        hours: {{ (shop_hours if shop_hours is defined else {}) | tojson }}
+        hours: {{ (shop_hours if shop_hours is defined else {}) | tojson }},
+
+        channel: {{ (order_channel.channel if order_channel is defined else "delivery") | tojson }},
+
+        locationToken: {{ (order_channel.location_token if order_channel is defined else "") | tojson }},
+
+        locationLabel: {{ (order_channel.location_label if order_channel is defined else "") | tojson }},
+
+        skipDelivery: {{ (order_channel.skip_delivery if order_channel is defined else false) | tojson }},
+
+        chargeToRoom: {{ (order_channel.charge_to_room if order_channel is defined else false) | tojson }},
+
+        guestPhoneRequired: {{ (order_channel.guest_phone_required if order_channel is defined else true) | tojson }},
+
+        orderSubtitle: {{ (order_subtitle if order_subtitle is defined else "") | tojson }}
 
       };
 
     </script>
 
-    <script src="/static/shop.js?v=22"></script>
+    <script src="/static/shop.js?v=25"></script>
 
     {% endif %}
 

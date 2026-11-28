@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 CODE_AR = "1200"
 CODE_REVENUE = "4100"
 CODE_HOTEL_REVENUE = "4150"
+CODE_LAUNDRY_REVENUE = "4510"
 CODE_RETURNS = "4200"
 CODE_CASH = "1110"
 CODE_BANK = "1120"
@@ -51,8 +52,10 @@ CODE_EXPENSE = "5200"
 CODE_INVENTORY = "1300"
 CODE_AP = "2100"
 CODE_EQUITY = "3100"
+CODE_OWNER_EQUITY_BANK = "3120"
 CODE_PAYROLL_EXPENSE = "5300"
 CODE_PAYROLL_PAYABLE = "2200"
+CODE_LAUNDRY_PAYROLL_EXPENSE = "5531"
 CODE_COGS = "5100"
 CODE_EMPLOYEE_RECEIVABLE = "1200"  # سلف موظفين — مبسّط
 
@@ -113,6 +116,23 @@ def _cash_account_code_for_pm(db: Session, payment_method_id: int) -> str:
     if pm is not None and pm.kind == PaymentMethodKind.BANK:
         return CODE_BANK
     return CODE_CASH
+
+
+def _owner_equity_code_for_pm(db: Session, payment_method_id: int) -> str:
+    from modules.payments.models import OWNER_EQUITY_BANK_PM_NAME
+
+    pm = db.get(PaymentMethod, payment_method_id)
+    if pm is None:
+        return CODE_EQUITY
+    kind = pm.kind
+    is_bank = (
+        kind == PaymentMethodKind.BANK
+        if isinstance(kind, PaymentMethodKind)
+        else str(kind).strip().upper() == PaymentMethodKind.BANK.value
+    )
+    if pm.name_ar == OWNER_EQUITY_BANK_PM_NAME or is_bank:
+        return CODE_OWNER_EQUITY_BANK
+    return CODE_EQUITY
 
 
 def _entry_date_from_dt(when: datetime | None) -> date:
@@ -251,6 +271,13 @@ def post_sale_completed_shadow(db: Session, sale: Sale) -> None:
     amount = _q(sale.total)
     if amount <= 0:
         return
+    from modules.hotel.laundry_service import sale_is_hotel_laundry
+
+    revenue_code = CODE_REVENUE
+    revenue_label = "إيراد مبيعات"
+    if sale_is_hotel_laundry(db, sale):
+        revenue_code = CODE_LAUNDRY_REVENUE
+        revenue_label = "إيراد مغسلة"
     post_balanced_entry(
         db,
         idempotency_key=f"sale:completed:{sale.id}",
@@ -260,7 +287,7 @@ def post_sale_completed_shadow(db: Session, sale: Sale) -> None:
         entry_date=_entry_date_from_dt(sale.created_at),
         lines=[
             _LineSpec(CODE_AR, amount, _ZERO, "مستحقات عملاء/غرف"),
-            _LineSpec(CODE_REVENUE, _ZERO, amount, "إيراد مبيعات"),
+            _LineSpec(revenue_code, _ZERO, amount, revenue_label),
         ],
     )
 
@@ -651,14 +678,16 @@ def post_payment_transfer_shadow(db: Session, tf: PaymentTransfer) -> None:
         _LineSpec(from_code, _ZERO, amount, "تحويل صادر"),
     ]
     if tf.transfer_type == PaymentTransferType.OWNER_DRAW:
+        owner_code = _owner_equity_code_for_pm(db, int(tf.to_payment_method_id))
         lines = [
-            _LineSpec(CODE_EQUITY, amount, _ZERO, "سحب مالك"),
+            _LineSpec(owner_code, amount, _ZERO, "سحب مالك"),
             _LineSpec(from_code, _ZERO, amount, "صرف"),
         ]
     elif tf.transfer_type == PaymentTransferType.OWNER_CAPITAL:
+        owner_code = _owner_equity_code_for_pm(db, int(tf.from_payment_method_id))
         lines = [
             _LineSpec(to_code, amount, _ZERO, "إيداع"),
-            _LineSpec(CODE_EQUITY, _ZERO, amount, "رأس مال مالك"),
+            _LineSpec(owner_code, _ZERO, amount, "رأس مال مالك"),
         ]
     post_balanced_entry(
         db,
@@ -676,6 +705,32 @@ def post_payroll_accrual_shadow(db: Session, run: PayrollRun) -> GlJournalEntry 
     amount = _q(run.total_net)
     if amount <= 0:
         return None
+    laundry_amount = _ZERO
+    try:
+        from modules.hotel.laundry_pnl import employee_is_laundry_staff
+
+        for e in run.entries or []:
+            emp = getattr(e, "employee", None)
+            if emp is None and getattr(e, "employee_id", None):
+                from modules.hr.models import Employee
+
+                emp = db.get(Employee, int(e.employee_id))
+            if employee_is_laundry_staff(emp):
+                laundry_amount += _q(e.net_pay)
+    except Exception:  # noqa: BLE001
+        laundry_amount = _ZERO
+    laundry_amount = min(laundry_amount, amount)
+    other_amount = (amount - laundry_amount).quantize(Decimal("0.001"))
+    lines = []
+    if other_amount > 0:
+        lines.append(_LineSpec(CODE_PAYROLL_EXPENSE, other_amount, _ZERO, "مصروف رواتب"))
+    if laundry_amount > 0:
+        lines.append(
+            _LineSpec(
+                CODE_LAUNDRY_PAYROLL_EXPENSE, laundry_amount, _ZERO, "رواتب المغسلة"
+            )
+        )
+    lines.append(_LineSpec(CODE_PAYROLL_PAYABLE, _ZERO, amount, "رواتب مستحقة"))
     return post_balanced_entry(
         db,
         idempotency_key=f"payroll:accrual:{run.id}",
@@ -683,10 +738,7 @@ def post_payroll_accrual_shadow(db: Session, run: PayrollRun) -> GlJournalEntry 
         source_id=run.id,
         description_ar=f"استحقاق رواتب {run.label}",
         entry_date=_entry_date_from_dt(run.posted_at or run.created_at),
-        lines=[
-            _LineSpec(CODE_PAYROLL_EXPENSE, amount, _ZERO, "مصروف رواتب"),
-            _LineSpec(CODE_PAYROLL_PAYABLE, _ZERO, amount, "رواتب مستحقة"),
-        ],
+        lines=lines,
         business_domain=getattr(run, "business_domain", None),
     )
 

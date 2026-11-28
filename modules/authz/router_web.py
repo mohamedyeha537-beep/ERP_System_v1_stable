@@ -77,20 +77,59 @@ def _apply_user_permission_modes(
 
 @router.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
-    return templates.TemplateResponse(
+    from app.csrf import ensure_csrf_token
+
+    try:
+        ensure_csrf_token(request.session)
+    except Exception:
+        pass
+    err = (request.query_params.get("e") or request.query_params.get("error") or "").strip()
+    # جلسة ما زالت نشطة لكن وُجّهت لـ ?e=csrf (مثلاً فتح طلب بدون رمز) — لا تعرض فورم دخول فوق الشريط
+    if request.session.get("user_id") and err in ("csrf", "1", "expired"):
+        return RedirectResponse("/pos", status_code=303)
+    error_msg = None
+    if err in ("csrf", "1", "expired"):
+        error_msg = (
+            "انتهت صلاحية نموذج الدخول أو تغيّرت الجلسة. "
+            "أدخل اسم المستخدم وكلمة المرور ثم اضغط «دخول» مرة أخرى."
+        )
+    response = templates.TemplateResponse(
         "login.html",
-        {"request": request, "error": None},
+        {"request": request, "error": error_msg},
     )
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    return response
 
 
 @router.post("/login", response_class=HTMLResponse)
-def login_submit(
-    request: Request,
-    db: DBSession,
-    username: str = Form(...),
-    password: str = Form(...),
-):
-    uname = username.strip()
+async def login_submit(request: Request, db: DBSession):
+    """تسجيل دخول — قراءة النموذج يدوياً لتفادي JSON 422 عند فقدان الحقول."""
+    uname = ""
+    password = ""
+    form = await request.form()
+    uname = str(form.get("username") or "").strip()
+    password = str(form.get("password") or "")
+    if not uname or not password:
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            try:
+                data = await request.json()
+                if isinstance(data, dict):
+                    uname = str(data.get("username") or "").strip()
+                    password = str(data.get("password") or "")
+            except Exception:
+                pass
+    if not uname or not password:
+        return templates.TemplateResponse(
+            "login.html",
+            {
+                "request": request,
+                "error": "أدخل اسم المستخدم وكلمة المرور ثم اضغط «دخول».",
+            },
+            status_code=status.HTTP_200_OK,
+            headers={"Cache-Control": "no-store"},
+        )
     forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
     client_ip = forwarded or (request.client.host if request.client else "unknown")
     if is_locked(client_ip, uname):
@@ -101,6 +140,7 @@ def login_submit(
                 "error": "تم قفل تسجيل الدخول مؤقتاً بعد محاولات فاشلة. حاول بعد 15 دقيقة.",
             },
             status_code=status.HTTP_200_OK,
+            headers={"Cache-Control": "no-store"},
         )
     user = get_user_by_username(db, uname)
     if user is None or not verify_password(password, user.password_hash):
@@ -110,6 +150,7 @@ def login_submit(
             "login.html",
             {"request": request, "error": "اسم المستخدم أو كلمة المرور غير صحيحة."},
             status_code=status.HTTP_200_OK,
+            headers={"Cache-Control": "no-store"},
         )
     record_success(client_ip, uname)
     if not user.is_active:
@@ -117,14 +158,26 @@ def login_submit(
             "login.html",
             {"request": request, "error": "الحساب معطّل."},
             status_code=status.HTTP_200_OK,
+            headers={"Cache-Control": "no-store"},
         )
+    # جلسة نظيفة بعد الدخول — مع الإبقاء على CSRF صالح للنماذج التالية
+    from app.csrf import SESSION_KEY, ensure_csrf_token
+
+    old_csrf = (request.session.get(SESSION_KEY) or "").strip()
+    request.session.clear()
+    if old_csrf:
+        request.session[SESSION_KEY] = old_csrf
+    else:
+        ensure_csrf_token(request.session)
     request.session["user_id"] = user.id
-    from modules.authz.kiosk import is_cashier_kiosk_user
+    from modules.authz.kiosk import is_cashier_kiosk_user, is_laundry_kiosk_user
     from modules.platform.business_domain import (
         is_hotel_scope_user,
         is_restaurant_scope_user,
     )
 
+    if is_laundry_kiosk_user(user):
+        return RedirectResponse("/laundry/pin", status_code=status.HTTP_302_FOUND)
     if is_cashier_kiosk_user(user):
         return RedirectResponse("/pos", status_code=status.HTTP_302_FOUND)
     from modules.authz.domain_scope import default_landing_path
@@ -143,7 +196,15 @@ def login_submit(
 @router.get("/logout")
 def logout(request: Request):
     request.session.clear()
-    return RedirectResponse("/auth/login", status_code=status.HTTP_302_FOUND)
+    from app.csrf import ensure_csrf_token
+
+    try:
+        ensure_csrf_token(request.session)
+    except Exception:
+        pass
+    response = RedirectResponse("/auth/login", status_code=status.HTTP_302_FOUND)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 # --- Admin: roles / users (mounted with prefix /admin in main) ---
@@ -151,11 +212,22 @@ def logout(request: Request):
 admin_router = APIRouter(prefix="/admin", tags=["admin"])
 
 
+def _safe_internal_next(raw: str | None) -> str | None:
+    """Accept only same-site relative paths (no scheme / protocol-relative)."""
+    path = (raw or "").strip()
+    if not path.startswith("/") or path.startswith("//"):
+        return None
+    if "\\" in path or "\n" in path or "\r" in path:
+        return None
+    return path
+
+
 @admin_router.post("/view-mode")
 def admin_set_view_mode(
     request: Request,
     user: LoggedInUser,
-    mode: str = Form("general"),
+    mode: str = Form("restaurant"),
+    next: str = Form(""),
 ):
     from modules.platform.business_domain import (
         SESSION_VIEW_MODE_KEY,
@@ -173,15 +245,30 @@ def admin_set_view_mode(
     ):
         raw = ViewMode.RESTAURANT.value
     try:
-        request.session[SESSION_VIEW_MODE_KEY] = ViewMode(raw).value
+        chosen = ViewMode(raw)
     except ValueError:
-        request.session[SESSION_VIEW_MODE_KEY] = (
-            ViewMode.RESTAURANT.value if not is_system_admin(user) else ViewMode.GENERAL.value
+        chosen = (
+            ViewMode.RESTAURANT if not is_system_admin(user) else ViewMode.GENERAL
         )
-    ref = (request.headers.get("referer") or "/").strip()
-    if not ref.startswith("/"):
-        ref = "/"
-    return RedirectResponse(ref, status_code=302)
+    request.session[SESSION_VIEW_MODE_KEY] = chosen.value
+
+    # امسح كاش الهوية حتى يظهر شعار/اسم الفندق أو المطعم فوراً
+    try:
+        from modules.branding.runtime_cache import invalidate_request_brand_cache
+
+        invalidate_request_brand_cache()
+    except Exception:
+        pass
+
+    dest = _safe_internal_next(next)
+    if not dest:
+        if chosen == ViewMode.HOTEL:
+            dest = "/admin/hotel/dashboard"
+        elif chosen == ViewMode.RESTAURANT:
+            dest = "/dashboard"
+        else:
+            dest = "/dashboard"
+    return RedirectResponse(dest, status_code=302)
 
 
 @admin_router.get("/finance-hub", response_class=HTMLResponse)
@@ -282,22 +369,55 @@ def admin_role_save(
 
 def _transfer_wallets_for_admin(db):
     from modules.payments.models import PaymentMethodKind
-    from modules.payments.service import list_payment_methods, payment_method_kind_matches
+    from modules.payments.service import (
+        ensure_hotel_treasury_payment_methods,
+        list_payment_methods,
+        payment_method_kind_matches,
+    )
+    from modules.payments.shift_handoff_service import ensure_main_treasury_payment_methods
 
-    return [
+    ensure_main_treasury_payment_methods(db)
+    ensure_hotel_treasury_payment_methods(db)
+
+    def _dom_rank(m) -> int:
+        raw = getattr(m, "business_domain", None)
+        val = raw.value if hasattr(raw, "value") else str(raw or "").strip().lower()
+        if val == "restaurant":
+            return 0
+        if val == "hotel":
+            return 1
+        return 2
+
+    rows = [
         m
         for m in list_payment_methods(db, only_active=True)
         if payment_method_kind_matches(m, PaymentMethodKind.CASH)
         or payment_method_kind_matches(m, PaymentMethodKind.BANK)
     ]
+    rows.sort(key=lambda m: (_dom_rank(m), m.sort_order, m.id))
+    return rows
 
 
 def _apply_user_wallet_access(db, user: User, form) -> None:
     from modules.authz.pos_wallet_access import replace_user_wallet_access
 
     send_ids = [int(x) for x in form.getlist("wallet_send") if str(x).isdigit()]
-    recv_ids = [int(x) for x in form.getlist("wallet_recv") if str(x).isdigit()]
-    replace_user_wallet_access(db, int(user.id), send_ids=send_ids, recv_ids=recv_ids)
+    recv_hotel_ids = [
+        int(x) for x in form.getlist("wallet_recv_hotel") if str(x).isdigit()
+    ]
+    recv_restaurant_ids = [
+        int(x) for x in form.getlist("wallet_recv_restaurant") if str(x).isdigit()
+    ]
+    # توافق خلفي إن وُجد الحقل القديم فقط
+    legacy_recv = [int(x) for x in form.getlist("wallet_recv") if str(x).isdigit()]
+    replace_user_wallet_access(
+        db,
+        int(user.id),
+        send_ids=send_ids,
+        recv_hotel_ids=recv_hotel_ids if (recv_hotel_ids or recv_restaurant_ids or not legacy_recv) else None,
+        recv_restaurant_ids=recv_restaurant_ids if (recv_hotel_ids or recv_restaurant_ids or not legacy_recv) else None,
+        recv_ids=legacy_recv if not (recv_hotel_ids or recv_restaurant_ids) else None,
+    )
 
 
 def _admin_users_template_ctx(

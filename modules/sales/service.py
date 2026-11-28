@@ -22,6 +22,53 @@ class SalesError(Exception):
     pass
 
 
+def _product_name(db: Session, product_id: int | None) -> str:
+    if not product_id:
+        return "صنف"
+    product = db.get(Product, product_id)
+    if product is None:
+        return f"#{product_id}"
+    return (product.name_ar or "").strip() or f"#{product_id}"
+
+
+def _log_pos_cart_event(
+    db: Session,
+    sale: Sale,
+    *,
+    action: str,
+    summary_ar: str,
+    entity_type: str = "sale_line",
+    entity_id: int | None = None,
+    before: dict | None = None,
+    after: dict | None = None,
+    user_id: int | None = None,
+) -> None:
+    try:
+        from modules.session_activity.models import DOMAIN_RESTAURANT
+        from modules.session_activity.service import actor_from_pos_shift, log_session_event
+
+        shift_id, emp_id, actor_name = actor_from_pos_shift(
+            db, pos_shift_id=sale.pos_shift_id, user_id=user_id or sale.created_by_id
+        )
+        log_session_event(
+            db,
+            domain=DOMAIN_RESTAURANT,
+            action=action,
+            summary_ar=summary_ar,
+            shift_id=shift_id,
+            actor_user_id=user_id or sale.created_by_id,
+            actor_employee_id=emp_id,
+            actor_name=actor_name,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            before=before,
+            after=after,
+            meta={"sale_id": int(sale.id)},
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def create_draft_sale(
     db: Session,
     user_id: int | None,
@@ -580,6 +627,21 @@ def add_line_to_sale(
     db.add(line)
     db.flush()
     _recalc_sale_total(db, sale)
+    pname = (product.name_ar or "").strip() or f"#{product.id}"
+    _log_pos_cart_event(
+        db,
+        sale,
+        action="line_add",
+        summary_ar=f"إضافة «{pname}» × {quantity}",
+        entity_id=int(line.id),
+        after={
+            "product": pname,
+            "qty": str(quantity),
+            "unit_price": str(unit),
+            "line_id": int(line.id),
+        },
+        user_id=user_id,
+    )
     return sale
 
 
@@ -612,16 +674,41 @@ def adjust_line_quantity(
     if delta == 0:
         raise SalesError("الكمية غير صالحة.")
 
+    old_qty = line.quantity
+    line_id_keep = int(line.id)
+    pname = _product_name(db, line.product_id)
+    unit = line.unit_price
     new_qty = (line.quantity + delta).quantize(Decimal("0.0001"))
     if new_qty <= 0:
         _assert_line_removable(line)
         db.delete(line)
-    else:
-        _assert_line_qty_not_below_sent(line, new_qty)
-        line.quantity = new_qty
-        line.line_total = (new_qty * line.unit_price).quantize(Decimal("0.001"))
+        db.flush()
+        _recalc_sale_total(db, sale)
+        _log_pos_cart_event(
+            db,
+            sale,
+            action="line_remove",
+            summary_ar=f"حذف «{pname}» (كانت الكمية {old_qty})",
+            entity_id=line_id_keep,
+            before={"product": pname, "qty": str(old_qty), "unit_price": str(unit)},
+            user_id=sale.created_by_id,
+        )
+        return sale
+    _assert_line_qty_not_below_sent(line, new_qty)
+    line.quantity = new_qty
+    line.line_total = (new_qty * line.unit_price).quantize(Decimal("0.001"))
     db.flush()
     _recalc_sale_total(db, sale)
+    _log_pos_cart_event(
+        db,
+        sale,
+        action="qty_change",
+        summary_ar=f"كمية «{pname}»: {old_qty} → {new_qty}",
+        entity_id=line_id_keep,
+        before={"product": pname, "qty": str(old_qty)},
+        after={"product": pname, "qty": str(new_qty)},
+        user_id=sale.created_by_id,
+    )
     return sale
 
 
@@ -634,9 +721,26 @@ def remove_line(db: Session, sale_id: int, line_id: int) -> Sale:
     if line is None or line.sale_id != sale_id:
         raise SalesError("البند غير موجود.")
     _assert_line_removable(line)
+    pname = _product_name(db, line.product_id)
+    before = {
+        "product": pname,
+        "qty": str(line.quantity),
+        "unit_price": str(line.unit_price),
+        "line_id": int(line.id),
+    }
+    line_id_keep = int(line.id)
     db.delete(line)
     db.flush()
     _recalc_sale_total(db, sale)
+    _log_pos_cart_event(
+        db,
+        sale,
+        action="line_remove",
+        summary_ar=f"حذف «{pname}» × {before['qty']}",
+        entity_id=line_id_keep,
+        before=before,
+        user_id=sale.created_by_id,
+    )
     return sale
 
 
@@ -680,23 +784,50 @@ def add_or_increment_line_to_sale(
             _line_note_match_clause(note_norm),
         )
     ).scalar_one_or_none()
+    pname = (product.name_ar or "").strip() or f"#{product.id}"
     if existing:
+        old_qty = existing.quantity
         existing.quantity = (existing.quantity + quantity).quantize(Decimal("0.0001"))
         existing.line_total = (existing.quantity * existing.unit_price).quantize(Decimal("0.001"))
         db.flush()
-    else:
-        line_total = (quantity * unit).quantize(Decimal("0.001"))
-        line = SaleLine(
-            sale_id=sale.id,
-            product_id=product.id,
-            quantity=quantity,
-            unit_price=unit,
-            line_total=line_total,
-            line_note=note_norm,
+        _recalc_sale_total(db, sale)
+        _log_pos_cart_event(
+            db,
+            sale,
+            action="qty_change",
+            summary_ar=f"زيادة «{pname}»: {old_qty} → {existing.quantity}",
+            entity_id=int(existing.id),
+            before={"product": pname, "qty": str(old_qty)},
+            after={"product": pname, "qty": str(existing.quantity)},
+            user_id=user_id,
         )
-        db.add(line)
-        db.flush()
+        return sale
+    line_total = (quantity * unit).quantize(Decimal("0.001"))
+    line = SaleLine(
+        sale_id=sale.id,
+        product_id=product.id,
+        quantity=quantity,
+        unit_price=unit,
+        line_total=line_total,
+        line_note=note_norm,
+    )
+    db.add(line)
+    db.flush()
     _recalc_sale_total(db, sale)
+    _log_pos_cart_event(
+        db,
+        sale,
+        action="line_add",
+        summary_ar=f"إضافة «{pname}» × {quantity}",
+        entity_id=int(line.id),
+        after={
+            "product": pname,
+            "qty": str(quantity),
+            "unit_price": str(unit),
+            "line_id": int(line.id),
+        },
+        user_id=user_id,
+    )
     return sale
 
 
@@ -761,6 +892,12 @@ def send_draft_to_kitchen(
 
     sale.sent_to_kitchen_at = datetime.now(timezone.utc)
     mark_lines_kitchen_sent(db, sale)
+    try:
+        from modules.sales.prep_snapshot import ensure_prep_snapshot
+
+        ensure_prep_snapshot(db, sale, source="kitchen_send", user_id=user_id)
+    except Exception:  # noqa: BLE001
+        pass
     db.flush()
     try:
         from modules.notifications.hooks import emit_order_sent_to_kitchen
@@ -777,6 +914,9 @@ def complete_sale(
     user_id: int | None,
     *,
     pos_shift_id: int | None = None,
+    room_id: int | None = None,
+    guest_name: str | None = None,
+    note: str | None = None,
 ) -> Sale:
     sale = load_sale_with_lines(db, sale_id)
     if sale is None or sale.status != SaleStatus.DRAFT:
@@ -809,12 +949,111 @@ def complete_sale(
             note="خصم بيع",
         )
 
+    # سياق الشقة: لا تُكمَل الفاتورة كذمم عائمة — يجب رقم شقة (أو حجز مربوط بشقة)
+    if sale.context_type == SaleContext.ROOM:
+        _assert_room_sale_can_link(
+            db, sale, room_id=room_id
+        )
+
     sale.status = SaleStatus.COMPLETED
     db.flush()
+
+    if sale.context_type == SaleContext.ROOM:
+        _ensure_room_sale_linked(
+            db,
+            sale,
+            user_id=user_id,
+            room_id=room_id,
+            guest_name=guest_name,
+            note=note,
+        )
+
     from modules.gl.posting import post_sale_completed_shadow_safe
 
     post_sale_completed_shadow_safe(db, sale)
     return sale
+
+
+def _assert_room_sale_can_link(
+    db: Session,
+    sale: Sale,
+    *,
+    room_id: int | None = None,
+) -> None:
+    """قبل إتمام فاتورة شقة: يجب معرفة الشقة صراحة أو عبر الحجز."""
+    from modules.hotel.models import RoomCharge
+
+    if db.scalar(select(RoomCharge.id).where(RoomCharge.sale_id == sale.id)):
+        return
+    if room_id is not None:
+        return
+    if sale.booking_id is not None:
+        from modules.hotel.booking_models import HotelBooking
+
+        booking = db.get(HotelBooking, int(sale.booking_id))
+        if booking is not None and booking.room_id is not None:
+            return
+    raise SalesError(
+        "لا يمكن إتمام وجبة شقة بدون رقم شقة. "
+        "اختر الشقة من تبويب «شقة» ثم «قيد على حساب الشقة»، "
+        "أو حوّل الطلب إلى طاولة / طلب خارجي قبل التحصيل."
+    )
+
+
+def _ensure_room_sale_linked(
+    db: Session,
+    sale: Sale,
+    *,
+    user_id: int | None,
+    room_id: int | None = None,
+    guest_name: str | None = None,
+    note: str | None = None,
+) -> None:
+    """بعد إتمام فاتورة شقة: أنشئ قيد الشقة إن لم يوجد — يمنع ذمماً بلا شقة."""
+    from modules.hotel.models import RoomCharge
+    from modules.hotel.service import HotelError, open_room_charge
+
+    if db.scalar(select(RoomCharge.id).where(RoomCharge.sale_id == sale.id)):
+        return
+
+    rid = int(room_id) if room_id is not None else None
+    bid = int(sale.booking_id) if sale.booking_id is not None else None
+    gname = (guest_name or "").strip() or None
+
+    if rid is None and bid is not None:
+        from modules.hotel.booking_models import HotelBooking
+
+        booking = db.get(HotelBooking, bid)
+        if booking is not None and booking.room_id is not None:
+            rid = int(booking.room_id)
+            if not gname:
+                gname = (booking.guest_name or "").strip() or None
+
+    if rid is None:
+        raise SalesError(
+            "لا يمكن إتمام وجبة شقة بدون رقم شقة. "
+            "اختر الشقة ثم قيد الحساب، أو حوّل الطلب إلى طاولة / خارجي."
+        )
+
+    try:
+        open_room_charge(
+            db,
+            sale_id=int(sale.id),
+            room_id=rid,
+            guest_name=gname,
+            note=note,
+            user_id=user_id,
+            booking_id=bid,
+        )
+    except HotelError as exc:
+        raise SalesError(str(exc)) from exc
+
+    # منع ذمم عائمة: لا تُكمَل فاتورة شقة بلا قيد شقة فعلي
+    if db.scalar(select(RoomCharge.id).where(RoomCharge.sale_id == int(sale.id))) is None:
+        raise SalesError(
+            "تعذّر إنشاء قيد الشقة — لم تُكتمل الفاتورة. "
+            "اختر الشقة من تبويب «شقة» ثم أعد الإتمام."
+        )
 
 
 def cancel_sale(db: Session, sale_id: int) -> Sale:

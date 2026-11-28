@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <title>{% if ticket.is_supplement %}تكميل{% else %}تذكرة مطبخ{% endif %} — {{ section.name_ar if section else section_name }} — #{{ sale.id }}</title>
+  <title>{% if ticket.is_supplement %}تكميل{% else %}تذكرة مطبخ{% endif %} — {{ section_name or (section.name if section else 'قسم') }} — #{{ sale.id }}</title>
   <link rel="stylesheet" href="/static/app.css" />
   <style>
     @page { size: 80mm auto; margin: 4mm; }
@@ -42,7 +42,7 @@
 <body>
   <div class="ticket-page">
     <div class="head">
-      <h1>{% if ticket.is_supplement %}تكميل — {% endif %}{{ section_name or (section.name_ar if section else 'قسم') }}</h1>
+      <h1>{% if ticket.is_supplement %}تكميل — {% endif %}{{ section_name or (section.name if section else 'قسم') }}</h1>
       {% if ticket.is_supplement %}
       <div class="meta" style="color:#b45309;font-weight:800">تابع للطلب #{{ sale.id }}</div>
       {% endif %}

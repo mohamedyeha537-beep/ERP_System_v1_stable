@@ -6,8 +6,12 @@
   margin-bottom: 0.25rem;
 }
 .tdesk .kpi-grid-treasury {
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   width: 100%;
+}
+.tdesk .kpi-grid-treasury > .kpi {
+  width: 100%;
+  max-width: 100%;
 }
 .tdesk .kpi {
   position: relative;
@@ -140,8 +144,76 @@
   border: 1px solid #e2e8f0;
   text-decoration: none;
   font-size: 0.9rem;
+  position: relative;
 }
 .tdesk-tabs a.active { background: #2563eb; color: #fff; border-color: transparent; }
+.tdesk-tabs a.tdesk-tab--alert {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+  font-weight: 800;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.15);
+}
+.tdesk-tabs a.tdesk-tab--alert.active {
+  background: #dc2626;
+  color: #fff;
+  border-color: transparent;
+}
+.tdesk-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.35rem;
+  margin-inline-start: 0.35rem;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1;
+  vertical-align: middle;
+}
+.tdesk-tabs a.tdesk-tab--alert.active .tdesk-tab-badge {
+  background: #fff;
+  color: #b91c1c;
+}
+.tdesk-debts-panel {
+  margin: 0.85rem 0;
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+  border: 2px solid #fecaca;
+  background: linear-gradient(135deg, #fef2f2, #fff7ed);
+}
+.tdesk-debts-panel.is-clear {
+  border-color: #bbf7d0;
+  background: linear-gradient(135deg, #f0fdf4, #ecfdf5);
+}
+.tdesk-debts-panel h2 {
+  margin: 0 0 0.35rem;
+  font-size: 1.05rem;
+  color: #991b1b;
+}
+.tdesk-debts-panel.is-clear h2 { color: #166534; }
+.tdesk-debts-panel .tdesk-debts-hint {
+  margin: 0 0 0.75rem;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: #9a3412;
+}
+.tdesk-debts-panel.is-clear .tdesk-debts-hint { color: #166534; }
+.tdesk-kpi .badge-count,
+.tdesk-debts-panel .badge-count {
+  display: inline-block;
+  margin-inline-start: 0.35rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 800;
+}
 .tdesk-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .tdesk-table th, .tdesk-table td { padding: 0.5rem 0.4rem; border-bottom: 1px solid #e2e8f0; text-align: start; }
 .tdesk-table th { color: #64748b; font-size: 0.78rem; }

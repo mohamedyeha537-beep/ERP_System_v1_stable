@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>فاتورة مجمّعة — {{ invoice.party_name or invoice.company_name }}</title>
+    <style>
+      html, body { font-family: "Segoe UI", "Tahoma", "Arial", system-ui, sans-serif; }
+    </style>
+    <link rel="stylesheet" href="/static/app.css" />
+    <link rel="stylesheet" href="/static/receipt_print.css?v=4" />
+    <style>
+      @page { size: A4; margin: 12mm; }
+      .receipt-page { max-width: 210mm; margin: 0 auto; padding: 0.75rem; }
+      .co-inv-head { text-align: center; margin-bottom: 0.85rem; }
+      .co-inv-head h1 { margin: 0.35rem 0 0; font-size: 1.35rem; }
+      .co-inv-meta { font-size: 0.88rem; color: #334155; line-height: 1.55; }
+      .co-block {
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 0.65rem 0.75rem;
+        margin: 0.75rem 0;
+        break-inside: avoid;
+      }
+      .co-block__title {
+        display: flex; flex-wrap: wrap; gap: 0.5rem 1rem;
+        justify-content: space-between; align-items: baseline;
+        margin-bottom: 0.45rem; font-weight: 800;
+      }
+      .co-block table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+      .co-block th, .co-block td {
+        border-bottom: 1px solid #e2e8f0; padding: 0.28rem 0.2rem; text-align: right;
+      }
+      .co-block th { color: #64748b; font-weight: 700; }
+      .co-block__sub {
+        display: flex; justify-content: space-between; gap: 0.5rem;
+        margin-top: 0.4rem; font-size: 0.9rem; font-weight: 800;
+      }
+      .co-grand {
+        margin-top: 1rem; padding: 0.75rem;
+        border: 2px solid #0f766e; border-radius: 10px; background: #f0fdfa;
+      }
+      .co-grand__row {
+        display: flex; justify-content: space-between; gap: 0.5rem;
+        font-size: 1rem; margin: 0.2rem 0;
+      }
+      .co-grand__row--total { font-size: 1.25rem; font-weight: 900; color: #0f766e; }
+      .no-print { margin: 0.75rem auto; max-width: 210mm; text-align: center; }
+      @media print {
+        .no-print { display: none !important; }
+        body { background: #fff; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="no-print">
+      <button class="btn btn-primary" type="button" onclick="window.print()">طباعة</button>
+      <a class="btn" href="/admin/customers/{{ invoice.party_id or invoice.company_id }}">رجوع لملف العميل</a>
+    </div>
+    <div class="receipt-page">
+      <div class="co-inv-head">
+        {% if hotel_branding and hotel_branding.logo_url %}
+        <img src="{{ hotel_branding.logo_url }}" alt="" style="max-height:64px" />
+        {% endif %}
+        <div class="co-inv-meta">{{ hotel_name|default('الفندق') }}</div>
+        <h1>{% if invoice.party_kind == 'COMPANY' %}فاتورة شركة نهائية مجمّعة{% else %}فاتورة نهائية مجمّعة{% endif %}</h1>
+        <div class="co-inv-meta" style="margin-top:0.45rem">
+          <strong>{{ invoice.party_name or invoice.company_name }}</strong>
+          {% if invoice.party_phone or invoice.company_phone %}<br />هاتف: <span dir="ltr">{{ invoice.party_phone or invoice.company_phone }}</span>{% endif %}
+          {% if invoice.filter_mode == 'date' and (invoice.date_from or invoice.date_to) %}
+          <br />تصفية حسب التاريخ:
+          <span dir="ltr">{{ invoice.date_from or '…' }} → {{ invoice.date_to or '…' }}</span>
+          {% elif invoice.filter_mode == 'booking' %}
+          <br />تصفية حسب الحجوزات المحددة
+          {% else %}
+          <br />كامل فترات الحجوزات المحددة
+          {% endif %}
+          <br />عدد الحجوزات: {{ invoice.booking_count }}
+        </div>
+      </div>
+
+      {% for b in invoice.blocks %}
+      <section class="co-block">
+        <div class="co-block__title">
+          <span>
+            {% if b.room_number %}شقة #{{ b.room_number }}{% else %}حجز{% endif %}
+            — النزيل: {{ b.guest_name }}
+          </span>
+          <span class="muted" style="font-weight:600;font-size:0.85rem">
+            مرجع <span dir="ltr">{{ b.reference }}</span>
+            · <span dir="ltr">{{ b.check_in }} → {{ b.check_out }}</span>
+          </span>
+        </div>
+        {% if b.lines %}
+        <table>
+          <thead>
+            <tr><th>البيان</th><th style="width:7rem">المبلغ</th></tr>
+          </thead>
+          <tbody>
+            {% for ln in b.lines %}
+            <tr>
+              <td>{{ ln.description }}</td>
+              <td dir="ltr">{{ '%.3f'|format(ln.amount) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="muted" style="margin:0;font-size:0.85rem">لا بنود على هذا الحجز.</p>
+        {% endif %}
+        <div class="co-block__sub">
+          <span>إجمالي الحجز</span>
+          <span dir="ltr">{{ '%.3f'|format(b.total) }} د.ل</span>
+        </div>
+        <div class="co-block__sub" style="font-weight:600;font-size:0.85rem;color:#64748b">
+          <span>المدفوع / المتبقي</span>
+          <span dir="ltr">{{ '%.3f'|format(b.paid) }} / {{ '%.3f'|format(b.balance) }}</span>
+        </div>
+        <p style="margin:0.35rem 0 0;font-size:0.8rem">
+          <a class="folio-reprint-link" href="{{ b.per_booking_invoice_url }}" target="_blank" rel="noopener">طباعة فاتورة هذا الحجز منفردة</a>
+        </p>
+      </section>
+      {% else %}
+      <p class="muted" style="text-align:center;padding:2rem">لا توجد حجوزات ضمن الفترة المحددة.</p>
+      {% endfor %}
+
+      {% if invoice.blocks %}
+      <div class="co-grand">
+        <div class="co-grand__row co-grand__row--total">
+          <span>الإجمالي النهائي</span>
+          <span dir="ltr">{{ '%.3f'|format(invoice.grand_total) }} د.ل</span>
+        </div>
+        <div class="co-grand__row">
+          <span>إجمالي المدفوع</span>
+          <span dir="ltr">{{ '%.3f'|format(invoice.grand_paid) }} د.ل</span>
+        </div>
+        <div class="co-grand__row">
+          <span>المتبقي</span>
+          <span dir="ltr">{{ '%.3f'|format(invoice.grand_balance) }} د.ل</span>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+  </body>
+</html>

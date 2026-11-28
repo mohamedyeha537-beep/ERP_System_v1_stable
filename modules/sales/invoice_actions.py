@@ -33,8 +33,11 @@ def user_can_print_receipt(user: User) -> bool:
 
 
 def user_can_correct_payment(user: User) -> bool:
-    return user_has_permission(user, SALES_CORRECT_PAYMENT) or user_has_permission(
-        user, PAYMENTS_MANAGE
+    """تصحيح كاش↔مصرف على فاتورة مكتملة — للكاشير والأدمن/المدفوعات."""
+    return (
+        user_has_permission(user, SALES_CORRECT_PAYMENT)
+        or user_has_permission(user, SALES_CREATE)
+        or user_has_permission(user, PAYMENTS_MANAGE)
     )
 
 

@@ -18,6 +18,7 @@ def run_cycle(db: Session, *, event_limit: int = 20, retry_limit: int = 25) -> i
     n += _maybe_expiry_scan(db)
     n += _maybe_hotel_guest_reminders(db)
     n += _maybe_hotel_late_checkout_tick(db)
+    n += _maybe_hotel_auto_check_in_tick(db)
     n += _maybe_hotel_auto_no_show_tick(db)
     n += _maybe_hotel_shift_overdue(db)
     n += _maybe_hotel_daily_close(db)
@@ -99,6 +100,37 @@ def _maybe_hotel_late_checkout_tick(db: Session) -> int:
         except ValueError:
             pass
     count = process_late_checkout_tick(db)
+    set_setting(db, SETTING_TICK_AT, now.isoformat())
+    try:
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+    return count
+
+
+def _maybe_hotel_auto_check_in_tick(db: Session) -> int:
+    """كل ~5 دقائق: تسكين الحجوزات المؤكدة التي حان موعد وصولها."""
+    from modules.hotel.auto_checkin import (
+        SETTING_TICK_AT,
+        TICK_INTERVAL_SECONDS,
+        auto_check_in_enabled,
+        process_auto_check_in_tick,
+    )
+
+    if not auto_check_in_enabled(db):
+        return 0
+    raw = (get_setting(db, SETTING_TICK_AT) or "").strip()
+    now = datetime.now(timezone.utc)
+    if raw:
+        try:
+            last = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+            if (now - last).total_seconds() < TICK_INTERVAL_SECONDS:
+                return 0
+        except ValueError:
+            pass
+    count = process_auto_check_in_tick(db)
     set_setting(db, SETTING_TICK_AT, now.isoformat())
     try:
         db.commit()

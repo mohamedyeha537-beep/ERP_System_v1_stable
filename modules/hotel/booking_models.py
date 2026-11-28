@@ -219,6 +219,8 @@ class HotelBooking(Base):
     #: تمهيد لتقسيمة الفاتورة: من يتحمل الإقامة / الخدمات والمطعم
     stay_payer: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     extras_payer: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    #: فئات تكلفة تتحمّلها الشركة لهذا الحجز (JSON قائمة أكواد: ACCOMMODATION, DAMAGES, …)
+    company_covered_codes: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: مستلم رسائل واتساب لهذا الحجز: COMPANY | GUEST1
     notify_to: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
     #: آخر فترة أُرسلت فيها مطالبة مجدولة (يتوافق مع تكرار الشركة)
@@ -261,6 +263,10 @@ class HotelBooking(Base):
 
     check_in: Mapped[date] = mapped_column(Date, index=True)
     check_out: Mapped[date] = mapped_column(Date, index=True)
+    #: ساعة الوصول المجدولة HH:MM (اختياري — لإقامة يومية متتابعة)
+    check_in_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    #: ساعة المغادرة المجدولة HH:MM
+    check_out_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
     scheduled_check_out: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     #: الموعد المجدول الأصلي للوصول (لا يُستبدل بوقت الوصول الفعلي)
     planned_check_in: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
@@ -270,6 +276,8 @@ class HotelBooking(Base):
     children: Mapped[int] = mapped_column(Integer, default=0)
 
     nightly_rate: Mapped[Decimal] = mapped_column(Numeric(14, 3), default=Decimal("0"))
+    #: شرائح السعر كما حدثت: [{"nights": 7, "rate": "390.000"}, ...]
+    stay_rate_slices: Mapped[str | None] = mapped_column(Text, nullable=True)
     discount_amount: Mapped[Decimal] = mapped_column(Numeric(14, 3), default=Decimal("0"))
     accommodation_total: Mapped[Decimal] = mapped_column(
         Numeric(14, 3), default=Decimal("0")
@@ -356,10 +364,18 @@ class HotelBooking(Base):
     @property
     def nights(self) -> int:
         start = self.first_chargeable_night or self.check_in
+        if self.check_out <= start:
+            return 1
         n = max(0, (self.check_out - start).days)
         if n <= 0 and Decimal(str(self.accommodation_total or 0)) > 0:
             return 1
         return n
+
+    @property
+    def stay_rate_parts(self) -> list[tuple[int, Decimal]]:
+        from modules.hotel.stay_rate_slices import parse_stay_rate_slices
+
+        return parse_stay_rate_slices(getattr(self, "stay_rate_slices", None))
 
     @property
     def is_quotation(self) -> bool:
@@ -456,6 +472,14 @@ class HotelBookingService(Base):
     service_code: Mapped[str | None] = mapped_column(
         String(40), nullable=True, deferred=True
     )
+    #: حالة تنفيذ طلب المغسلة: RECEIVED | IN_PROGRESS | READY | DELIVERED
+    laundry_status: Mapped[str | None] = mapped_column(
+        String(24), nullable=True, deferred=True, index=True
+    )
+    #: صورة فاتورة المشتريات/الخدمات الأخرى (مسار نسبي تحت uploads/)
+    invoice_filename: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, deferred=True
+    )
     #: COMPANY | GUEST | SHARED
     folio_side: Mapped[str | None] = mapped_column(
         String(16), nullable=True, deferred=True
@@ -491,6 +515,8 @@ class HotelBookingPayment(Base):
     )
     # رقم إيصال القبض المطبوع عند استلام المبلغ
     receipt_number: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    # صورة إيصال التحويل/الإيداع المصرفي (للمراجعة لاحقاً)
+    proof_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # ربط العملية بجلسة الاستقبال وموظف الرقم السري
     hotel_shift_id: Mapped[int | None] = mapped_column(
         ForeignKey("hotel_shifts.id", ondelete="SET NULL"), nullable=True, index=True
@@ -543,6 +569,8 @@ class HotelBookingDebtStatus(str, enum.Enum):
     OPEN = "OPEN"
     COLLECTED = "COLLECTED"
     WRITTEN_OFF = "WRITTEN_OFF"
+    #: مديونية وهمية / خطأ تشغيلي — تُلغى دون تسجيل خسارة
+    CORRECTED = "CORRECTED"
 
 
 class HotelBookingDebt(Base):
@@ -750,6 +778,57 @@ class HotelPricingRule(Base):
     date_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     price: Mapped[Decimal] = mapped_column(Numeric(14, 3))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class HotelPricingEvent(Base):
+    """فترة تسعير حدث (مهرجان، موسم، مؤتمر…) بأسعار لكل نوع شقة."""
+
+    __tablename__ = "hotel_pricing_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    property_id: Mapped[int] = mapped_column(
+        ForeignKey("hotel_properties.id", ondelete="CASCADE"), default=1, index=True
+    )
+    name_ar: Mapped[str] = mapped_column(String(160))
+    date_from: Mapped[date] = mapped_column(Date, index=True)
+    date_to: Mapped[date] = mapped_column(Date, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    rates: Mapped[list["HotelPricingEventRate"]] = relationship(
+        back_populates="event",
+        cascade="all, delete-orphan",
+    )
+
+
+class HotelPricingEventRate(Base):
+    """سعر نوع شقة داخل حدث: مبلغ ثابت أو نسبة على الأساسي / سعر الشقة اليدوي."""
+
+    __tablename__ = "hotel_pricing_event_rates"
+    __table_args__ = (
+        UniqueConstraint("event_id", "room_type_id", name="uq_event_room_type_rate"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        ForeignKey("hotel_pricing_events.id", ondelete="CASCADE"), index=True
+    )
+    room_type_id: Mapped[int] = mapped_column(
+        ForeignKey("hotel_room_types.id", ondelete="CASCADE"), index=True
+    )
+    #: fixed = مبلغ لليلة · percent = نسبة على base_price (أو nightly_price للشقة)
+    price_mode: Mapped[str] = mapped_column(String(16), default="fixed")
+    price_value: Mapped[Decimal] = mapped_column(Numeric(14, 3))
+
+    event: Mapped[HotelPricingEvent] = relationship(back_populates="rates")
 
 
 class HotelDailyClosing(Base):

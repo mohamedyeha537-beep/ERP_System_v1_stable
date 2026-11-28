@@ -76,13 +76,16 @@ def _room_available(
 ) -> bool:
     if not room.is_active or not room.show_online:
         return False
-    if not is_room_rentable(room):
-        return False
+    from modules.hotel.availability import room_allows_date_booking
+
     if not room.room_type_id:
         return False
     if check_in is None or check_out is None:
-        return True
+        # بدون تواريخ: جاهزية فورية فقط
+        return is_room_rentable(room)
     if check_out <= check_in:
+        return False
+    if not room_allows_date_booking(room):
         return False
     return first_room_conflict(db, room_id=room.id, check_in=check_in, check_out=check_out) is None
 
@@ -126,6 +129,43 @@ def _card_availability(
     if room.physical_status == RoomPhysicalStatus.CLEANING:
         return True, today, None, "قيد التنظيف — تُتاح بعد التجهيز", "cleaning"
     return True, today, None, "متاحة", "available"
+
+
+def guest_room_description(room: HotelRoom) -> str:
+    """وصف للزائر في /suites — لا يستخدم hotel_rooms.notes (ملاحظات إدارية)."""
+    online = (room.online_description or "").strip()
+    if online:
+        return online
+    rt = room.room_type
+    if rt is not None:
+        type_desc = (rt.description or "").strip()
+        if type_desc:
+            return type_desc
+        beds = (rt.beds_description or "").strip()
+        if beds:
+            return beds
+        cap_parts: list[str] = []
+        adults = int(rt.capacity_adults or 0)
+        children = int(rt.capacity_children or 0)
+        if adults > 0:
+            cap_parts.append(f"تسع {adults} بالغ" + ("ين" if adults >= 3 else ""))
+        if children > 0:
+            cap_parts.append(f"و{children} طفل")
+        max_occ = rt.max_occupancy
+        if max_occ and max_occ > adults + children:
+            cap_parts.append(f"حتى {max_occ} أشخاص")
+        if cap_parts:
+            return " · ".join(cap_parts)
+    bed_parts: list[str] = []
+    if int(room.rooms_count or 0) > 1:
+        bed_parts.append(f"{room.rooms_count} غرف")
+    if int(room.double_beds_count or 0) > 0:
+        bed_parts.append(f"{room.double_beds_count} سرير زوجي")
+    if int(room.single_beds_count or 0) > 0:
+        bed_parts.append(f"{room.single_beds_count} سرير فردي")
+    if bed_parts:
+        return " · ".join(bed_parts)
+    return ""
 
 
 def list_store_rooms(

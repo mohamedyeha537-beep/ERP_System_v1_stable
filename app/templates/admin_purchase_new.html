@@ -173,12 +173,29 @@
 </style>
 {% endblock %}
 {% block body %}
-<div class="row" style="justify-content: space-between; align-items: center">
+<div class="row" style="justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem">
   <h1 style="margin: 0">فاتورة شراء جديدة</h1>
-  <a class="btn" href="/admin/purchases">رجوع للقائمة</a>
+  <div class="row" style="gap: 0.5rem">
+    <a class="btn" href="/admin/purchase-orders">أوامر الشراء</a>
+    <a class="btn" href="/admin/purchases">رجوع للقائمة</a>
+  </div>
 </div>
 
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+
+<div class="card" style="margin:0.75rem 0;border-color:#93c5fd;background:#eff6ff;padding:0.75rem 0.9rem">
+  <p style="margin:0;font-size:0.9rem;line-height:1.55">
+    <strong>المسار الموصى به للمخزون:</strong>
+    أنشئ <a href="/admin/purchase-orders/new">أمر شراء</a> ثم أصدره واستلم الكميات —
+    الفاتورة لا تتجاوز المطلوب، مع فصل مهام المُصدِر/المستلم.
+    {% if inventory_purchase_require_po|default(false) %}
+    <span style="color:#b91c1c;font-weight:700">إلزام أمر الشراء مفعّل — بنود المخزون عبر الاستلام فقط.</span>
+    {% endif %}
+  </p>
+  <p class="muted" style="margin:0.4rem 0 0;font-size:0.82rem">
+    صورة فاتورة المورد إلزامية من {{ purchase_invoice_image_min_amount|default('500') }} د.ل فأكثر (إن لم تُعطَّل العتبة من الإعدادات).
+  </p>
+</div>
 
     <p class="muted" style="margin-top: -0.4rem">
   <strong>فاتورة موحّدة:</strong> أدخل الفاتورة كما وردت من المورّد.
@@ -209,7 +226,7 @@
         <label for="payment_method_id">طريقة السداد</label>
         <select id="payment_method_id" name="payment_method_id" required class="pif-control">
           {% for m in methods if pos_is_purchase_pay_wallet(m) or pos_is_supplier_credit_wallet(m) %}
-          <option value="{{ m.id }}" data-kind="{{ m.kind.value }}" data-credit="{% if pos_is_supplier_credit_wallet(m) %}1{% else %}0{% endif %}">{{ pos_wallet_label(m) }}</option>
+          <option value="{{ m.id }}" data-kind="{{ m.kind.value }}" data-credit="{% if pos_is_supplier_credit_wallet(m) %}1{% else %}0{% endif %}">{{ pos_wallet_option_label(m) }}</option>
           {% endfor %}
         </select>
       </div>
@@ -220,7 +237,7 @@
             <option value="">— لا دفع الآن —</option>
             {% for m in methods %}
             {% if m.name_ar != 'ذمم دائن — مورد (آجل)' %}
-            <option value="{{ m.id }}" data-kind="{{ m.kind.value }}">{{ pos_wallet_label(m) }}</option>
+            <option value="{{ m.id }}" data-kind="{{ m.kind.value }}">{{ pos_wallet_option_label(m) }}</option>
             {% endif %}
             {% endfor %}
           </select>

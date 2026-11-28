@@ -38,6 +38,8 @@
 
   <form method="post" action="/pos/select-table" class="pos-table-tile-form">
 
+    {% include "_csrf_field.html" %}
+
     <input type="hidden" name="table_id" value="{{ cell.id }}" />
 
     <button
@@ -75,6 +77,8 @@
   {% for cell in board %}
 
   <form method="post" action="/pos/select-table" class="pos-table-tile-form">
+
+    {% include "_csrf_field.html" %}
 
     <input type="hidden" name="table_id" value="{{ cell.id }}" />
 
@@ -165,6 +169,7 @@
       {% for cell in board %}
 
       <form method="post" action="/pos/select-table" class="pos-table-tile-form">
+  {% include "_csrf_field.html" %}
 
         <input type="hidden" name="table_id" value="{{ cell.id }}" />
 

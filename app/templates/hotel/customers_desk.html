@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}إدارة العملاء{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=42" />
+<style>
+  .customers-desk { max-width: 58rem; margin: 0.5rem auto 1.5rem; }
+  .customers-desk h1 { margin: 0; font-size: 1.25rem; }
+  .customers-desk table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  .customers-desk th,
+  .customers-desk td {
+    padding: 0.45rem 0.35rem;
+    border-bottom: 1px solid #e2e8f0;
+    text-align: right;
+    vertical-align: top;
+  }
+  .customers-desk th { background: #f8fafc; color: #475569; }
+  .cd-type-tabs {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .cd-type-tabs label {
+    flex: 1;
+    text-align: center;
+    padding: 0.6rem;
+    border: 2px solid #cbd5e1;
+    border-radius: 10px;
+    cursor: pointer;
+    font-weight: 700;
+    background: #fff;
+    position: relative;
+  }
+  .cd-type-tabs input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .cd-type-tabs label:has(input:checked) {
+    border-color: #2563eb;
+    background: #eff6ff;
+    color: #1d4ed8;
+  }
+  .cd-company-only { display: none; }
+  .cd-company-only.is-on { display: block; }
+</style>
+{% endblock %}
+{% block body %}
+{% set active = 'customers' %}
+{% include "_hotel_nav.html" %}
+
+<div class="customers-desk">
+  <div style="display:flex;flex-wrap:wrap;gap:0.65rem;align-items:center;justify-content:space-between;margin-bottom:0.75rem">
+    <div>
+      <h1>👥 إدارة العملاء والشركات</h1>
+      <p class="muted" style="margin:0.35rem 0 0;font-size:0.88rem;line-height:1.5">
+        إنشاء حساب فرد أو شركة للفندق دون حجز — ثم شحن المحفظة أو فتح حجز لاحقاً.
+      </p>
+    </div>
+    <a class="btn" href="/admin/hotel/dashboard">← لوحة الشقق</a>
+  </div>
+
+  {% if saved %}
+  <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
+    <p style="margin:0">تم حفظ العميل بنجاح.</p>
+  </div>
+  {% endif %}
+  {% if error %}
+  <div class="card" style="border-color:#fecaca;background:#fef2f2;margin-bottom:0.75rem">
+    <p style="margin:0;color:#b91c1c">{{ error }}</p>
+  </div>
+  {% endif %}
+
+  {% if can_manage %}
+  <div class="card" style="margin-bottom:0.85rem;border-color:#93c5fd;background:#f8fafc">
+    <h2 style="margin:0 0 0.55rem;font-size:1.05rem">إضافة عميل / شركة جديدة</h2>
+    <form method="post" action="/admin/hotel/customers/add" id="cd-add-form">
+      {% include "_csrf_field.html" %}
+      <div class="cd-type-tabs">
+        <label>
+          <input type="radio" name="customer_type" value="INDIVIDUAL" checked />
+          👤 فرد
+        </label>
+        <label>
+          <input type="radio" name="customer_type" value="COMPANY" />
+          🏢 شركة
+        </label>
+      </div>
+      <div class="row" style="gap:0.55rem;flex-wrap:wrap;align-items:flex-end">
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;font-weight:600;min-width:10rem">
+          رقم الهاتف <span style="color:#dc2626">*</span>
+          <input name="phone" type="tel" required dir="ltr" inputmode="numeric"
+                 maxlength="10" pattern="09[0-9]{8}" placeholder="0912345678" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;font-weight:600;flex:1;min-width:10rem">
+          <span id="cd-name-label">اسم النزيل</span> <span style="color:#dc2626">*</span>
+          <input name="name" required placeholder="الاسم الكامل" />
+        </label>
+        <label class="cd-company-only" id="cd-company-wrap" style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;font-weight:600;flex:1;min-width:10rem">
+          اسم الشركة
+          <input name="company_name" placeholder="اسم الشركة الرسمي" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;font-weight:600;min-width:10rem">
+          البريد (اختياري)
+          <input name="email" type="email" placeholder="email@example.com" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;font-weight:600;flex:1;min-width:12rem">
+          ملاحظات
+          <input name="notes" placeholder="اختياري" />
+        </label>
+        <button class="btn btn-primary" type="submit">حفظ</button>
+      </div>
+    </form>
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <form method="get" action="/admin/hotel/customers" class="row" style="gap:0.45rem;flex-wrap:wrap;align-items:flex-end;margin-bottom:0.65rem">
+      <label style="flex:1;min-width:12rem;display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;font-weight:600">
+        بحث
+        <input name="q" value="{{ search }}" placeholder="اسم · هاتف · شركة..." />
+      </label>
+      <label style="min-width:8rem;display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;font-weight:600">
+        النوع
+        <select name="type">
+          <option value="">الكل</option>
+          <option value="INDIVIDUAL" {% if customer_type == 'INDIVIDUAL' %}selected{% endif %}>أفراد</option>
+          <option value="COMPANY" {% if customer_type == 'COMPANY' %}selected{% endif %}>شركات</option>
+        </select>
+      </label>
+      <button class="btn" type="submit">بحث</button>
+      {% if search or customer_type %}
+      <a class="btn" href="/admin/hotel/customers">إلغاء</a>
+      {% endif %}
+    </form>
+
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>النوع</th>
+          <th>الهاتف</th>
+          <th>الاسم / الشركة</th>
+          <th>محفظة</th>
+          <th>إجراءات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c, st in customer_rows %}
+        <tr>
+          <td>{{ c.id }}</td>
+          <td>{% if c.customer_type.value == 'COMPANY' %}🏢 شركة{% else %}👤 فرد{% endif %}</td>
+          <td dir="ltr"><strong>{{ c.phone }}</strong></td>
+          <td>
+            {{ c.name or '—' }}
+            {% if c.company_name %}<br><span class="muted" style="font-size:0.82rem">{{ c.company_name }}</span>{% endif %}
+          </td>
+          <td style="color:#1d4ed8;font-weight:700">{{ '%.3f' % st.wallet_balance }} د.ل</td>
+          <td>
+            <div style="display:flex;flex-wrap:wrap;gap:0.3rem">
+              <a class="btn btn-sm" href="/admin/customers/{{ c.id }}">تفاصيل</a>
+              <a class="btn btn-sm" href="/admin/hotel/wallet-topup?customer_id={{ c.id }}">شحن محفظة</a>
+              <a class="btn btn-sm btn-primary" href="/admin/hotel/bookings/new?customer_id={{ c.id }}">حجز جديد</a>
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="muted" style="text-align:center;padding:1rem">لا يوجد عملاء — أضف أول حساب أعلاه.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+(function () {
+  var form = document.getElementById('cd-add-form');
+  if (!form) return;
+  var companyWrap = document.getElementById('cd-company-wrap');
+  var nameLabel = document.getElementById('cd-name-label');
+  function syncType() {
+    var isCo = !!form.querySelector('input[name="customer_type"][value="COMPANY"]:checked');
+    if (companyWrap) companyWrap.classList.toggle('is-on', isCo);
+    if (nameLabel) nameLabel.textContent = isCo ? 'اسم المسؤول / جهة الاتصال' : 'اسم النزيل';
+  }
+  form.querySelectorAll('input[name="customer_type"]').forEach(function (el) {
+    el.addEventListener('change', syncType);
+  });
+  syncType();
+})();
+</script>
+{% endblock %}

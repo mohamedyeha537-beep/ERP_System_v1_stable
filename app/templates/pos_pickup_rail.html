@@ -1,4 +1,5 @@
 <form method="post" action="/pos/set-context" class="pos-ext-hub-form" id="pickup-rail-form">
+  {% include "_csrf_field.html" %}
 
   <input type="hidden" name="context_type" value="EXTERNAL" />
 
@@ -29,7 +30,7 @@
 
   </div>
 
-
+</form>
 
   {% if open_orders_nav|length > 0 %}
 
@@ -38,6 +39,7 @@
     {% for row in open_orders_nav %}
 
     <form method="post" action="/pos/open-order/{{ row.id }}" class="pos-hub-open-order-form">
+  {% include "_csrf_field.html" %}
 
       <button type="submit" class="pos-hub-order-chip{% if row.active %} is-active{% endif %}" title="{{ row.status }}">
 
@@ -52,5 +54,3 @@
   </div>
 
   {% endif %}
-
-</form>

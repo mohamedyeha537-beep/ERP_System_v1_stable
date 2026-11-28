@@ -28,6 +28,8 @@ def payables_page(
     pay: str = Query("all"),
     kind: str = Query("inventory"),
     balance_only: int = Query(0, ge=0, le=1),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
 ):
     from modules.platform.business_domain import domain_label, resolve_finance_domain
 
@@ -43,16 +45,22 @@ def payables_page(
     }
     pk = kind_map.get((kind or "inventory").lower(), PurchaseKind.INVENTORY)
     only_bal = balance_only == 1
+    page_size = max(1, min(int(page_size or 50), 100))
+    page = max(1, int(page or 1))
 
     summary = payables_summary(db, kind=pk, domain=domain)
-    rows = build_payable_rows(
+    # قائمة مفلترة مرة واحدة ثم ترقيم — الملخص SQL منفصل خفيف
+    all_rows = build_payable_rows(
         db,
         kind=pk,
         pay_filter=pay_filter,
         only_with_balance=only_bal,
         domain=domain,
     )
-    by_supplier = supplier_debt_groups(rows)
+    total_count = len(all_rows)
+    offset = (page - 1) * page_size
+    rows = all_rows[offset : offset + page_size]
+    by_supplier = supplier_debt_groups(all_rows)
 
     return templates.TemplateResponse(
         "reports_payables.html",
@@ -70,5 +78,10 @@ def payables_page(
                 PurchasePayStatus.PARTIAL: "مدفوعة جزئياً",
                 PurchasePayStatus.UNPAID: "غير مدفوعة",
             },
+            "page": page,
+            "page_size": page_size,
+            "total_count": total_count,
+            "has_prev": page > 1,
+            "has_next": offset + len(rows) < total_count,
         },
     )

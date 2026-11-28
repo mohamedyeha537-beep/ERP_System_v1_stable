@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}أمر شراء #{{ order.id }}{% endblock %}
+{% block body %}
+<div class="row" style="justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem">
+  <div>
+    <h1 style="margin: 0">أمر شراء #{{ order.id }}</h1>
+    <p class="muted" style="margin: 0.35rem 0 0">
+      {{ order.supplier }}
+      · الحالة: <strong>{{ order.status.value }}</strong>
+      {% if order.warehouse %} · {{ order.warehouse.name_ar }}{% endif %}
+    </p>
+  </div>
+  <div class="row" style="gap: 0.5rem">
+    <a class="btn" href="/admin/purchase-orders">القائمة</a>
+    {% if can_issue %}
+    <form method="post" action="/admin/purchase-orders/{{ order.id }}/issue" style="margin:0">
+      <button class="btn btn-primary" type="submit">إصدار الأمر</button>
+    </form>
+    {% endif %}
+    {% if can_cancel %}
+    <form method="post" action="/admin/purchase-orders/{{ order.id }}/cancel" style="margin:0"
+      onsubmit="return confirm('إلغاء أمر الشراء؟');">
+      <button class="btn" type="submit" style="color:#b91c1c">إلغاء</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if error %}<div class="alert">{{ error }}</div>{% endif %}
+{% if saved %}
+<div class="card" style="border-color: #86efac; background: #f0fdf4">
+  <p style="margin: 0">تم التحديث ({{ saved }}).</p>
+</div>
+{% endif %}
+
+{% if order.note %}
+<p class="muted" style="margin-top:0.75rem">ملاحظة: {{ order.note }}</p>
+{% endif %}
+
+<div class="card" style="margin-top:1rem">
+  <h2 style="margin-top:0">البنود</h2>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>الصنف</th>
+          <th>مطلوب</th>
+          <th>مستلم</th>
+          <th>متبقي</th>
+          <th>تكلفة تقديرية</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for ln in order.lines %}
+        {% set rem = (ln.qty_ordered|float) - (ln.qty_received|float) %}
+        <tr>
+          <td>{% if ln.product %}{{ ln.product.name_ar }}{% else %}#{{ ln.product_id }}{% endif %}</td>
+          <td dir="ltr">{{ ln.qty_ordered }}</td>
+          <td dir="ltr">{{ ln.qty_received }}</td>
+          <td dir="ltr">{{ '%.4f'|format(rem) }}</td>
+          <td dir="ltr">{{ pos_money(ln.unit_cost_est) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% if can_receive %}
+<div class="card" style="margin-top:1rem;border-color:#93c5fd;background:#eff6ff">
+  <h2 style="margin-top:0">استلام بضاعة</h2>
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem">
+    يُنشئ فاتورة شراء ويرفع المخزون. لا يمكن تجاوز الكمية المتبقية.
+    من أصدر الأمر لا يستلم بنفسه (فصل مهام).
+  </p>
+  <form method="post" action="/admin/purchase-orders/{{ order.id }}/receive" style="display:grid;gap:0.75rem">
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>الصنف</th>
+            <th>متبقي</th>
+            <th>كمية الاستلام</th>
+            <th>سعر الوحدة</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for ln in order.lines %}
+          {% set rem = (ln.qty_ordered|float) - (ln.qty_received|float) %}
+          {% if rem > 0.00005 %}
+          <tr>
+            <td>{% if ln.product %}{{ ln.product.name_ar }}{% else %}#{{ ln.product_id }}{% endif %}</td>
+            <td dir="ltr">{{ '%.4f'|format(rem) }}</td>
+            <td>
+              <input name="recv_qty_{{ ln.id }}" inputmode="decimal" dir="ltr"
+                placeholder="0" style="width:7rem"
+                max="{{ '%.4f'|format(rem) }}" />
+            </td>
+            <td>
+              <input name="recv_cost_{{ ln.id }}" inputmode="decimal" dir="ltr"
+                value="{{ ln.unit_cost_est }}" style="width:7rem" />
+            </td>
+          </tr>
+          {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="row" style="gap:0.75rem;flex-wrap:wrap">
+      <label style="min-width:12rem">محفظة الدفع *
+        <select name="payment_method_id" required>
+          <option value="">— اختر —</option>
+          {% for m in pay_methods %}
+          <option value="{{ m.id }}">{{ m.name_ar }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="min-width:10rem">مرجع فاتورة المورد
+        <input name="supplier_invoice_ref" maxlength="120" />
+      </label>
+      <label style="flex:1;min-width:12rem">ملاحظة الاستلام
+        <input name="note" maxlength="400" />
+      </label>
+    </div>
+    <button class="btn btn-primary" type="submit" style="width:fit-content">تأكيد الاستلام وإنشاء الفاتورة</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}SEO Center{% endblock %}
 {% block body %}
-<h1 style="margin-top:0">SEO Center — وكلاء السيو</h1>
-<p class="muted">استقبال نتائج n8n الخارجية · مراجعة · موافقة · تطبيق · Rollback</p>
+<h1 style="margin-top:0">SEO Center</h1>
+<p class="muted">فحص داخلي + استقبال نتائج الوكلاء · مراجعة · موافقة · تطبيق · Rollback</p>
 
 <div class="card" style="margin-bottom:1rem;border-color:{% if is_production %}#fecaca;background:#fef2f2{% else %}#bbf7d0;background:#f0fdf4{% endif %}">
   <strong>البيئة الحالية:</strong>
@@ -19,7 +19,7 @@
 {% if flash %}<div class="card" style="background:#f0fdf4;margin-bottom:1rem">تم: {{ flash }}</div>{% endif %}
 {% if error %}<div class="card" style="background:#fef2f2;margin-bottom:1rem;color:#b91c1c">{{ error }}</div>{% endif %}
 
-<nav style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:1.25rem">
+<nav style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:1.25rem;align-items:center">
   <a class="btn btn-primary" href="/admin/seo">لوحة</a>
   <a class="btn" href="/admin/seo/pages">الصفحات</a>
   <a class="btn" href="/admin/seo/issues">المشاكل</a>
@@ -27,7 +27,44 @@
   <a class="btn" href="/admin/seo/reports">التقارير</a>
   <a class="btn" href="/admin/web-marketing">SEO السطوح</a>
   <a class="btn" href="/sitemap.xml" target="_blank" rel="noopener">sitemap.xml</a>
+  {% if p('seo:apply') %}
+  <form method="post" action="/admin/seo/scan" style="margin:0;display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+    <button class="btn btn-primary" type="submit">Run SEO Scan</button>
+  </form>
+  {% endif %}
 </nav>
+
+<div class="card" style="margin-bottom:1rem">
+  <h2 style="margin-top:0">SEO Health (آخر فحص داخلي ناجح فقط)</h2>
+  {% if health and health.scanned %}
+  <p style="font-size:2rem;font-weight:700;margin:0.25rem 0">
+    {{ health.overall_score }} <span class="muted" style="font-size:1rem">/ 100</span>
+  </p>
+  <p class="muted" style="margin:0">
+    Scan #{{ last_crawl.id if last_crawl else '—' }}
+    · {{ health.finished_at or last_crawl.finished_at if last_crawl else '—' }}
+    · صفحات={{ health.pages_scanned or health_detail.pages_scanned or 0 }}
+  </p>
+  <ul style="margin:0.75rem 0 0;padding-inline-start:1.2rem">
+    <li>Critical: {{ severity_counts.critical or 0 }}</li>
+    <li>High: {{ severity_counts.high or 0 }}</li>
+    <li>Medium: {{ severity_counts.medium or 0 }}</li>
+    <li>Low: {{ severity_counts.low or 0 }}</li>
+    <li>Passed checks: {{ health_detail.passed_checks or 0 }} / {{ health_detail.total_checks or 0 }}</li>
+    <li>Indexable: {{ health_detail.indexable_pages or 0 }} · noindex: {{ health_detail.noindex_pages or 0 }}</li>
+    <li>Missing title: {{ 'نعم' if health_detail.missing_title else 'لا' }}
+      · Missing description: {{ 'نعم' if health_detail.missing_description else 'لا' }}</li>
+    <li>Canonical: {{ 'مشاكل' if health_detail.canonical_problems else 'OK' }}
+      · Schema: {{ 'مشاكل' if health_detail.schema_problems else 'OK' }}
+      · Broken links: {{ 'نعم' if health_detail.broken_internal_links else 'لا' }}</li>
+  </ul>
+  <p class="muted" style="font-size:0.85rem;margin:0.75rem 0 0" dir="ltr">{{ health_detail.formula or '' }}</p>
+  {% else %}
+  <p style="font-size:1.25rem;font-weight:600;margin:0.35rem 0">Not scanned yet</p>
+  <p class="muted">لا يوجد Internal SEO Scan ناجح بعد. اضغط Run SEO Scan لبناء النتيجة.</p>
+  {% endif %}
+</div>
 
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0.75rem;margin-bottom:1.25rem">
   <div class="card">
@@ -40,12 +77,12 @@
     {% endif %}
   </div>
   <div class="card">
-    <strong>مشاكل مفتوحة حسب الشدة</strong>
+    <strong>مشاكل مفتوحة (من آخر فحص داخلي)</strong>
     <ul style="margin:0.35rem 0 0;padding-inline-start:1.2rem">
       {% for k,v in severity_counts.items() %}
       <li>{{ k }}: {{ v }}</li>
       {% else %}
-      <li class="muted">لا مشاكل مفتوحة</li>
+      <li class="muted">لا مشاكل / لم يُفحص</li>
       {% endfor %}
     </ul>
   </div>

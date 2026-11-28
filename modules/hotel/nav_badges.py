@@ -21,11 +21,17 @@ _BADGE_TTL_SEC = 120.0
 
 
 def invalidate_hotel_nav_badges(property_id: int | None = None) -> None:
-    """مسح كاش الشارات بعد تغيير حالة غرفة (تنظيف / تعيين / صيانة)."""
+    """مسح كاش الشارات بعد تغيير حالة شقة (تنظيف / تعيين / صيانة)."""
     if property_id is None:
         _BADGE_CACHE.clear()
     else:
         _BADGE_CACHE.pop(int(property_id), None)
+    try:
+        from modules.payments.treasury_debts_alert import invalidate_treasury_debts_alert
+
+        invalidate_treasury_debts_alert()
+    except Exception:
+        pass
 
 
 def _refresh_hotel_debts_badge(db: Session, counts: dict[str, int]) -> None:
@@ -42,11 +48,27 @@ def _refresh_hotel_debts_badge(db: Session, counts: dict[str, int]) -> None:
         counts.pop("hotel_debts", None)
 
 
+def _refresh_hotel_wallet_credits_badge(db: Session, counts: dict[str, int]) -> None:
+    """شارة أرصدة المحفظة للصرف — تُحدَّث دائماً."""
+    try:
+        from modules.customers.wallet_credits import wallet_credits_nav_badge_count
+
+        n = int(wallet_credits_nav_badge_count(db) or 0)
+    except Exception:
+        return
+    if n:
+        counts["hotel_wallet_credits"] = n
+    else:
+        counts.pop("hotel_wallet_credits", None)
+
+
 def hotel_nav_badge_counts(db: Session, *, property_id: int = 1) -> dict[str, int]:
     """أعداد تظهر كشارة حمراء على كروت تنقل الفندق (واللوحة الرئيسية عند الربط)."""
     now = time.monotonic()
     hit = _BADGE_CACHE.get(property_id)
     if hit is not None and (now - hit[0]) < _BADGE_TTL_SEC:
+        # الشارات كلها من الكاش — الذمم/المحفظة أصبحت استعلامات خفيفة
+        # وتُحدَّث مع باقي الشارات عند انتهاء الـ TTL (أو invalidate).
         return dict(hit[1])
 
     today = date.today()
@@ -87,10 +109,12 @@ def hotel_nav_badge_counts(db: Session, *, property_id: int = 1) -> dict[str, in
         db.scalar(
             select(func.count())
             .select_from(HotelBooking)
+            .join(HotelRoom, HotelRoom.id == HotelBooking.room_id)
             .where(
                 HotelBooking.property_id == property_id,
                 HotelBooking.record_kind == RecordKind.BOOKING,
                 HotelBooking.booking_status == BookingStatus.CHECKED_IN,
+                HotelRoom.is_active.is_(True),
             )
         )
         or 0
@@ -136,6 +160,7 @@ def hotel_nav_badge_counts(db: Session, *, property_id: int = 1) -> dict[str, in
         db.scalar(
             select(func.count())
             .select_from(HotelBooking)
+            .join(HotelRoom, HotelRoom.id == HotelBooking.room_id)
             .where(
                 HotelBooking.property_id == property_id,
                 HotelBooking.record_kind == RecordKind.BOOKING,
@@ -144,6 +169,7 @@ def hotel_nav_badge_counts(db: Session, *, property_id: int = 1) -> dict[str, in
                 ),
                 HotelBooking.check_in <= today,
                 HotelBooking.check_out > today,
+                HotelRoom.is_active.is_(True),
             )
         )
         or 0
@@ -280,6 +306,7 @@ def hotel_nav_badge_counts(db: Session, *, property_id: int = 1) -> dict[str, in
         counts["hotel_settle"] = settle
 
     _refresh_hotel_debts_badge(db, counts)
+    _refresh_hotel_wallet_credits_badge(db, counts)
 
     try:
         # شارة فقط عند وجود جلسة مفتوحة متأخرة عن موعد الإقفال —

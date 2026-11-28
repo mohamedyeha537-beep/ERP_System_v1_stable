@@ -22,6 +22,11 @@
   </p>
   <p><strong>رقم فاتورة المورّد / المرجع:</strong> {{ purchase.supplier_invoice_ref or '—' }}</p>
   <p><strong>رقم استلام المخزون:</strong> <code>{{ purchase.receipt_batch_no or ('GR-%06d'|format(purchase.id)) }}</code></p>
+  {% if purchase.po_id %}
+  <p><strong>أمر الشراء:</strong>
+    <a href="/admin/purchase-orders/{{ purchase.po_id }}">#{{ purchase.po_id }}</a>
+  </p>
+  {% endif %}
   <p><strong>طريقة السداد (الفاتورة):</strong> {% if purchase.method %}{{ pos_wallet_label(purchase.method) }}{% else %}—{% endif %}</p>
   {% if is_cost_reference %}
   <p class="muted" style="margin:0.35rem 0;font-size:0.88rem;background:#eff6ff;padding:0.5rem 0.65rem;border-radius:8px;border:1px solid #bfdbfe">
@@ -33,7 +38,7 @@
     <span style="font-weight:700;{% if outstanding > 0 %}color:#b91c1c{% else %}color:#15803d{% endif %}">{{ outstanding }} د.ل</span>
   </p>
   {% if saved_pay %}<div class="alert good">تم تسجيل الدفعة بنجاح.</div>{% endif %}
-  {% if saved_edit %}<div class="alert good">تم حفظ تعديل الفاتورة.</div>{% endif %}
+  {% if saved_edit %}<div class="alert good">تم حفظ تعديل الفاتورة.{% if sync_msg %} {{ sync_msg }}{% endif %}</div>{% endif %}
   {% if cost_saved %}<div class="alert good">تم حفظ تعديل التكلفة.</div>{% endif %}
   {% if error %}<div class="alert">{{ error }}</div>{% endif %}
   <p><strong>المخزن:</strong> {% if purchase.warehouse %}{{ purchase.warehouse.name_ar }}{% else %}—{% endif %}</p>
@@ -152,7 +157,7 @@
       <label>المحفظة</label>
       <select name="payment_method_id" required>
         {% for m in pay_methods if pos_is_purchase_pay_wallet(m) %}
-        <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+        <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
         {% endfor %}
       </select>
     </div>
@@ -173,7 +178,40 @@
 </div>
 {% endif %}
 
-<form method="post" action="/admin/purchases/{{ purchase.id }}/delete" onsubmit="return confirm('{% if is_cost_reference %}حذف مرجع التكلفة هذا؟{% else %}حذف هذه الفاتورة؟ سيُخصم البنود من المخزون.{% endif %}');" style="margin-top: 1rem">
+<form method="post" action="/admin/purchases/{{ purchase.id }}/delete" class="purchase-delete-form" style="margin-top: 1rem">
+  {% if is_cost_reference %}
+  <input type="hidden" name="stock_action" value="keep" />
+  {% elif can_keep_stock_on_delete|default(false) %}
+  <div style="margin-bottom: 0.6rem">
+    <label style="display:block;font-size:0.85rem;margin-bottom:0.35rem">عند الحذف:</label>
+    <label style="display:flex;gap:0.4rem;align-items:flex-start;margin-bottom:0.35rem;font-size:0.88rem">
+      <input type="radio" name="stock_action" value="reverse" checked style="margin-top:0.2rem" />
+      <span>حذف الفاتورة <strong>وخصم الأصناف من المخزون</strong></span>
+    </label>
+    <label style="display:flex;gap:0.4rem;align-items:flex-start;font-size:0.88rem">
+      <input type="radio" name="stock_action" value="keep" style="margin-top:0.2rem" />
+      <span>حذف الفاتورة <strong>فقط</strong> (بدون تعديل المخزون) — أدمن النظام للفاتورة المكررة</span>
+    </label>
+  </div>
+  {% else %}
+  <input type="hidden" name="stock_action" value="reverse" />
+  <p class="muted" style="font-size:0.85rem;margin:0 0 0.5rem">الحذف يعكس المخزون تلقائياً.</p>
+  {% endif %}
   <button class="btn btn-danger" type="submit">حذف الفاتورة</button>
 </form>
+<script>
+(function () {
+  var form = document.querySelector(".purchase-delete-form");
+  if (!form) return;
+  form.addEventListener("submit", function (e) {
+    var modeEl = form.querySelector('input[name="stock_action"]:checked') || form.querySelector('input[name="stock_action"]');
+    var mode = modeEl ? modeEl.value : "reverse";
+    var msg =
+      mode === "keep"
+        ? "حذف الفاتورة فقط دون تعديل رصيد المخزون؟"
+        : "حذف الفاتورة وخصم كل بنودها من المخزون؟";
+    if (!confirm(msg)) e.preventDefault();
+  });
+})();
+</script>
 {% endblock %}

@@ -45,13 +45,13 @@ class Customer(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     phone: Mapped[str] = mapped_column(String(40), index=True)
-    name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    name: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
     email: Mapped[str | None] = mapped_column(String(160), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     customer_type: Mapped[CustomerType] = mapped_column(
         Enum(CustomerType), default=CustomerType.INDIVIDUAL, index=True
     )
-    company_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    company_name: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
     #: فرد تابع لحساب شركة (محفظة الشركة منفصلة)
     parent_company_id: Mapped[int | None] = mapped_column(
         ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True
@@ -206,6 +206,14 @@ class CustomerWalletTransaction(Base):
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 3), default=Decimal("0"))
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # وسيلة القبض عند شحن المحفظة بإيصال (كاش/مصرف) بدون حجز
+    payment_method_id: Mapped[int | None] = mapped_column(
+        ForeignKey("payment_methods.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    proof_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    transfer_id: Mapped[int | None] = mapped_column(
+        ForeignKey("payment_transfers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -216,3 +224,59 @@ class CustomerWalletTransaction(Base):
     )
 
     customer: Mapped[Customer] = relationship(lazy="selectin")
+
+class WalletRefundRequestStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    FULFILLED = "FULFILLED"
+    CANCELLED = "CANCELLED"
+
+
+class WalletRefundRequest(Base):
+    """طلب استرداد محفظة محوّل لأمين الخزينة عند نقص رصيد الاستقبال."""
+
+    __tablename__ = "wallet_refund_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 3), default=Decimal("0"))
+    amount_paid: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), default=Decimal("0")
+    )
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[WalletRefundRequestStatus] = mapped_column(
+        Enum(WalletRefundRequestStatus),
+        default=WalletRefundRequestStatus.PENDING,
+        index=True,
+    )
+    requested_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+    fulfilled_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    fulfilled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    payment_method_id: Mapped[int | None] = mapped_column(
+        ForeignKey("payment_methods.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    purchase_id: Mapped[int | None] = mapped_column(
+        ForeignKey("purchases.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    cancelled_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancel_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    customer: Mapped[Customer] = relationship(lazy="selectin")
+

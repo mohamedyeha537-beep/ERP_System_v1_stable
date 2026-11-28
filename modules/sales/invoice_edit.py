@@ -261,9 +261,11 @@ def _apply_settlement_correction(
         raise InvoiceEditError("نوع التسوية غير صالح.")
     if returned_total > 0:
         raise InvoiceEditError("لا يمكن تغيير طريقة التسوية لفاتورة عليها مرتجعات.")
-    reason_txt = (reason or "").strip()
+    reason_txt = (reason or note or "").strip()
     if not reason_txt:
-        raise InvoiceEditError("أدخل سبب التصحيح عند تغيير طريقة التسوية.")
+        raise InvoiceEditError(
+            "أدخل سبب التصحيح (حقل «سبب التصحيح») عند تغيير طريقة التسوية."
+        )
 
     payments = list_sale_payments(db, sale.id)
     if len(payments) > 1:
@@ -374,6 +376,7 @@ def edit_completed_invoice(
     old_needs = _aggregate_component_needs(db, sale)
 
     changed = False
+    change_logs: list[dict] = []
     for line_id, (qty_raw, price_raw) in line_updates.items():
         line = sale_line_map[int(line_id)]
         qty = Decimal(str(qty_raw)).quantize(Decimal("0.0001"))
@@ -381,6 +384,21 @@ def edit_completed_invoice(
         new_total = (qty * price).quantize(Decimal("0.001"))
         if line.quantity != qty or line.unit_price != price:
             changed = True
+            pname = ""
+            if getattr(line, "product", None) is not None:
+                pname = (line.product.name_ar or "").strip()
+            if not pname:
+                pname = f"#{line.product_id}"
+            change_logs.append(
+                {
+                    "line_id": int(line.id),
+                    "product": pname,
+                    "old_qty": str(line.quantity),
+                    "new_qty": str(qty),
+                    "old_price": str(line.unit_price),
+                    "new_price": str(price),
+                }
+            )
         line.quantity = qty
         line.unit_price = price
         line.line_total = new_total
@@ -448,4 +466,49 @@ def edit_completed_invoice(
         ref_id=sale.id,
         note=reason or f"تعديل فاتورة #{sale.id}",
     )
+    try:
+        from modules.sales.service import _log_pos_cart_event
+
+        for ch in change_logs:
+            qty_changed = ch["old_qty"] != ch["new_qty"]
+            price_changed = ch["old_price"] != ch["new_price"]
+            if price_changed:
+                action = "price_change"
+                summary = (
+                    f"تعديل سعر «{ch['product']}» في فاتورة #{sale.id}: "
+                    f"{ch['old_price']} → {ch['new_price']}"
+                )
+            else:
+                action = "qty_change"
+                summary = (
+                    f"تعديل كمية «{ch['product']}» في فاتورة #{sale.id}: "
+                    f"{ch['old_qty']} → {ch['new_qty']}"
+                )
+            if qty_changed and price_changed:
+                action = "price_change"
+                summary = (
+                    f"تعديل فاتورة #{sale.id} «{ch['product']}»: "
+                    f"كمية {ch['old_qty']}→{ch['new_qty']}، "
+                    f"سعر {ch['old_price']}→{ch['new_price']}"
+                )
+            _log_pos_cart_event(
+                db,
+                sale,
+                action=action,
+                summary_ar=summary,
+                entity_id=ch["line_id"],
+                before={
+                    "product": ch["product"],
+                    "qty": ch["old_qty"],
+                    "unit_price": ch["old_price"],
+                },
+                after={
+                    "product": ch["product"],
+                    "qty": ch["new_qty"],
+                    "unit_price": ch["new_price"],
+                },
+                user_id=user_id,
+            )
+    except Exception:  # noqa: BLE001
+        pass
     return sale

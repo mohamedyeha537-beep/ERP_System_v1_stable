@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}مصروفات وردية الاستقبال{% endblock %}
+{% block body %}
+{% set active = "shift_expense" %}
+{% include "_hotel_nav.html" %}
+
+<div class="row" style="justify-content:space-between;align-items:center;gap:0.75rem;margin:0.75rem 0;flex-wrap:wrap">
+  <div>
+    <h1 style="margin:0">💸 مصروفات الوردية</h1>
+    <p class="muted" style="margin:0.35rem 0 0;font-size:0.9rem">
+      تسجيل مصروف من درج الاستقبال دون فتح شاشة إقفال الوردية.
+      {% if open_shift %}
+      · الجلسة #{{ open_shift.id }}
+      {% if open_shift.employee and open_shift.employee.full_name_ar %} — {{ open_shift.employee.full_name_ar }}{% endif %}
+      {% endif %}
+    </p>
+  </div>
+  <div class="row" style="gap:0.4rem;flex-wrap:wrap">
+    <a class="btn" href="/admin/hotel/bookings?scope=open">← الحجوزات</a>
+    <a class="btn" href="/admin/hotel/shift#hotel-close-panel">إقفال الوردية</a>
+  </div>
+</div>
+
+{% if error %}
+<div class="card" style="border-color:#fecaca;background:#fef2f2;margin-bottom:0.75rem">
+  <p style="margin:0;color:#b91c1c">{{ error }}</p>
+</div>
+{% endif %}
+{% if saved %}
+<div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
+  <p style="margin:0">تم تسجيل المصروف ✓</p>
+</div>
+{% endif %}
+
+{% if not open_shift %}
+<div class="card" style="border-color:#fcd34d;background:#fffbeb">
+  <p style="margin:0">لا توجد جلسة استقبال مفتوحة. افتح الوردية أولاً ثم سجّل المصروف.</p>
+  <p style="margin:0.65rem 0 0">
+    <a class="btn btn-primary" href="/admin/hotel/shift">فتح / متابعة الجلسة</a>
+  </p>
+</div>
+{% else %}
+{% set expense_return_to = "standalone" %}
+{% include "hotel/_shift_expense_form.html" %}
+{% endif %}
+{% endblock %}

@@ -1037,6 +1037,16 @@ def reopen_closed_shift_to_draft(
     except Exception:  # noqa: BLE001
         pass
     why = (reason or "").strip() or "تصحيح أرقام المعدود بعد الإقفال"
+    try:
+        from modules.payments.shift_handovers import cancel_cash_carries_for_shift_reopen
+
+        cancel_cash_carries_for_shift_reopen(
+            db,
+            pos_shift_id=int(shift_id),
+            reason=why,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     if sh.treasury_handoff_at is not None:
         from modules.payments.shift_handoff_service import (
             ShiftHandoffError,

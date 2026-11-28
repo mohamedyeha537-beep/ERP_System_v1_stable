@@ -84,16 +84,20 @@
       </tbody>
     </table>
 
-    <div style="margin-top:1rem;max-width:420px">
-      <label class="muted" style="font-size:0.82rem;display:block;margin-bottom:0.2rem">سبب التعديل (اختياري)</label>
-      <input class="input" type="text" name="reason" placeholder="مثلاً: خطأ في الكمية، تصحيح سعر..." />
-    </div>
-
-    <div class="card" style="margin-top:1rem;background:#f8fafc;border-color:#cbd5e1">
+    <div class="card" id="settlement-correct" style="margin-top:1rem;background:#f8fafc;border-color:#cbd5e1">
       <h2 style="margin:0 0 0.55rem;font-size:1.05rem">تصحيح التسوية المالية</h2>
       <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem">
-        استخدم هذا القسم إذا كانت الفاتورة أُغلقت على وسيلة دفع خطأ أو يجب تحويلها إلى حساب شقة. عند اختيار تسوية جديدة يجب كتابة سبب التعديل أعلاه.
+        إذا أُغلقت الفاتورة كاش بالخطأ وتريدها على الشقة: اختر «قيدها على حساب شقة» واكتب السبب أدناه.
       </p>
+      <div style="margin-bottom:0.85rem;max-width:420px">
+        <label class="muted" style="font-size:0.82rem;display:block;margin-bottom:0.2rem">
+          سبب التصحيح <span style="color:#b91c1c">*</span>
+          <span class="muted">(مطلوب عند تغيير التسوية)</span>
+        </label>
+        <input class="input" type="text" name="reason" id="invoice-edit-reason"
+          placeholder="مثلاً: الشقة أُغلقت خطأ — تحويل فاتورة للكاشير إلى حساب الشقة"
+          style="width:100%" />
+      </div>
       <div style="display:grid;gap:0.45rem">
         <label style="display:flex;gap:0.45rem;align-items:flex-start">
           <input type="radio" name="settlement_type" value="keep" checked />
@@ -108,7 +112,7 @@
           <select name="payment_method_id" style="min-width:14rem">
             <option value="">— اختر وسيلة الدفع —</option>
             {% for m in payment_methods %}
-            <option value="{{ m.id }}" {% if modal.primary_payment_method_id == m.id %}selected{% endif %}>{{ pos_wallet_label(m) }}</option>
+            <option value="{{ m.id }}" {% if modal.primary_payment_method_id == m.id %}selected{% endif %}>{{ pos_wallet_option_label(m) }}</option>
             {% endfor %}
           </select>
         </div>
@@ -133,8 +137,8 @@
             <input class="input" name="guest_name" value="{{ modal.room_charge.guest_name_snapshot if modal.room_charge else '' }}" />
           </div>
           <div>
-            <label class="muted" style="font-size:0.82rem;display:block;margin-bottom:0.2rem">ملاحظة حساب الشقة</label>
-            <input class="input" name="settlement_note" placeholder="مثلاً: تصحيح إغلاق فاتورة على الشقة" />
+            <label class="muted" style="font-size:0.82rem;display:block;margin-bottom:0.2rem">ملاحظة حساب الشقة (اختياري)</label>
+            <input class="input" name="settlement_note" placeholder="تظهر على قيد الشقة إن لزم" />
           </div>
         </div>
       </div>
@@ -154,16 +158,28 @@
   var roomSelect = form.querySelector('select[name="room_id"]');
   var payRadio = form.querySelector('input[name="settlement_type"][value="payment"]');
   var roomRadio = form.querySelector('input[name="settlement_type"][value="room"]');
+  var reason = form.querySelector('#invoice-edit-reason');
+  function markReasonNeeded() {
+    if (!reason) return;
+    var need = (payRadio && payRadio.checked) || (roomRadio && roomRadio.checked);
+    reason.required = !!need;
+  }
   if (paySelect && payRadio) {
     paySelect.addEventListener("change", function () {
       if (paySelect.value) payRadio.checked = true;
+      markReasonNeeded();
     });
   }
   if (roomSelect && roomRadio) {
     roomSelect.addEventListener("change", function () {
       if (roomSelect.value) roomRadio.checked = true;
+      markReasonNeeded();
     });
   }
+  form.querySelectorAll('input[name="settlement_type"]').forEach(function (el) {
+    el.addEventListener("change", markReasonNeeded);
+  });
+  markReasonNeeded();
 })();
 </script>
 {% endblock %}

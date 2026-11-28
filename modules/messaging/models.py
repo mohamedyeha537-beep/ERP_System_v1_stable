@@ -19,6 +19,7 @@ class MessageChannel(str, enum.Enum):
 
 class MessageOutboxStatus(str, enum.Enum):
     PENDING = "pending"
+    SENDING = "sending"
     SENT = "sent"
     FAILED = "failed"
     CANCELLED = "cancelled"

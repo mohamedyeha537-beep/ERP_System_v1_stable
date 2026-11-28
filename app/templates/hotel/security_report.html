@@ -43,6 +43,8 @@
     table { width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.82rem; }
     th, td { border: 1px solid #d1d5db; padding: 0.45rem; vertical-align: top; }
     th { background: #eff6ff; color: #1e3a8a; }
+    .doc-link { font-weight: 700; color: #1d4ed8; text-decoration: none; white-space: nowrap; }
+    .doc-link:hover { text-decoration: underline; }
     .empty { text-align: center; padding: 1.25rem; color: #64748b; }
     @media print {
       body { background: #fff; }
@@ -85,15 +87,18 @@
             <th>الخروج</th>
             <th>الشقة</th>
             <th>الهاتف</th>
+            <th>الوثيقة</th>
           </tr>
         </thead>
         <tbody>
+          {% set guest_doc_allow_upload = false %}
           {% for row in guest_rows %}
           {% set b = row.booking %}
           {% set g = row.guest %}
+          {% set booking = b %}
           <tr>
             <td>{{ row.row_index }}</td>
-            <td>{{ b.reference }}</td>
+            <td><a href="/admin/hotel/bookings/{{ b.id }}">{{ b.reference }}</a></td>
             <td><strong>{{ g.full_name }}</strong></td>
             <td>{{ g.id_number or '—' }}</td>
             <td>{{ g.id_type or '—' }}</td>
@@ -103,9 +108,10 @@
             <td>{{ b.check_out }}</td>
             <td>{% if b.room %}{{ b.room.name_ar or ('شقة ' ~ b.room.number) }}{% else %}—{% endif %}</td>
             <td>{{ g.phone or b.guest_phone or '—' }}</td>
+            <td>{% include "_guest_id_document_link.html" %}</td>
           </tr>
           {% else %}
-          <tr><td colspan="11" class="empty">لا توجد حجوزات في هذه الفترة.</td></tr>
+          <tr><td colspan="12" class="empty">لا توجد حجوزات في هذه الفترة.</td></tr>
           {% endfor %}
         </tbody>
       </table>

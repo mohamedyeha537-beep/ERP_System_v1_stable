@@ -47,6 +47,8 @@ HOTEL_DEBTS_COLLECT = "hotel:debts:collect"
 HOTEL_COMPANY_CREDIT = "hotel:company_credit"
 HOTEL_HOUSEKEEPING = "hotel:housekeeping"
 HOTEL_FINANCE_CLOSE = "hotel:finance:close_day"
+LAUNDRY_POS = "laundry:pos"
+LAUNDRY_MANAGE = "laundry:manage"
 CUSTOMERS_VIEW = "customers:view"
 CUSTOMERS_MANAGE = "customers:manage"
 LOYALTY_REDEEM = "loyalty:redeem"
@@ -65,6 +67,8 @@ MESSAGING_MANAGE = "messaging:manage"
 MESSAGING_SEND = "messaging:send"
 MESSAGING_VIEW = "messaging:view"
 GL_MANAGE = "gl:manage"
+GL_REVERSE_ENTRY = "gl:reverse_entry"
+CUSTOMERS_WALLET_TO_CASH = "customers:wallet_to_cash"
 SEO_VIEW = "seo:view"
 SEO_REVIEW = "seo:review"
 SEO_APPROVE = "seo:approve"
@@ -106,7 +110,7 @@ ALL_PERMISSIONS: list[tuple[str, str]] = [
     (HR_PAYROLL_PAY, "صرف/دفع كشوف الرواتب"),
     (HR_ATTENDANCE, "تسجيل الحضور والانصراف"),
     (HOTEL_ROOMS_MANAGE, "إدارة غرف الفندق (للأدمن)"),
-    (HOTEL_CHARGE, "قيد فاتورة على حساب غرفة فندق (للكاشير)"),
+    (HOTEL_CHARGE, "قيد فاتورة على حساب شقة فندق (للكاشير)"),
     (HOTEL_SETTLE, "عرض شاشة تسوية حسابات الغرف (فندق↔مطعم)"),
     (HOTEL_SETTLE_TRANSFER, "تنفيذ تحويل التسوية فندق↔مطعم (كاش/مصرف عبر الخزينة)"),
     (HOTEL_BOOKING_VIEW, "عرض حجوزات الفندق"),
@@ -114,15 +118,17 @@ ALL_PERMISSIONS: list[tuple[str, str]] = [
     (HOTEL_BOOKING_MANAGE, "تعديل سعر/خصم/إلغاء حجز"),
     (HOTEL_BOOKING_CHECKIN, "Check-in للنزلاء"),
     (HOTEL_BOOKING_CHECKOUT, "Check-out للنزلاء"),
-    (HOTEL_BOOKING_CHECKOUT_BALANCE, "Check-out مع متبقٍ وترحيل دين للذمم (استقبال)"),
+    (HOTEL_BOOKING_CHECKOUT_BALANCE, "Check-out مع متبقٍ وترحيل مستحق للذمم (استقبال)"),
     (HOTEL_DEBTS_VIEW, "عرض قائمة ذمم الحجوزات ومتابعة التحصيل"),
-    (HOTEL_DEBTS_COLLECT, "تحصيل ديون الحجوزات وتسجيل ملاحظات/تذكير"),
+    (HOTEL_DEBTS_COLLECT, "تحصيل مستحقات الحجوزات وتسجيل ملاحظات/تذكير"),
     (
         HOTEL_COMPANY_CREDIT,
-        "حجز/إسكان على حساب شركة بالدين (محفظة بالسالب ضمن حد الائتمان)",
+        "حجز/إسكان على حساب شركة بمستحق (محفظة بالسالب ضمن حد الائتمان)",
     ),
     (HOTEL_HOUSEKEEPING, "تنظيف الغرف (Housekeeping)"),
     (HOTEL_FINANCE_CLOSE, "إقفال يومي فندقي"),
+    (LAUNDRY_POS, "جلسة المغسلة — قيد طلب على حساب شقة"),
+    (LAUNDRY_MANAGE, "إدارة أصناف وأسعار المغسلة"),
     (CUSTOMERS_VIEW, "عرض قاعدة العملاء وأرصدة نقاط الولاء"),
     (CUSTOMERS_MANAGE, "إدارة العملاء وتعديل بياناتهم وضبط نقاطهم"),
     (LOYALTY_REDEEM, "استخدام نقاط الولاء كخصم على الفاتورة"),
@@ -141,6 +147,14 @@ ALL_PERMISSIONS: list[tuple[str, str]] = [
     (MESSAGING_SEND, "ردّ على العملاء وإرسال رسائل من صندوق الوارد"),
     (MESSAGING_VIEW, "عرض صندوق الوارد والمحادثات (بدون إرسال)"),
     (GL_MANAGE, "إدارة دفتر الأستاذ العام والتقارير المالية"),
+    (
+        GL_REVERSE_ENTRY,
+        "عكس قيد مالي (قبض/صرف/تحويل/استرداد) — للأدمن؛ يمكن منحها لأمين الخزينة",
+    ),
+    (
+        CUSTOMERS_WALLET_TO_CASH,
+        "تحويل رصيد محفظة فرد/شركة إلى الاستقبال أو الخزينة الرئيسية — للأدمن؛ يمكن منحها لأمين الخزينة",
+    ),
     (SEO_VIEW, "عرض مركز السيو (SEO Center)"),
     (SEO_REVIEW, "مراجعة اقتراحات السيو ورفضها"),
     (SEO_APPROVE, "اعتماد إصلاحات السيو"),

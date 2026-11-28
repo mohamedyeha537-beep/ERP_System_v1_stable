@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}فاتورة خدمة · {{ booking.reference }}{% endblock %}
+{% block body %}
+<div style="max-width:960px;margin:0 auto">
+  <p style="margin:0 0 0.75rem">
+    <a href="/admin/hotel/bookings/{{ booking.id }}#booking-other-purchase">← رجوع لتفاصيل الحجز {{ booking.reference }}</a>
+  </p>
+  <div class="card">
+    <h1 style="margin-top:0;font-size:1.2rem">فاتورة مشتريات / خدمة أخرى</h1>
+    <p class="muted" style="margin:0 0 0.85rem;line-height:1.6">
+      <strong>الحجز:</strong> {{ booking.reference }}
+      · <strong>بند #{{ service.id }}</strong>
+      · <strong>{{ service.name_ar }}</strong>
+      · <strong>المبلغ:</strong> {{ '%.3f'|format((service.line_total or 0)|float) }} د.ل
+    </p>
+    <p style="margin:0 0 1rem">
+      <a class="btn btn-primary" href="{{ file_url }}" target="_blank" rel="noopener">فتح في تبويب جديد</a>
+      <a class="btn" href="{{ file_url }}" download style="margin-inline-start:0.35rem">تنزيل</a>
+    </p>
+    {% if is_pdf %}
+    <iframe src="{{ file_url }}" title="فاتورة {{ service.name_ar }}"
+            style="width:100%;min-height:72vh;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc"></iframe>
+    {% else %}
+    <div style="text-align:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:0.75rem">
+      <img src="{{ file_url }}" alt="فاتورة الخدمة"
+           style="max-width:100%;max-height:75vh;border-radius:8px;object-fit:contain" />
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

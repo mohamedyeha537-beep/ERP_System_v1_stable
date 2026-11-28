@@ -7,7 +7,7 @@
     <h1 style="margin:0.35rem 0 0;font-size:1.35rem">صرف نقاط الولاء — جلسة #{{ shift.id }}</h1>
     <p class="muted" style="margin:0.25rem 0 0;font-size:0.88rem">
       تكلفة تسويقية/خصم غير نقدي — تُخصم من الربح ولا تُحصَّل نقداً من الزبون.
-      النقطة = {{ '%.3f' % loyalty.redeem_value_per_point }} د.ل.
+      النقطة = {{ pos_loyalty_money(loyalty.redeem_value_per_point) }} د.ل.
     </p>
   </div>
   <button type="button" class="btn btn-primary no-print" onclick="window.print()">طباعة / PDF</button>

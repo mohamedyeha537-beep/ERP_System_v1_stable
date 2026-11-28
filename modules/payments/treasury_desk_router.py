@@ -18,22 +18,26 @@ from modules.payments.treasury_desk import (
     build_required_actions,
     close_purchase_advance,
     close_treasury_session,
-    create_purchase_advance,
+    confirm_custody_transfer_draft,
+    custody_wallet_rows,
+    fund_custody_wallet,
     get_last_closed_treasury_session,
     get_open_treasury_session,
     list_bank_receipt_rows,
     list_cash_receipt_rows,
-    list_money_holders,
-    list_purchase_advances,
+    list_custody_transfers,
     list_recent_receipt_vouchers,
     load_treasury_balances,
     open_treasury_session,
     parse_charge_domain,
+    reopen_custody_transfer_to_draft,
+    return_custody_wallet,
     return_purchase_advance,
     session_movements,
     today_movement,
     treasury_pay_balances,
     treasury_pay_methods,
+    update_custody_transfer_draft,
 )
 
 router = APIRouter(prefix="/pos/treasury", tags=["treasury-desk"])
@@ -65,6 +69,7 @@ def treasury_desk_page(
     db: DBSession,
     user: User = Depends(_view),
 ):
+    from modules.authz.capability import is_treasury_clerk_user
     from modules.gl.dashboard import gl_dashboard_treasury_cards
     from modules.gl.service import is_gl_enabled
 
@@ -72,7 +77,15 @@ def treasury_desk_page(
     bals = load_treasury_balances(db, domain=domain)
     session = get_open_treasury_session(db)
     last = get_last_closed_treasury_session(db)
-    vaults = gl_dashboard_treasury_cards(db, domain=domain) if is_gl_enabled(db) else []
+    vaults = (
+        gl_dashboard_treasury_cards(
+            db,
+            domain=domain,
+            include_owner_equity=not is_treasury_clerk_user(user),
+        )
+        if is_gl_enabled(db)
+        else []
+    )
     reception_deficits: list[tuple[str, Decimal]] = []
     try:
         from modules.hotel.shift_handoff import hotel_reception_wallet_deficits
@@ -80,6 +93,9 @@ def treasury_desk_page(
         reception_deficits = hotel_reception_wallet_deficits(db)
     except Exception:  # noqa: BLE001
         reception_deficits = []
+    from modules.payments.treasury_debts_alert import treasury_debts_alert
+
+    debts_alert = treasury_debts_alert(db)
     return templates.TemplateResponse(
         "treasury/desk.html",
         {
@@ -94,10 +110,118 @@ def treasury_desk_page(
             "finance_domain": domain.value if domain else None,
             "domain_label": domain_label,
             "reception_deficits": reception_deficits,
+            "debts_alert": debts_alert,
             "err": request.query_params.get("err"),
             "ok": request.query_params.get("ok"),
         },
     )
+
+
+@router.get("/wallet-refunds", response_class=HTMLResponse)
+def treasury_wallet_refunds_page(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_view),
+):
+    from modules.customers.wallet_refund_requests import (
+        list_hotel_treasury_payout_methods,
+        pending_request_rows_for_display,
+        sum_pending_wallet_refund_requests,
+    )
+    from modules.payments.service import method_current_balance
+
+    domain, domain_label = _work_domain(request, user)
+    methods = list_hotel_treasury_payout_methods(db)
+    method_bals = {int(m.id): method_current_balance(db, int(m.id)) for m in methods}
+    rows = pending_request_rows_for_display(db)
+    return templates.TemplateResponse(
+        "treasury/wallet_refunds.html",
+        {
+            "request": request,
+            "user": user,
+            "rows": rows,
+            "methods": methods,
+            "method_bals": method_bals,
+            "pending_total": sum_pending_wallet_refund_requests(db),
+            "domain_label": domain_label,
+            "err": request.query_params.get("err"),
+            "ok": request.query_params.get("ok"),
+        },
+    )
+
+
+@router.post("/wallet-refunds/{request_id}/fulfill", response_class=HTMLResponse)
+async def treasury_wallet_refund_fulfill(
+    request: Request,
+    request_id: int,
+    db: DBSession,
+    user: User = Depends(_act),
+):
+    from modules.customers.models import WalletRefundRequestStatus
+    from modules.customers.service import CustomersError
+    from modules.customers.wallet_refund_requests import (
+        fulfill_wallet_refund_request,
+        parse_fulfill_allocations_from_form,
+    )
+    from starlette.datastructures import UploadFile as SUF
+
+    form = await request.form()
+    try:
+        allocations = parse_fulfill_allocations_from_form(form)
+        # توافق مع النموذج القديم (وسيلة واحدة)
+        if not allocations:
+            pm_raw = str(form.get("payment_method_id") or "").strip()
+            if pm_raw.isdigit():
+                amt_raw = str(form.get("amount") or "").strip().replace(",", ".")
+                allocations = [
+                    (
+                        int(pm_raw),
+                        Decimal(amt_raw) if amt_raw else Decimal("0"),
+                    )
+                ]
+        proof = form.get("bank_transfer_proof")
+        proof_upload = proof if isinstance(proof, SUF) else None
+        row, _c, _t = fulfill_wallet_refund_request(
+            db,
+            request_id=int(request_id),
+            allocations=allocations,
+            user_id=user.id,
+            note=str(form.get("note") or "").strip(),
+            proof_upload=proof_upload,
+            bank_ref=str(form.get("bank_ref") or "").strip() or None,
+        )
+        db.commit()
+        ok = (
+            "fulfilled"
+            if row.status == WalletRefundRequestStatus.FULFILLED
+            else "partial"
+        )
+    except (CustomersError, InvalidOperation, ValueError) as exc:
+        db.rollback()
+        return _err("/pos/treasury/wallet-refunds", str(exc))
+    return RedirectResponse(f"/pos/treasury/wallet-refunds?ok={ok}", 302)
+
+
+@router.post("/wallet-refunds/{request_id}/cancel", response_class=HTMLResponse)
+def treasury_wallet_refund_cancel(
+    request: Request,
+    request_id: int,
+    db: DBSession,
+    user: User = Depends(_act),
+    note: str = Form(""),
+):
+    from modules.customers.service import CustomersError
+    from modules.customers.wallet_refund_requests import cancel_wallet_refund_request
+
+    try:
+        cancel_wallet_refund_request(
+            db, request_id=int(request_id), user_id=user.id, note=note
+        )
+        db.commit()
+    except CustomersError as exc:
+        db.rollback()
+        return _err("/pos/treasury/wallet-refunds", str(exc))
+    return RedirectResponse("/pos/treasury/wallet-refunds?ok=cancelled", 302)
 
 
 def _receipts_page(
@@ -311,15 +435,7 @@ def treasury_advances_page(
     db: DBSession,
     user: User = Depends(_view),
 ):
-    return templates.TemplateResponse(
-        "treasury/advances.html",
-        {
-            "request": request,
-            "user": user,
-            "holders": list_money_holders(db),
-            "err": request.query_params.get("err"),
-        },
-    )
+    return RedirectResponse("/pos/treasury/custody", status_code=302)
 
 
 @router.get("/custody", response_class=HTMLResponse)
@@ -328,18 +444,35 @@ def treasury_custody_page(
     db: DBSession,
     user: User = Depends(_view),
     status: str = Query("OPEN"),
+    edit: int | None = Query(None),
 ):
-    from modules.hr.service import list_employees
+    from modules.platform.business_domain import is_system_admin
 
+    domain, domain_label = _work_domain(request, user)
+    main_methods = treasury_pay_methods(db, domain=domain)
+    bals = treasury_pay_balances(db, domain=domain)
+    can_correct = is_system_admin(user)
+    draft_edit = None
+    if edit and can_correct:
+        from modules.payments.models import PaymentTransfer
+        from modules.payments.service import TRANSFER_STATUS_DRAFT
+
+        row = db.get(PaymentTransfer, int(edit))
+        if row is not None and (getattr(row, "status", "") or "").upper() == TRANSFER_STATUS_DRAFT:
+            draft_edit = row
     return templates.TemplateResponse(
         "treasury/custody.html",
         {
             "request": request,
             "user": user,
-            "rows": list_purchase_advances(db, status=status or None),
-            "status_filter": status,
-            "employees": list_employees(db, only_active=True),
-            "pay_methods": treasury_pay_methods(db),
+            "custody_rows": custody_wallet_rows(db, domain=domain),
+            "main_methods": main_methods,
+            "main_balances": {int(m.id): bals.get(int(m.id), Decimal("0")) for m in main_methods},
+            "custody_transfers": list_custody_transfers(db, domain=domain, limit=30),
+            "can_correct_transfers": can_correct,
+            "draft_edit": draft_edit,
+            "finance_domain": domain.value if domain else None,
+            "domain_label": domain_label,
             "err": request.query_params.get("err"),
             "ok": request.query_params.get("ok"),
         },
@@ -370,30 +503,206 @@ def treasury_custody_detail(
     )
 
 
-@router.post("/custody/create", response_class=HTMLResponse)
-def treasury_custody_create(
+def _assert_custody_in_work_domain(db, request: Request, user: User, custody_pm_id: int) -> None:
+    """يمنع تمويل/إرجاع عهدة مجال آخر أثناء وضع العمل الحالي."""
+    from modules.payments.treasury_desk import custody_wallets, pay_method_domain
+    from modules.payments.models import PaymentMethod
+
+    domain, _ = _work_domain(request, user)
+    if domain is None:
+        return
+    allowed_ids = {int(pm.id) for pm in custody_wallets(db, domain=domain)}
+    if int(custody_pm_id) not in allowed_ids:
+        pm = db.get(PaymentMethod, int(custody_pm_id))
+        label = pay_method_domain(pm) if pm else "?"
+        raise TreasuryDeskError(
+            f"خزينة العهدة المختارة تخص مجال «{'فندق' if label == 'hotel' else 'مطعم'}» — "
+            "بدّل وضع العمل من الشريط العلوي أو اختر عهدة المجال الحالي."
+        )
+
+
+@router.post("/custody/fund", response_class=HTMLResponse)
+def treasury_custody_fund(
+    request: Request,
     db: DBSession,
     user: User = Depends(_act),
-    employee_id: str = Form(...),
     amount: str = Form(...),
     source_pm_id: str = Form(...),
+    custody_pm_id: str = Form(...),
     purpose: str = Form(""),
 ):
     try:
-        adv = create_purchase_advance(
+        _assert_custody_in_work_domain(db, request, user, int(custody_pm_id))
+        fund_custody_wallet(
             db,
-            employee_id=int(employee_id),
             amount=_money(amount),
             source_pm_id=int(source_pm_id),
+            custody_pm_id=int(custody_pm_id),
             purpose=purpose,
             user_id=user.id,
         )
         db.commit()
     except (ValueError, InvalidOperation, TreasuryDeskError, PaymentsError) as exc:
         db.rollback()
-        msg = "بيانات غير صالحة." if isinstance(exc, (ValueError, InvalidOperation)) else str(exc)
+        msg = (
+            "بيانات غير صالحة."
+            if isinstance(exc, (ValueError, InvalidOperation))
+            else str(exc)
+        )
         return _err("/pos/treasury/custody", msg)
-    return RedirectResponse(f"/pos/treasury/custody/{adv.id}?ok=created", 302)
+    return RedirectResponse("/pos/treasury/custody?ok=funded", 302)
+
+
+@router.post("/custody/return-wallet", response_class=HTMLResponse)
+def treasury_custody_return_wallet(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_act),
+    amount: str = Form(...),
+    custody_pm_id: str = Form(...),
+    to_pm_id: str = Form(...),
+    purpose: str = Form(""),
+):
+    try:
+        _assert_custody_in_work_domain(db, request, user, int(custody_pm_id))
+        return_custody_wallet(
+            db,
+            amount=_money(amount),
+            custody_pm_id=int(custody_pm_id),
+            to_pm_id=int(to_pm_id),
+            purpose=purpose,
+            user_id=user.id,
+        )
+        db.commit()
+    except (ValueError, InvalidOperation, TreasuryDeskError, PaymentsError) as exc:
+        db.rollback()
+        msg = (
+            "بيانات غير صالحة."
+            if isinstance(exc, (ValueError, InvalidOperation))
+            else str(exc)
+        )
+        return _err("/pos/treasury/custody", msg)
+    return RedirectResponse("/pos/treasury/custody?ok=returned", 302)
+
+
+def _require_admin_correct(user: User) -> None:
+    from modules.platform.business_domain import is_system_admin
+
+    if not is_system_admin(user):
+        raise TreasuryDeskError("تصحيح تحويلات العهدة متاح لأدمن النظام فقط.")
+
+
+@router.post("/custody/transfers/{transfer_id}/reopen-draft", response_class=HTMLResponse)
+def treasury_custody_reopen_draft(
+    transfer_id: int,
+    db: DBSession,
+    user: User = Depends(_act),
+):
+    try:
+        _require_admin_correct(user)
+        draft = reopen_custody_transfer_to_draft(
+            db, transfer_id=int(transfer_id), admin_user_id=int(user.id)
+        )
+        db.commit()
+    except TreasuryDeskError as exc:
+        db.rollback()
+        return _err("/pos/treasury/custody", str(exc))
+    return RedirectResponse(
+        f"/pos/treasury/custody?ok=draft&edit={int(draft.id)}", 302
+    )
+
+
+@router.post("/custody/transfers/{draft_id}/save-draft", response_class=HTMLResponse)
+def treasury_custody_save_draft(
+    draft_id: int,
+    db: DBSession,
+    user: User = Depends(_act),
+    amount: str = Form(...),
+    from_pm_id: str = Form(...),
+    to_pm_id: str = Form(...),
+    purpose: str = Form(""),
+):
+    try:
+        _require_admin_correct(user)
+        update_custody_transfer_draft(
+            db,
+            draft_id=int(draft_id),
+            amount=_money(amount),
+            from_pm_id=int(from_pm_id),
+            to_pm_id=int(to_pm_id),
+            note=purpose,
+        )
+        db.commit()
+    except (ValueError, InvalidOperation, TreasuryDeskError) as exc:
+        db.rollback()
+        msg = (
+            "بيانات غير صالحة."
+            if isinstance(exc, (ValueError, InvalidOperation))
+            else str(exc)
+        )
+        return _err(f"/pos/treasury/custody?edit={draft_id}", msg)
+    return RedirectResponse(
+        f"/pos/treasury/custody?ok=draft_saved&edit={int(draft_id)}", 302
+    )
+
+
+@router.post("/custody/transfers/{draft_id}/confirm", response_class=HTMLResponse)
+def treasury_custody_confirm_draft(
+    draft_id: int,
+    db: DBSession,
+    user: User = Depends(_act),
+):
+    try:
+        _require_admin_correct(user)
+        confirm_custody_transfer_draft(
+            db, draft_id=int(draft_id), admin_user_id=int(user.id)
+        )
+        db.commit()
+    except TreasuryDeskError as exc:
+        db.rollback()
+        return _err(f"/pos/treasury/custody?edit={draft_id}", str(exc))
+    return RedirectResponse("/pos/treasury/custody?ok=corrected", 302)
+
+
+@router.post("/custody/create", response_class=HTMLResponse)
+def treasury_custody_create(
+    db: DBSession,
+    user: User = Depends(_act),
+    amount: str = Form(...),
+    source_pm_id: str = Form(...),
+    custody_pm_id: str = Form(""),
+    purpose: str = Form(""),
+    employee_id: str = Form(""),
+):
+    """توافق: تحويل إلى خزينة العهدة بدون موظف."""
+    try:
+        cid = int(custody_pm_id) if str(custody_pm_id).strip().isdigit() else 0
+        if not cid:
+            from modules.payments.models import PaymentMethod
+            from modules.payments.treasury_desk import _custody_for_source
+
+            source = db.get(PaymentMethod, int(source_pm_id))
+            if source is None:
+                raise TreasuryDeskError("المصدر غير صالح.")
+            cid = int(_custody_for_source(db, source).id)
+        fund_custody_wallet(
+            db,
+            amount=_money(amount),
+            source_pm_id=int(source_pm_id),
+            custody_pm_id=cid,
+            purpose=purpose,
+            user_id=user.id,
+        )
+        db.commit()
+    except (ValueError, InvalidOperation, TreasuryDeskError, PaymentsError) as exc:
+        db.rollback()
+        msg = (
+            "بيانات غير صالحة."
+            if isinstance(exc, (ValueError, InvalidOperation))
+            else str(exc)
+        )
+        return _err("/pos/treasury/custody", msg)
+    return RedirectResponse("/pos/treasury/custody?ok=funded", 302)
 
 
 @router.post("/custody/{advance_id}/return", response_class=HTMLResponse)

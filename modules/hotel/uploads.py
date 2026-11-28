@@ -115,6 +115,82 @@ def save_guest_id_document(upload: UploadFile, static_root: Path) -> str:
     return f"hotel/guest_documents/{fname}"
 
 
+_PAY_PROOF_EXT = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
+_PAY_PROOF_MAX = 3 * 1024 * 1024
+_PAY_PROOF_DIR = Path("hotel") / "payment_proofs"
+
+
+def payment_proof_public_url(filename: str | None) -> str | None:
+    raw = (filename or "").strip().replace("\\", "/")
+    if not raw:
+        return None
+    if raw.startswith(("http://", "https://")):
+        return raw
+    if raw.startswith("/uploads/"):
+        return raw
+    if raw.startswith("hotel/"):
+        return f"/uploads/{raw}"
+    if raw.startswith("uploads/"):
+        return f"/{raw}"
+    return f"/uploads/hotel/payment_proofs/{raw}"
+
+
+def save_hotel_payment_proof(upload: UploadFile, static_root: Path) -> str:
+    """صورة/ملف إيصال التحويل المصرفي المرفق بدفعة حجز."""
+    if not upload or not upload.filename:
+        raise ValueError("لم يُرفع إيصال الإيداع.")
+    ext = Path(upload.filename).suffix.lower()
+    if ext not in _PAY_PROOF_EXT:
+        raise ValueError("صيغة إيصال الإيداع غير مدعومة (jpg, png, webp, pdf).")
+    data = upload.file.read()
+    if len(data) > _PAY_PROOF_MAX:
+        raise ValueError("حجم إيصال الإيداع أكبر من 3 ميغابايت.")
+    dest_dir = static_root / "uploads" / _PAY_PROOF_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{uuid.uuid4().hex}{ext}"
+    path = dest_dir / fname
+    path.write_bytes(data)
+    return f"hotel/payment_proofs/{fname}"
+
+
+_SVC_INV_EXT = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
+_SVC_INV_MAX = 3 * 1024 * 1024
+_SVC_INV_DIR = Path("hotel") / "service_invoices"
+
+
+def service_invoice_public_url(filename: str | None) -> str | None:
+    raw = (filename or "").strip().replace("\\", "/")
+    if not raw:
+        return None
+    if raw.startswith(("http://", "https://")):
+        return raw
+    if raw.startswith("/uploads/"):
+        return raw
+    if raw.startswith("hotel/"):
+        return f"/uploads/{raw}"
+    if raw.startswith("uploads/"):
+        return f"/{raw}"
+    return f"/uploads/hotel/service_invoices/{raw}"
+
+
+def save_booking_service_invoice(upload: UploadFile, static_root: Path) -> str:
+    """صورة/ملف فاتورة مشتريات أو خدمة أخرى مرفقة ببند الحجز."""
+    if not upload or not upload.filename:
+        raise ValueError("لم يُرفع ملف الفاتورة.")
+    ext = Path(upload.filename).suffix.lower()
+    if ext not in _SVC_INV_EXT:
+        raise ValueError("صيغة الفاتورة غير مدعومة (jpg, png, webp, pdf).")
+    data = upload.file.read()
+    if len(data) > _SVC_INV_MAX:
+        raise ValueError("حجم الفاتورة أكبر من 3 ميغابايت.")
+    dest_dir = static_root / "uploads" / _SVC_INV_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{uuid.uuid4().hex}{ext}"
+    path = dest_dir / fname
+    path.write_bytes(data)
+    return f"hotel/service_invoices/{fname}"
+
+
 _AGR_REQ_EXT = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
 _AGR_REQ_MAX = 8 * 1024 * 1024
 _AGR_REQ_DIR = Path("hotel") / "agreement_requests"

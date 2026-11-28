@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from modules.hotel.booking_models import BookingStatus, HotelBooking, HotelBookingService
 from modules.hotel.models import RoomCharge
-from modules.refunds.service import sale_outstanding_total
+from modules.refunds.service import sale_outstanding_total, sale_outstanding_totals
 from modules.sales.models import Sale, SaleContext, SaleStatus
 
 LAUNDRY_KEYWORDS = ("غسيل", "مغسلة", "laundry", "wash", "غسل")
@@ -38,6 +38,9 @@ class BookingCashMovement:
     # وسيلة الدفع/الصرف — للمدفوعات والإرجاعات
     method_label: str | None = None
     method_kind: str | None = None  # CASH | BANK | OTHER
+    proof_filename: str | None = None
+    # فاتورة مطعم/مغسلة مربوطة — للعرض والطباعة من كشف الحركة
+    sale_id: int | None = None
 
 
 @dataclass
@@ -158,6 +161,8 @@ def build_payment_means_breakdown(
                 "is_deposit": bool(getattr(pay, "is_deposit", False)),
                 "is_refunded": bool(getattr(pay, "is_refunded", False)),
                 "created_at": getattr(pay, "created_at", None),
+                "proof_filename": (getattr(pay, "proof_filename", None) or "").strip()
+                or None,
             }
         )
     return PaymentMeansBreakdown(
@@ -227,6 +232,8 @@ def build_payment_ledger(
                 is_deposit=bool(pay.is_deposit),
                 payment_id=int(pay.id) if getattr(pay, "id", None) else None,
                 credit=amt,
+                proof_filename=(getattr(pay, "proof_filename", None) or "").strip()
+                or None,
             )
         )
         try:
@@ -366,32 +373,71 @@ def build_account_ledger(
             except Exception:
                 pass
         per_night = (stay_charge / Decimal(nights)).quantize(Decimal("0.001"))
+        from modules.hotel.stay_rate_slices import (
+            format_stay_rate_slices,
+            parse_stay_rate_slices,
+        )
+
+        rate_parts = parse_stay_rate_slices(getattr(booking, "stay_rate_slices", None))
+        rate_note = (
+            format_stay_rate_slices(rate_parts)
+            if len(rate_parts) > 1
+            else f"سعر الليلة {per_night}"
+        )
         movements.append(
             BookingCashMovement(
                 kind="charge",
                 created_at=booking.created_at or getattr(booking, "checked_in_at", None),
                 amount=stay_charge,
                 label=f"مستحق إقامة ({nights} ليلة)",
-                note=f"سعر الليلة {per_night}",
+                note=rate_note,
                 debit=stay_charge,
             )
         )
 
-    # خدمات على النزيل
+    # خدمات على الحجز — الإقامة/المخالفات/المطعم/المغسلة كمستحقات (عليه)
+    # مهم: فواتير المطعم/المغسلة تظهر دائماً في حركة الحساب حتى لو تحمّلتها الشركة،
+    # وإلا يظهر خصم المحفظة كـ«رصيد للنزيل» وهمي دون مقابل مدين.
+    # استثناء: تكلفة الإفطار المشمولة (folio_side=HOTEL) — ليست على النزيل.
+    from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+
     for svc in _list_booking_services(db, int(booking.id)):
-        if _svc_charged_to_guest(svc) is False:
-            continue
         amt = Decimal(str(svc.line_total or 0)).quantize(Decimal("0.001"))
         if amt <= 0:
+            continue
+        if _is_hotel_cost_only_service(svc):
             continue
         try:
             svc_code = getattr(svc, "service_code", None)
         except Exception:  # noqa: BLE001
             svc_code = None
+        svc_kind, svc_label, svc_sale_id = _service_folio_label(svc)
+        if svc_sale_id:
+            sale_obj = db.get(Sale, int(svc_sale_id))
+            if sale_is_hotel_breakfast(db, sale_obj):
+                continue
+        is_invoice_charge = (
+            svc_kind in ("laundry", "pos")
+            or bool(svc_sale_id)
+            or (
+                isinstance(svc_code, str)
+                and svc_code.strip().upper() in ("LAUNDRY", "RESTAURANT", "POS", "ROOM_CHARGE")
+            )
+        )
+        if _svc_charged_to_guest(svc) is False and not is_invoice_charge:
+            continue
         if is_violation_service(svc.name_ar, svc_code if isinstance(svc_code, str) else None):
             svc_label = f"مستحق مخالفة: {svc.name_ar}"
-        else:
+        elif svc_kind not in ("laundry", "pos") and not svc_sale_id:
             svc_label = f"مستحق خدمة: {svc.name_ar}"
+        # تسمية أوضح عند تحميل الشركة (لا تغيّر كونها مديناً على كشف الحركة)
+        if (
+            is_invoice_charge
+            and _svc_charged_to_guest(svc) is False
+            and "(شركة)" not in svc_label
+        ):
+            # لا نضيف لاحقة — المطلوب نفس أسلوب فاتورة المطعم في الجدول
+            pass
         movements.append(
             BookingCashMovement(
                 kind="charge",
@@ -399,12 +445,11 @@ def build_account_ledger(
                 amount=amt,
                 label=svc_label,
                 debit=amt,
+                sale_id=svc_sale_id,
             )
         )
 
-    # رسوم مطعم/غرفة غير المسوّاة (نفس منطق الفوليو — يشمل فواتير الغرفة أثناء الإقامة)
-    from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
-
+    # رسوم مطعم/مغسلة غير المسوّاة (نفس منطق الفوليو — يشمل فواتير الشقة أثناء الإقامة)
     covered_sale_ids: set[int] = _service_sale_ids(db, int(booking.id))
     for rc in list_open_room_charges_for_booking(db, int(booking.id), auto_link=True):
         sid = int(rc.sale_id)
@@ -417,18 +462,24 @@ def build_account_ledger(
         if due <= 0:
             covered_sale_ids.add(sid)
             continue
+        from modules.hotel.room_charge_admin import charge_event_at
+
         covered_sale_ids.add(sid)
+        label = folio_pos_charge_description(
+            db, rc.sale, sid, due, include_item_details=False
+        )
         movements.append(
             BookingCashMovement(
                 kind="charge",
-                created_at=rc.created_at,
+                created_at=charge_event_at(rc) or rc.created_at,
                 amount=due,
-                label=f"مستحق طلبات غرفة #{rc.sale_id}",
+                label=label,
                 debit=due.quantize(Decimal("0.001")),
+                sale_id=sid,
             )
         )
 
-    # فواتير مربوطة بالحجز بلا قيد غرفة مفتوح (نفس دين كشف الحساب)
+    # فواتير مربوطة بالحجز بلا قيد شقة مفتوح (نفس مستحق كشف الحساب)
     orphan_sales: list[Sale] = []
     try:
         orphan_sales = list(
@@ -455,13 +506,17 @@ def build_account_ledger(
         if due <= 0:
             continue
         covered_sale_ids.add(sid)
+        label = folio_pos_charge_description(
+            db, sale, sid, due, include_item_details=False
+        )
         movements.append(
             BookingCashMovement(
                 kind="charge",
                 created_at=getattr(sale, "created_at", None),
                 amount=due,
-                label=f"مستحق طلبات غرفة #{sid}",
+                label=label,
                 debit=due.quantize(Decimal("0.001")),
+                sale_id=sid,
             )
         )
 
@@ -502,6 +557,8 @@ def build_account_ledger(
                 credit=amt,
                 method_label=pm_label,
                 method_kind=pm_kind,
+                proof_filename=(getattr(pay, "proof_filename", None) or "").strip()
+                or None,
             )
         )
         try:
@@ -605,6 +662,85 @@ def build_account_ledger(
     return movements, gross.quantize(Decimal("0.001")), refunded.quantize(Decimal("0.001"))
 
 
+@dataclass
+class BreakfastHotelCostRow:
+    """سطر إفطار كتكلفة فندق — للعرض المنفصل فقط (لا يدخل كشف النزيل)."""
+
+    sale_id: int | None
+    amount: Decimal
+    label: str
+    status: str  # settled | pending
+    created_at: datetime | None = None
+
+
+def list_booking_breakfast_hotel_costs(
+    db: Session, booking: HotelBooking
+) -> tuple[list[BreakfastHotelCostRow], Decimal]:
+    """وجبات الإفطار المرتبطة بالحجز كتكلفة فندق (مسوّاة أو معلّقة)."""
+    from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+
+    rows: list[BreakfastHotelCostRow] = []
+    seen: set[int] = set()
+    total = Decimal("0")
+
+    for svc in _list_booking_services(db, int(booking.id)):
+        amt = Decimal(str(svc.line_total or 0)).quantize(Decimal("0.001"))
+        if amt <= 0:
+            continue
+        sid = int(svc.sale_id) if getattr(svc, "sale_id", None) else None
+        is_bf = False
+        if _is_hotel_cost_only_service(svc):
+            is_bf = True
+        elif sid:
+            is_bf = sale_is_hotel_breakfast(db, db.get(Sale, sid))
+        if not is_bf:
+            continue
+        if sid:
+            seen.add(sid)
+        total += amt
+        label = (svc.name_ar or "").strip() or (
+            f"إفطار مشمول — فاتورة #{sid}" if sid else "إفطار مشمول"
+        )
+        rows.append(
+            BreakfastHotelCostRow(
+                sale_id=sid,
+                amount=amt,
+                label=label,
+                status="settled",
+                created_at=getattr(svc, "created_at", None),
+            )
+        )
+
+    for rc in list_open_room_charges_for_booking(db, int(booking.id), auto_link=True):
+        sid = int(rc.sale_id)
+        if sid in seen:
+            continue
+        if not sale_is_hotel_breakfast(db, rc.sale):
+            continue
+        due = sale_outstanding_total(db, sid).quantize(Decimal("0.001"))
+        if due <= Decimal("0.0005"):
+            continue
+        seen.add(sid)
+        total += due
+        rows.append(
+            BreakfastHotelCostRow(
+                sale_id=sid,
+                amount=due,
+                label=f"إفطار معلّق — فاتورة #{sid}",
+                status="pending",
+                created_at=getattr(rc, "created_at", None),
+            )
+        )
+
+    rows.sort(
+        key=lambda r: (
+            0 if r.status == "pending" else 1,
+            -(r.created_at.timestamp() if r.created_at else 0),
+        )
+    )
+    return rows, total.quantize(Decimal("0.001"))
+
+
 def is_laundry_service(name: str | None) -> bool:
     text = (name or "").strip().lower()
     return any(k in text for k in LAUNDRY_KEYWORDS)
@@ -706,7 +842,32 @@ def folio_pos_charge_description(
     include_item_details: bool = False,
 ) -> str:
     """وصف بند POS على فاتورة الحجز — رقم الفاتورة فقط (بدون أصناف)."""
-    _ = (db, sale, due, include_item_details)
+    _ = (due, include_item_details)
+    if sale is None and sale_id:
+        sale = db.get(Sale, int(sale_id))
+    if sale is not None:
+        try:
+            for line in list(getattr(sale, "lines", None) or []):
+                pname = ""
+                try:
+                    prod = getattr(line, "product", None)
+                    pname = (getattr(prod, "name_ar", None) or "") if prod else ""
+                except Exception:  # noqa: BLE001
+                    pname = ""
+                if is_laundry_service(pname) or is_laundry_service(
+                    getattr(line, "line_note", None)
+                ):
+                    return f"فاتورة مغسلة #{int(sale_id)}"
+        except Exception:  # noqa: BLE001
+            pass
+    # اسم البيع أو المصدر قد يشير للمغسلة
+    try:
+        if sale is not None and is_laundry_service(
+            getattr(sale, "note", None) or ""
+        ):
+            return f"فاتورة مغسلة #{int(sale_id)}"
+    except Exception:  # noqa: BLE001
+        pass
     return f"فاتورة مطعم #{int(sale_id)}"
 
 
@@ -864,14 +1025,33 @@ def _svc_charged_to_guest(svc: HotelBookingService) -> bool:
         return True
 
 
+def _is_hotel_cost_only_service(svc: HotelBookingService) -> bool:
+    """تكلفة فندق فقط (إفطار مشمول) — ليست على النزيل ولا الشركة كدين."""
+    if _svc_charged_to_guest(svc) is not False:
+        return False
+    fs = (getattr(svc, "folio_side", None) or "").strip().upper()
+    if fs == "HOTEL":
+        return True
+    try:
+        ca = Decimal(str(getattr(svc, "company_amount", None) or 0))
+        ga = Decimal(str(getattr(svc, "guest_amount", None) or 0))
+    except Exception:  # noqa: BLE001
+        ca = Decimal("0")
+        ga = Decimal("0")
+    # لقطات قديمة: charged_to_guest=False بلا folio_side HOTEL
+    return ca <= Decimal("0.0005") and ga <= Decimal("0.0005")
+
+
 def _list_booking_services(db: Session, booking_id: int) -> list[HotelBookingService]:
     """خدمات الحجز — ترجع فارغة إن نقصت أعمدة مُرقَّعة حديثاً على السيرفر."""
     try:
+        from sqlalchemy.orm import undefer
+
         return list(
             db.scalars(
-                select(HotelBookingService).where(
-                    HotelBookingService.booking_id == int(booking_id)
-                )
+                select(HotelBookingService)
+                .where(HotelBookingService.booking_id == int(booking_id))
+                .options(undefer("*"))
             ).all()
         )
     except Exception:  # noqa: BLE001
@@ -903,14 +1083,16 @@ def list_open_room_charges_for_booking(
     *,
     auto_link: bool = True,
 ) -> list[RoomCharge]:
-    """فواتير المطعم/الغرفة المفتوحة المرتبطة بالحجز أو بالغرفة أثناء الإقامة.
+    """فواتير المطعم/الشقة المفتوحة المرتبطة بالحجز أو بالشقة أثناء الإقامة.
 
-    الدين واحد: إقامة + وجبات + خدمات. لا ننقل فاتورة مربوطة بحجز آخر إلى هذا
-    الحجز (كان يُفرّغ إيصال الحجز السابق فيظهر «خالص» وعليه دين مطعم).
+    المستحق واحد: إقامة + وجبات + خدمات. لا ننقل فاتورة مربوطة بحجز آخر إلى هذا
+    الحجز (كان يُفرّغ إيصال الحجز السابق فيظهر «خالص» وعليه مستحق مطعم).
 
-    أثناء CHECKED_IN تُحسب فواتير الغرفة غير المربوطة (``booking_id IS NULL``)
-    ضمن حساب النزيل حتى لا يُفوَّت دين وجبة.
+    أثناء CHECKED_IN تُحسب فواتير الشقة غير المربوطة (``booking_id IS NULL``)
+    ضمن حساب النزيل — **فقط إن كان تاريخ البيع ضمن فترة الإقامة** (من يوم الوصول).
     """
+    from modules.hotel.room_charge_admin import charge_in_stay_window
+
     booking = db.get(HotelBooking, booking_id)
     if booking is None:
         return []
@@ -931,6 +1113,13 @@ def list_open_room_charges_for_booking(
             other = getattr(rc, "booking_id", None)
             if other is not None and int(other) != bid:
                 continue
+            # فُصلت صراحةً — لا تُحسب في الدين ولا تُعاد تلقائياً
+            from modules.hotel.room_charge_admin import room_charge_was_explicitly_detached
+
+            if room_charge_was_explicitly_detached(rc):
+                continue
+            if not charge_in_stay_window(rc, booking):
+                continue
             seen.add(rid)
             out.append(rc)
 
@@ -946,7 +1135,7 @@ def list_open_room_charges_for_booking(
         )
     )
 
-    # 2) فاتورة البيع مربوطة بالحجز لكن قيد الغرفة بلا booking_id
+    # 2) فاتورة البيع مربوطة بالحجز لكن قيد الشقة بلا booking_id
     sale_ids: list[int] = []
     try:
         sale_ids = list(
@@ -970,7 +1159,7 @@ def list_open_room_charges_for_booking(
             )
         )
 
-    # 3) أثناء الإقامة فقط: فواتير الغرفة غير المربوطة بأي حجز
+    # 3) أثناء الإقامة فقط: فواتير الشقة غير المربوطة بأي حجز
     # (بعد المغادرة لا نُلصق فواتير NULL بحجز قديم — حتى لا تختلط مع نزيل لاحق)
     if checked_in and room_id is not None:
         _add(
@@ -985,17 +1174,12 @@ def list_open_room_charges_for_booking(
             )
         )
 
-    if auto_link and out:
-        for rc in out:
-            if rc.booking_id is None:
-                rc.booking_id = bid
-            sale = rc.sale
-            if sale is not None and getattr(sale, "booking_id", None) is None:
-                sale.booking_id = bid
-        db.flush()
+    # تعمّدنا إيقاف الكتابة التلقائية لـ booking_id.
+    # سابقاً كان auto_link يعيد لصق فواتير فُصلت عن الحجز عند فتح الصفحة إذا غاب وسم
+    # الفصل، أو يربط فواتير شقة قديمة ضمن النافذة. الربط يتم عند قيد الفاتورة أو يدوياً.
+    _ = auto_link  # يُبقى المعامل للتوافق مع المستدعين
 
     return out
-
 
 def _service_sale_ids(db: Session, booking_id: int) -> set[int]:
     ids: set[int] = set()
@@ -1020,24 +1204,35 @@ def _pos_charges_total(
     *,
     pos_item_details: bool = False,
 ) -> tuple[Decimal, list[FolioLine]]:
-    """إجمالي وجبات/طلبات الشقة غير المسدّدة ضمن دين الحجز الموحّد."""
+    """إجمالي وجبات/طلبات الشقة غير المسدّدة ضمن مستحق الحجز الموحّد."""
     from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
 
     charges = list_open_room_charges_for_booking(db, booking_id, auto_link=True)
     total = Decimal("0")
     lines: list[FolioLine] = []
     covered_sale_ids: set[int] = _service_sale_ids(db, booking_id)
+    pending_charges: list[RoomCharge] = []
     for rc in charges:
         sid = int(rc.sale_id)
         # مسجّل مسبقاً كخدمة على الحجز (بعد تسوية فندق→مطعم) — لا تُحسب مرتين
         if sid in covered_sale_ids:
             continue
-        # إفطار مشمول: يظهر في التسوية فقط — ليس على حساب النزيل / تفاصيل الحجز
-        if sale_is_hotel_breakfast(db, rc.sale):
+        # إفطار/تكلفة فندق: تبقى لتسوية الفندق↔المطعم — ليست على النزيل
+        fs = (getattr(rc, "folio_side", None) or "").strip().upper()
+        if fs == "HOTEL" or sale_is_hotel_breakfast(db, rc.sale):
             covered_sale_ids.add(sid)
             continue
-        due = sale_outstanding_total(db, rc.sale_id)
-        if due <= 0:
+        pending_charges.append(rc)
+    dues = sale_outstanding_totals(
+        db, [int(rc.sale_id) for rc in pending_charges]
+    )
+    for rc in pending_charges:
+        sid = int(rc.sale_id)
+        due = dues.get(sid, Decimal("0"))
+        guest_due = room_charge_guest_liability(
+            rc, due, sale_total=getattr(rc.sale, "total", None)
+        )
+        if guest_due <= 0:
             covered_sale_ids.add(sid)
             continue
         sale = rc.sale
@@ -1045,22 +1240,22 @@ def _pos_charges_total(
             db,
             sale,
             rc.sale_id,
-            due,
+            guest_due,
             include_item_details=pos_item_details,
         )
-        total += due
+        total += guest_due
         covered_sale_ids.add(sid)
         lines.append(
             FolioLine(
                 kind="pos",
                 description=label,
-                amount=due,
+                amount=guest_due,
                 ref_id=rc.id,
                 sale_id=sid,
             )
         )
 
-    # فواتير مربوطة بالحجز بلا قيد غرفة / أو قيد مسوّى بالخطأ وما زال عليها رصيد
+    # فواتير مربوطة بالحجز بلا قيد شقة / أو قيد مسوّى بالخطأ وما زال عليها رصيد
     orphan_sales: list[Sale] = []
     try:
         orphan_sales = list(
@@ -1077,15 +1272,41 @@ def _pos_charges_total(
         except Exception:  # noqa: BLE001
             pass
         orphan_sales = []
+    booking_for_orphan = db.get(HotelBooking, int(booking_id))
+    orphan_pending: list[Sale] = []
     for sale in orphan_sales:
         sid = int(sale.id)
         if sid in covered_sale_ids:
             continue
         if sale_is_hotel_breakfast(db, sale):
             continue
-        due = sale_outstanding_total(db, sid)
+        # لا تُحسب فاتورة يتيمة بتاريخ خارج إقامة الحجز الحالي
+        if booking_for_orphan is not None:
+            from modules.hotel.room_charge_admin import sale_in_stay_window
+
+            if not sale_in_stay_window(sale, booking_for_orphan):
+                continue
+        orphan_pending.append(sale)
+    orphan_dues = sale_outstanding_totals(db, [int(s.id) for s in orphan_pending])
+    for sale in orphan_pending:
+        sid = int(sale.id)
+        due = orphan_dues.get(sid, Decimal("0"))
         if due <= 0:
             continue
+        # إن وُجد قيد شقة مفصول صراحةً — لا تُعاد عبر Sale.booking_id
+        try:
+            from modules.hotel.room_charge_admin import room_charge_was_explicitly_detached
+
+            rc_orphan = db.scalar(
+                select(RoomCharge).where(RoomCharge.sale_id == sid)
+            )
+            if rc_orphan is not None and room_charge_was_explicitly_detached(rc_orphan):
+                if int(getattr(sale, "booking_id", 0) or 0) == int(booking_id):
+                    sale.booking_id = None
+                    db.flush()
+                continue
+        except Exception:  # noqa: BLE001
+            pass
         label = folio_pos_charge_description(
             db,
             sale,
@@ -1104,7 +1325,6 @@ def _pos_charges_total(
                 sale_id=sid,
             )
         )
-
     return total.quantize(Decimal("0.001")), lines
 
 
@@ -1141,17 +1361,59 @@ def _service_folio_label(svc: HotelBookingService) -> tuple[str, str, int | None
     if is_laundry_service(name):
         if sale_id:
             return "laundry", f"فاتورة مغسلة #{sale_id}", sale_id
-        return "laundry", "مغسلة", None
+        return "laundry", "فاتورة مغسلة", None
+
+    try:
+        if isinstance(svc_code, str) and svc_code.strip().upper() == "LAUNDRY":
+            if sale_id:
+                return "laundry", f"فاتورة مغسلة #{sale_id}", sale_id
+            return "laundry", "فاتورة مغسلة", None
+    except Exception:  # noqa: BLE001
+        pass
 
     low = name.lower()
     is_restaurant = any(k in low for k in _RESTAURANT_KEYWORDS)
     if sale_id and is_restaurant:
         return "pos", f"فاتورة مطعم #{sale_id}", sale_id
     if sale_id:
-        return "service", f"فاتورة خدمة #{sale_id}", sale_id
+        # رقم فاتورة معروف — اعرضها كمطعم (طلبات الشقة) بدل «خدمة» عامة
+        return "pos", f"فاتورة مطعم #{sale_id}", sale_id
     if is_restaurant:
         return "pos", "فاتورة مطعم", None
     return "service", name or "خدمة", None
+
+
+def room_charge_guest_liability(rc, outstanding, *, sale_total=None) -> Decimal:
+    """جزء قيد الشقة الذي على النزيل فقط.
+
+    folio_side=HOTEL تكلفة داخلية فندق↔مطعم = صفر.
+    COMPANY بلا نصيب نزيل = صفر.
+    نصيب النزيل يُحسب من المتبقي الفعلي للفاتورة لا من Sale.total.
+    """
+    due = Decimal(str(outstanding or 0)).quantize(Decimal("0.001"))
+    if due <= 0:
+        return Decimal("0.000")
+    fs = (getattr(rc, "folio_side", None) or "").strip().upper()
+    if fs == "HOTEL":
+        return Decimal("0.000")
+    ga = getattr(rc, "guest_amount", None)
+    ca = getattr(rc, "company_amount", None)
+    if ga is not None or ca is not None:
+        guest_alloc = Decimal(str(ga or 0)).quantize(Decimal("0.001"))
+        if guest_alloc <= 0:
+            return Decimal("0.000")
+        gross = Decimal(str(sale_total if sale_total is not None else due)).quantize(
+            Decimal("0.001")
+        )
+        if gross > 0 and guest_alloc < gross:
+            share = (due * guest_alloc / gross).quantize(Decimal("0.001"))
+            return share if share > 0 else Decimal("0.000")
+        return min(guest_alloc, due).quantize(Decimal("0.001"))
+    if fs == "COMPANY":
+        return Decimal("0.000")
+    if fs == "SHARED":
+        return (due / Decimal(2)).quantize(Decimal("0.001"))
+    return due
 
 
 def _amt_side(obj, side: str, full: Decimal) -> Decimal:
@@ -1164,6 +1426,9 @@ def _amt_side(obj, side: str, full: Decimal) -> Decimal:
                 return Decimal(str(ca or 0)).quantize(Decimal("0.001"))
             return Decimal(str(ga or 0)).quantize(Decimal("0.001"))
         fs = (getattr(obj, "folio_side", None) or "").upper()
+        if fs == "HOTEL":
+            # تكلفة فندق (إفطار مشمول) — لا تُحسب على النزيل ولا الشركة
+            return Decimal("0")
         if fs == "COMPANY":
             return full if side == "COMPANY" else Decimal("0")
         if fs == "SHARED":
@@ -1176,6 +1441,59 @@ def _amt_side(obj, side: str, full: Decimal) -> Decimal:
         return Decimal("0")
     except Exception:  # noqa: BLE001
         return full if side == "GUEST" else Decimal("0")
+
+
+def _live_company_guest_split(
+    db: Session,
+    booking: HotelBooking,
+    *,
+    amount: Decimal,
+    service_code: str | None,
+    obj=None,
+) -> tuple[Decimal, Decimal]:
+    """توزيع حي حسب فئات الحجز — يصحّح لقطات قديمة حُفظت على النزيل بالخطأ."""
+    from modules.hotel.company_cost_categories import (
+        booking_covered_codes,
+        company_covers_service,
+        default_covered_codes,
+    )
+
+    full = Decimal(str(amount or 0)).quantize(Decimal("0.001"))
+    if full <= 0:
+        return Decimal("0"), Decimal("0")
+    if obj is not None and (getattr(obj, "folio_side", None) or "").strip().upper() == "HOTEL":
+        return Decimal("0"), Decimal("0")
+
+    covered = booking_covered_codes(booking)
+    payer = (getattr(booking, "booking_payer", None) or "").strip().upper()
+    if not covered and (
+        payer == "COMPANY" or getattr(booking, "company_customer_id", None)
+    ):
+        covered = default_covered_codes(db)
+
+    code = (service_code or "").strip().upper()
+    if not code and obj is not None:
+        code = (getattr(obj, "service_code", None) or "").strip().upper()
+    if not code:
+        code = "POS_RESTAURANT"
+
+    if covered or payer == "COMPANY":
+        if company_covers_service(db, covered_codes=covered, service_code=code):
+            return full, Decimal("0")
+        return Decimal("0"), full
+
+    if obj is not None:
+        ca = _amt_side(obj, "COMPANY", full)
+        ga = _amt_side(obj, "GUEST", full)
+        if ca <= 0 and ga <= 0:
+            fs = (getattr(obj, "folio_side", None) or "").strip().upper()
+            if fs == "HOTEL":
+                return Decimal("0"), Decimal("0")
+            if fs == "COMPANY":
+                return full, Decimal("0")
+            ga = full
+        return ca, ga
+    return Decimal("0"), full
 
 
 def clear_folio_cache(db: Session) -> None:
@@ -1226,14 +1544,28 @@ def build_folio(
 
     # توزيع الإقامة
     from modules.hotel.company_agreement_service import get_booking_rule
+    from modules.hotel.company_cost_categories import (
+        booking_covered_codes,
+        company_covers_service,
+    )
 
     stay_rule = get_booking_rule(db, booking_id, "ACCOMMODATION")
-    stay_bearer = (
-        (stay_rule.bearer if stay_rule else None)
-        or getattr(booking, "stay_payer", None)
-        or getattr(booking, "booking_payer", None)
-        or "GUEST"
-    )
+    covered = booking_covered_codes(booking)
+    if covered or (getattr(booking, "booking_payer", None) or "").upper() == "COMPANY":
+        stay_bearer = (
+            "COMPANY"
+            if company_covers_service(
+                db, covered_codes=covered, service_code="ACCOMMODATION"
+            )
+            else "GUEST"
+        )
+    else:
+        stay_bearer = (
+            (stay_rule.bearer if stay_rule else None)
+            or getattr(booking, "stay_payer", None)
+            or getattr(booking, "booking_payer", None)
+            or "GUEST"
+        )
     stay_bearer = str(stay_bearer).upper()
     if stay_bearer == "COMPANY":
         acc_company, acc_guest = acc, Decimal("0")
@@ -1276,7 +1608,30 @@ def build_folio(
                 )
             )
 
-    for svc in _list_booking_services(db, booking_id):
+    services = _list_booking_services(db, booking_id)
+    service_sale_ids = [
+        int(getattr(svc, "sale_id"))
+        for svc in services
+        if getattr(svc, "sale_id", None)
+    ]
+    service_sales = {
+        int(sale.id): sale
+        for sale in (
+            db.scalars(select(Sale).where(Sale.id.in_(service_sale_ids))).all()
+            if service_sale_ids
+            else []
+        )
+    }
+    for svc in services:
+        # تكلفة فندق فقط (إفطار مشمول) — لا تُدرج في كشف النزيل/الشركة
+        if _is_hotel_cost_only_service(svc):
+            continue
+        kind, label, sale_id = _service_folio_label(svc)
+        if sale_id:
+            from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+
+            if sale_is_hotel_breakfast(db, service_sales.get(int(sale_id))):
+                continue
         # تكلفة فندق فقط
         if _svc_charged_to_guest(svc) is False:
             ca = _amt_side(svc, "COMPANY", Decimal(str(svc.line_total or 0)))
@@ -1290,14 +1645,18 @@ def build_folio(
                 # legacy: included breakfast
                 continue
         amt = Decimal(str(svc.line_total or 0))
-        ca = _amt_side(svc, "COMPANY", amt)
-        ga = _amt_side(svc, "GUEST", amt)
+        ca, ga = _live_company_guest_split(
+            db,
+            booking,
+            amount=amt,
+            service_code=getattr(svc, "service_code", None),
+            obj=svc,
+        )
         # legacy: لا company_amount — كله نزيل إذا charged_to_guest
         if ca <= 0 and ga <= 0 and _svc_charged_to_guest(svc) is not False:
             ga = amt
         svc_company_total += ca
         svc_guest_total += ga
-        kind, label, sale_id = _service_folio_label(svc)
         if ca > 0:
             co_lines.append(
                 FolioLine(
@@ -1344,23 +1703,42 @@ def build_folio(
             )
 
     from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
-    from modules.refunds.service import sale_outstanding_total
 
     covered = _service_sale_ids(db, booking_id)
+    split_charges = []
     for rc in list_open_room_charges_for_booking(db, booking_id, auto_link=True):
         sid = int(rc.sale_id)
         if sid in covered:
             continue
         if sale_is_hotel_breakfast(db, rc.sale):
             continue
-        due = sale_outstanding_total(db, rc.sale_id)
+        fs = (getattr(rc, "folio_side", None) or "").strip().upper()
+        if fs == "HOTEL":
+            continue
+        split_charges.append(rc)
+    split_dues = sale_outstanding_totals(db, [int(rc.sale_id) for rc in split_charges])
+    for rc in split_charges:
+        sid = int(rc.sale_id)
+        fs = (getattr(rc, "folio_side", None) or "").strip().upper()
+        due = split_dues.get(sid, Decimal("0"))
         if due <= 0:
             continue
         covered.add(sid)
-        ca = _amt_side(rc, "COMPANY", due)
-        ga = _amt_side(rc, "GUEST", due)
+        code = (getattr(rc, "service_code", None) or "").strip().upper() or "POS_RESTAURANT"
+        ca, ga = _live_company_guest_split(
+            db,
+            booking,
+            amount=due,
+            service_code=code,
+            obj=rc,
+        )
         if ca <= 0 and ga <= 0:
-            ga = due
+            if fs == "COMPANY":
+                ca = due
+            elif fs != "HOTEL":
+                ga = room_charge_guest_liability(
+                    rc, due, sale_total=getattr(rc.sale, "total", None)
+                )
         pos_company_total += ca
         pos_guest_total += ga
         label = folio_pos_charge_description(
@@ -1508,15 +1886,58 @@ def folio_debt_breakdown(db: Session, booking_id: int) -> FolioDebtBreakdown:
 
 
 def booking_balance_due(db: Session, booking_id: int) -> Decimal:
-    return build_folio(db, booking_id).balance
+    """المبلغ المستحق على الحجز فقط — لا يُرجع رصيداً سالباً (دائن للزبون)."""
+    bal = Decimal(str(build_folio(db, booking_id).balance or 0)).quantize(
+        Decimal("0.001")
+    )
+    return max(Decimal("0"), bal).quantize(Decimal("0.001"))
+
+
+def party_claimable_due(db: Session, booking: HotelBooking) -> Decimal:
+    """مستحق جهة الإشعار (شركة أو نزيل) — بدون شرط التسكين."""
+    from modules.hotel.notify_routing import NOTIFY_TO_COMPANY, resolve_booking_notify_target
+
+    parties = build_party_accounts(db, int(booking.id))
+    target = resolve_booking_notify_target(db, booking)
+    if target.notify_to == NOTIFY_TO_COMPANY:
+        return Decimal(str(parties.company.due or 0)).quantize(Decimal("0.001"))
+    return Decimal(str(parties.guest.due or 0)).quantize(Decimal("0.001"))
+
+
+def claimable_whatsapp_due(db: Session, booking: HotelBooking) -> Decimal:
+    """مستحق مطالبة واتساب فقط: نزيل مسكّن وعليه دين حقيقي على جهة الإشعار.
+
+    - مغادر / غير مسكّن → 0 (لا رسائل مطالبة بعد المغادرة).
+    - تكلفة فندق (إفطار مشمول) مستبعدة من guest_total مسبقاً في الفوليو.
+    - إن كان المستلم الشركة: مستحق حساب الشركة فقط.
+    - إن كان المستلم النزيل: مستحق حساب النزيل فقط.
+    """
+    from modules.hotel.booking_models import BookingStatus
+
+    st = getattr(booking.booking_status, "value", booking.booking_status)
+    if str(st or "").strip().upper() != BookingStatus.CHECKED_IN.value:
+        return Decimal("0.000")
+    return party_claimable_due(db, booking)
 
 
 def folio_auto_wallet_due(db: Session, booking: HotelBooking) -> Decimal:
-    """المتبقي الذي يجوز خصمه تلقائياً من محفظة عميل الحجز.
+    """المتبقي الذي يجوز خصمه تلقائياً من محفظة نزيل الحجز.
 
-    محفظة الشركة لا تسدّد حساب النزيل (مطعم/خدمات الضيف).
-    محفظة النزيل الشخصي على حجز شركة لا تسدّد حساب الشركة.
     حجز فردي بلا شركة: يُغطّى كل المتبقي.
+    محفظة الشركة تُحسب عبر folio_party_wallet_due(party=COMPANY).
+    """
+    return folio_party_wallet_due(db, booking, party="guest")
+
+
+def folio_party_wallet_due(
+    db: Session,
+    booking: HotelBooking,
+    *,
+    party: str,
+) -> Decimal:
+    """متبقي حساب الشركة أو النزيل القابل للتغطية من محفظة ذلك الطرف.
+
+    محفظة الشركة تغطي كامل فاتورة كل شققها. محفظة الفرد تغطي فواتيره.
     """
     folio = build_folio(db, int(booking.id))
     paid = Decimal(str(folio.paid or 0)).quantize(Decimal("0.001"))
@@ -1524,11 +1945,20 @@ def folio_auto_wallet_due(db: Session, booking: HotelBooking) -> Decimal:
     guest_total = Decimal(str(folio.guest_total or 0)).quantize(Decimal("0.001"))
     company_id = getattr(booking, "company_customer_id", None)
     cust_id = getattr(booking, "customer_id", None)
-    if company_id and cust_id and int(company_id) == int(cust_id):
-        company_paid = min(paid, company_total)
-        return max(Decimal("0"), (company_total - company_paid)).quantize(
+    party_u = (party or "").strip().upper()
+
+    if party_u == "COMPANY":
+        if not company_id:
+            return Decimal("0")
+        # محفظة الشركة مصدر واحد لكل شققها: إقامة ومطعم ومغسلة.
+        return max(Decimal("0"), Decimal(str(folio.balance or 0))).quantize(
             Decimal("0.001")
         )
+
+    # guest
+    if company_id and cust_id and int(company_id) == int(cust_id):
+        # نفس العميل = الشركة: لا يُغطّى «حساب نزيل» منفصلاً هنا
+        return Decimal("0")
     if company_id and cust_id and int(company_id) != int(cust_id):
         company_paid = min(paid, company_total)
         guest_paid = max(Decimal("0"), (paid - company_paid)).quantize(Decimal("0.001"))

@@ -51,7 +51,11 @@ class ProductCategory(Base):
     show_in_pos: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     """إن كانت False لا تظهر الفئة ولا أصنافها في جلسة البيع (مثل الخضروات/البهارات)."""
     show_in_shop: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
-    """إن كانت False لا تظهر الفئة ولا أصنافها في المتجر الإلكتروني."""
+    """إن كانت False لا تظهر الفئة ولا أصنافها في المتجر الإلكتروني (طلبات التوصيل)."""
+    show_in_table_menu: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    """عرض الفئة في منيو طلبات الطاولات (QR)."""
+    show_in_room_menu: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    """عرض الفئة في منيو طلبات الشقق / النزلاء (QR)."""
     # توجيه طلبات القسم (يُطبَّق فعلياً على الفئة الجذر فقط)
     routing_mode: Mapped[CategoryRouting] = mapped_column(
         Enum(CategoryRouting), default=CategoryRouting.NONE
@@ -102,6 +106,7 @@ class DiningTable(Base):
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     is_active: Mapped[bool] = mapped_column(default=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    qr_token: Mapped[str | None] = mapped_column(String(48), nullable=True, unique=True, index=True)
 
     section = relationship("ProductCategory", foreign_keys=[section_category_id])
 
@@ -150,6 +155,8 @@ class Product(Base):
         nullable=True,
         index=True,
     )
+    #: زمن التحضير المتوقع بالدقائق (لتنبيه تأخر المطبخ)
+    prep_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     image_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     #: وجبة إفطار مشمولة — تسويتها تكلفة فندق وليست على حساب النزيل
     is_hotel_breakfast: Mapped[bool] = mapped_column(Boolean, default=False, index=True)

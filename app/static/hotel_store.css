@@ -1,10 +1,56 @@
 .hotel-store-page .hs-header {
   background: linear-gradient(135deg, var(--shop-header-from, #1e3a8a), var(--shop-header-to, #2563eb));
   color: #fff;
-  padding: 0.85rem 1rem;
+  padding: 0.65rem 1rem;
+  min-height: 4.75rem;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
 }
-.hs-header__inner { max-width: 1100px; margin: 0 auto; display: flex; align-items: center; gap: 0.75rem; }
-.hs-logo { color: #fff; font-weight: 800; text-decoration: none; font-size: 1.15rem; }
+.hs-header__inner {
+  max-width: 1100px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+.hs-logo {
+  color: #fff;
+  font-weight: 800;
+  text-decoration: none;
+  font-size: 1.15rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+.hs-logo--with-img {
+  gap: 0.75rem;
+}
+.hs-logo__img {
+  width: auto;
+  height: 3.85rem;
+  max-width: 9.5rem;
+  object-fit: contain;
+  object-position: center;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  display: block;
+  flex-shrink: 0;
+}
+@media (min-width: 720px) {
+  .hotel-store-page .hs-header {
+    min-height: 5.5rem;
+    padding: 0.75rem 1.1rem;
+  }
+  .hs-logo__img {
+    height: 4.75rem;
+    max-width: 12rem;
+  }
+}
 .hs-tag { font-size: 0.82rem; opacity: 0.9; }
 .hs-main { max-width: 1100px; margin: 0 auto; padding: 1rem; }
 .hs-search { margin-bottom: 1rem; }

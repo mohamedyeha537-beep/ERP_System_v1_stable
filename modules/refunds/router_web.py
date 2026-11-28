@@ -185,12 +185,15 @@ async def refunds_create(
 
     items: list[tuple[int, Decimal]] = []
     line_restock: dict[int, bool] = {}
+    skip_requested = False
     for key, value in form.items():
         sk = str(key)
         if sk.startswith("skip_restock_"):
             tail = sk[len("skip_restock_") :]
             if tail.isdigit() and str(value).strip().lower() in ("1", "on", "true", "yes"):
-                line_restock[int(tail)] = False
+                skip_requested = True
+                if user_has_permission(user, SALES_REFUND_OVERRIDE):
+                    line_restock[int(tail)] = False
             continue
         if not sk.startswith("qty_"):
             continue
@@ -200,6 +203,12 @@ async def refunds_create(
         qty = _parse_decimal(str(value))
         if qty > 0:
             items.append((int(sale_line_id), qty))
+
+    if skip_requested and not user_has_permission(user, SALES_REFUND_OVERRIDE):
+        return _sale_error_redirect(
+            sale_id,
+            "تجاوز إرجاع المخزون يتطلب صلاحية مدير/محاسب.",
+        )
 
     try:
         refund_method_raw = str(form.get("refund_payment_method_id") or "").strip()

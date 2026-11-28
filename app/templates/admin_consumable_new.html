@@ -40,11 +40,19 @@
 {% endblock %}
 {% block body %}
 <div class="row" style="justify-content: space-between; align-items: center">
-  <h1 style="margin:0">فاتورة أدوات واستهلاكات</h1>
-  <a class="btn" href="/admin/consumables">رجوع للقائمة</a>
+  <h1 style="margin:0">فاتورة مشتريات مستهلكات</h1>
+  <div class="row" style="gap:0.4rem">
+    <a class="btn" href="/admin/expenses" style="background:#fff7ed;border-color:#fdba74;color:#9a3412">مصروف صيانة ←</a>
+    <a class="btn" href="/admin/consumables">رجوع للقائمة</a>
+  </div>
 </div>
 
-<p class="muted">مناديل، منظفات، أدوات مكتبية — تُخصم كاملةً في شهر الشراء.</p>
+<div class="card" style="margin:0.75rem 0;border-color:#86efac;background:#f0fdf4">
+  <p style="margin:0;line-height:1.55">
+    للمشتريات التي تُستهلك (مناديل، منظفات، معطرات…).
+    <strong>للصيانة أو أجرة فني استخدم <a href="/admin/expenses">المصروفات</a> — ليست مشتريات.</strong>
+  </p>
+</div>
 
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
 {% if not categories %}
@@ -66,9 +74,10 @@
       </div>
       <div>
         <label for="payment_method_id">المحفظة</label>
-        <select id="payment_method_id" name="payment_method_id" required style="max-width:14rem">
-          {% for m in methods if pos_is_main_treasury_wallet(m) %}
-          <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+        <select id="payment_method_id" name="payment_method_id" required style="max-width:16rem">
+          <option value="">— اختر المحفظة —</option>
+          {% for m in methods %}
+          <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
           {% endfor %}
         </select>
       </div>

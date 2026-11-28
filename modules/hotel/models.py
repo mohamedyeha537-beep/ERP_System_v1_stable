@@ -53,6 +53,7 @@ class HotelRoom(Base):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    qr_token: Mapped[str | None] = mapped_column(String(48), nullable=True, unique=True, index=True)
     seo_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     seo_description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     seo_h1: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -89,7 +90,7 @@ from modules.hotel.store_models import HotelRoomMedia  # noqa: E402
 
 
 class RoomCharge(Base):
-    """فاتورة مفتوحة على حساب غرفة فندق — تنتظر تسوية لاحقة."""
+    """فاتورة مفتوحة على حساب شقة فندق — تنتظر تسوية لاحقة."""
 
     __tablename__ = "hotel_room_charges"
     __table_args__ = (

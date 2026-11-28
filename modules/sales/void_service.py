@@ -120,13 +120,15 @@ def _restore_inventory_for_void(
     user_id: int | None,
     note: str,
 ) -> None:
-    needs = _aggregate_component_needs_for_delta(db, items)
-    if not needs:
-        return
     from modules.sales.models import Sale
 
     sale = db.get(Sale, sale_id)
-    psid = sale.pos_shift_id if sale else None
+    if sale is None:
+        return
+    needs = _aggregate_component_needs_for_delta(db, sale, items)
+    if not needs:
+        return
+    psid = sale.pos_shift_id
     for pid, need in needs.items():
         sales_wh = get_product_sales_warehouse_id(db, pid, pos_shift_id=psid)
         apply_movement(
@@ -175,6 +177,12 @@ def void_sent_line(
     void_items = [(line, void_qty)]
     sup_label = (supervisor.full_name_ar or "").strip() or f"#{supervisor.id}"
     note = f"إلغاء صنف — {sup_label}: {reason}"
+    pname = ""
+    if line.product is not None:
+        pname = (line.product.name_ar or "").strip()
+    if not pname:
+        pname = f"#{line.product_id}"
+    unit_price_snap = line.unit_price
     _restore_inventory_for_void(
         db,
         sale_id=sale_id,
@@ -193,6 +201,26 @@ def void_sent_line(
     if not sale.lines:
         _finalize_voided_sale(db, sale, reason=reason)
     db.flush()
+    try:
+        from modules.sales.service import _log_pos_cart_event
+
+        _log_pos_cart_event(
+            db,
+            sale,
+            action="void",
+            summary_ar=f"إلغاء صنف بعد المطبخ: «{pname}» × {void_qty} — {reason}",
+            entity_type="sale_line",
+            entity_id=int(line_id),
+            before={
+                "product": pname,
+                "qty": str(void_qty),
+                "unit_price": str(unit_price_snap),
+                "supervisor": sup_label,
+            },
+            user_id=user_id,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return sale
 
 
@@ -239,6 +267,21 @@ def void_sent_sale(
 
     _finalize_voided_sale(db, sale, reason=reason)
     db.flush()
+    try:
+        from modules.sales.service import _log_pos_cart_event
+
+        _log_pos_cart_event(
+            db,
+            sale,
+            action="void",
+            summary_ar=f"إلغاء فاتورة بعد المطبخ #{sale.id} — {reason}",
+            entity_type="sale",
+            entity_id=int(sale.id),
+            before={"supervisor": sup_label, "lines": len(void_items)},
+            user_id=user_id,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return sale
 
 

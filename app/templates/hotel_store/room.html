@@ -7,14 +7,21 @@
   {% if web_mkt is not defined or not web_mkt %}
   <title>{{ room.name_ar or room.number }} — {{ store_name }}</title>
   {% endif %}
-  <link rel="stylesheet" href="/static/shop.css?v=16" />
-  <link rel="stylesheet" href="/static/hotel_store.css?v=4" />
+  <link rel="stylesheet" href="/static/shop.css?v=19" />
+  <link rel="stylesheet" href="/static/hotel_store.css?v=5" />
 </head>
 <body class="shop-page hotel-store-page">
   {% include "_public_web_body.html" %}
   <header class="hs-header">
     <div class="hs-header__inner">
+      {% if brand is defined and brand.logo_url %}
+      <a href="/suites" class="hs-logo hs-logo--with-img">
+        <img src="{{ brand.logo_url }}" alt="{{ store_name }}" class="hs-logo__img" />
+        <span>← {{ store_name }}</span>
+      </a>
+      {% else %}
       <a href="/suites" class="hs-logo">← {{ store_name }}</a>
+      {% endif %}
     </div>
   </header>
 
@@ -55,9 +62,9 @@
       <section class="hs-book card">
         <h1 style="margin:0 0 0.35rem">{{ room.name_ar or ('شقة ' ~ room.number) }}</h1>
         {% if room.room_type %}<p class="muted">{{ room.room_type.name_ar }}{% if room.floor %} · طابق {{ room.floor }}{% endif %}</p>{% endif %}
-        {% if room.online_description %}
-        <div class="hs-desc">{{ room.online_description }}</div>
-        {% elif room.notes %}<div class="hs-desc muted">{{ room.notes }}</div>{% endif %}
+        {% if guest_description %}
+        <div class="hs-desc">{{ guest_description }}</div>
+        {% endif %}
 
         <form method="post" action="/suites/room/{{ room.id }}/book" id="hs-book-form">
           <div class="hs-dates">

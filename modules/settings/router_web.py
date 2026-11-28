@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 
@@ -59,6 +59,7 @@ def settings_page(
     from modules.printing.models import Printer, PrinterConnectionType
 
     receipt_printer_id = get_int(db, "receipt_printer_id", 0)
+    kitchen_prep_printer_id = get_int(db, "kitchen_prep_printer_id", 0)
     saved_rp_q = (request.query_params.get("rp") or "").strip()
     if saved_rp_q.isdigit():
         receipt_printer_id = int(saved_rp_q)
@@ -77,12 +78,13 @@ def settings_page(
             .order_by(Printer.name)
         ).all()
     )
+    from modules.catalog.models import Product, ProductKind
+    from modules.kds.sound_upload import custom_sound_url
     from modules.sales.order_policy import (
         KDS_SOUND_PROFILE_LABELS,
         OrderPolicy,
         load_order_policy,
     )
-    from modules.catalog.models import Product, ProductKind
 
     try:
         order_policy = load_order_policy(db)
@@ -130,6 +132,7 @@ def settings_page(
             "loss_saved": request.query_params.get("loss_saved") == "1",
             "receipt_printers": receipt_printers,
             "receipt_printer_id": receipt_printer_id,
+            "kitchen_prep_printer_id": kitchen_prep_printer_id,
             "saved_receipt_printer_id": saved_rp_q if saved_rp_q.isdigit() else None,
             "refund_auth_configured": refund_auth_configured(db),
             "refund_auth_saved": request.query_params.get("refund_auth") == "1",
@@ -137,8 +140,13 @@ def settings_page(
             "order_policy": order_policy,
             "complimentary_products": complimentary_products,
             "kds_sound_profiles": KDS_SOUND_PROFILE_LABELS,
+            "kds_sound_custom_url": custom_sound_url(db),
+            "kds_sound_custom_file": (
+                getattr(order_policy, "kds_sound_custom_file", "") or ""
+            ),
             "order_policy_saved": request.query_params.get("order_policy_saved")
             == "1",
+            "order_policy_sound_err": request.query_params.get("sound_err"),
             "catalog_bom_global_adjust_pct": get_setting(
                 db, "catalog_bom_global_adjust_pct", "0"
             ),
@@ -166,6 +174,12 @@ def settings_page(
             "hotel_shift_allow_treasury_close": get_bool(
                 db, "hotel_shift_allow_treasury_close", True
             ),
+            "hotel_shift_close_variance_max": get_setting(
+                db, "hotel_shift_close_variance_max", "150"
+            ),
+            "hotel_shift_close_variance_pct": get_setting(
+                db, "hotel_shift_close_variance_pct", "3"
+            ),
             "pos_shift_allow_next_shift_carry": get_bool(
                 db, "pos_shift_allow_next_shift_carry", True
             ),
@@ -179,6 +193,16 @@ def settings_page(
                 ).otp_policy_context(db)
             ),
             "otp_policy_saved": request.query_params.get("otp_saved") == "1",
+            "purchase_supplier_ref_unique": get_bool(
+                db, "purchase_supplier_ref_unique", True
+            ),
+            "purchase_invoice_image_min_amount": get_setting(
+                db, "purchase_invoice_image_min_amount", "500"
+            ),
+            "inventory_purchase_require_po": get_bool(
+                db, "inventory_purchase_require_po", False
+            ),
+            "purchase_integrity_saved": request.query_params.get("pi_saved") == "1",
         },
     )
 
@@ -211,6 +235,7 @@ def settings_save(
     pos_send_receipt_whatsapp: str = Form(""),
     hotel_send_receipt_whatsapp: str = Form(""),
     receipt_printer_id: str = Form(""),
+    kitchen_prep_printer_id: str = Form(""),
     default_sales_warehouse_id: str = Form(""),
     treasury_notifications_enabled: str = Form(""),
     treasury_notify_shift_close_enabled: str = Form(""),
@@ -219,6 +244,8 @@ def settings_save(
     treasury_notify_balance_updates_enabled: str = Form(""),
     hotel_shift_allow_next_shift_carry: str = Form(""),
     hotel_shift_allow_treasury_close: str = Form(""),
+    hotel_shift_close_variance_max: str = Form("150"),
+    hotel_shift_close_variance_pct: str = Form("3"),
     pos_shift_allow_next_shift_carry: str = Form(""),
     pos_shift_allow_treasury_close: str = Form(""),
     refund_code_save: str = Form(""),
@@ -272,15 +299,22 @@ def settings_save(
         "hotel_send_receipt_whatsapp",
         "1" if hotel_send_receipt_whatsapp == "1" else "0",
     )
+    from modules.printing.models import Printer
+
     rp = (receipt_printer_id or "").strip()
     saved_rp = ""
     if rp.isdigit():
-        from modules.printing.models import Printer
-
         pid = int(rp)
         if db.get(Printer, pid) is not None:
             saved_rp = str(pid)
     set_setting(db, "receipt_printer_id", saved_rp)
+    kp = (kitchen_prep_printer_id or "").strip()
+    saved_kp = ""
+    if kp.isdigit():
+        kpid = int(kp)
+        if db.get(Printer, kpid) is not None:
+            saved_kp = str(kpid)
+    set_setting(db, "kitchen_prep_printer_id", saved_kp)
     set_setting(
         db,
         "treasury_notifications_enabled",
@@ -316,6 +350,16 @@ def settings_save(
         allow_carry=hotel_shift_allow_next_shift_carry == "1",
         allow_treasury=hotel_shift_allow_treasury_close == "1",
     )
+    try:
+        vmax = max(25, min(2000, int(float(hotel_shift_close_variance_max or "150"))))
+    except (TypeError, ValueError):
+        vmax = 150
+    try:
+        vpct = max(0.5, min(20.0, float(hotel_shift_close_variance_pct or "3")))
+    except (TypeError, ValueError):
+        vpct = 3.0
+    set_setting(db, "hotel_shift_close_variance_max", str(vmax))
+    set_setting(db, "hotel_shift_close_variance_pct", str(vpct))
     save_pos_shift_close_policy(
         db,
         allow_carry=pos_shift_allow_next_shift_carry == "1",
@@ -341,11 +385,12 @@ def settings_save(
 
 
 @router.post("/order-policy", response_class=HTMLResponse)
-def settings_order_policy_save(
+async def settings_order_policy_save(
     request: Request,
     db: DBSession,
     _: User = Depends(_admin),
     kitchen_workflow_enabled: str = Form(""),
+    kitchen_agent_print_enabled: str = Form(""),
     require_kitchen_send_before_pay: str = Form(""),
     require_kitchen_send_before_room_charge: str = Form(""),
     require_kds_ready_table: str = Form(""),
@@ -360,17 +405,34 @@ def settings_order_policy_save(
     kds_sound_repeat_sec: str = Form("30"),
     kds_sound_profile: str = Form("beep"),
     kds_sound_volume: str = Form("80"),
+    kds_sound_clear_custom: str = Form(""),
+    kds_sound_file: UploadFile | None = File(None),
     kds_poll_sec: str = Form("15"),
     unsent_reminder_sec: str = Form("0"),
     table_complimentary_enabled: str = Form(""),
     table_complimentary_product_id: str = Form("0"),
     table_complimentary_name: str = Form("ضيافة ترحيبية مجانية"),
 ):
+    from urllib.parse import quote
+
+    from modules.kds.sound_upload import clear_custom_sound, save_custom_sound
     from modules.sales.order_policy import policy_from_form, save_order_policy
+
+    sound_err = ""
+    if kds_sound_clear_custom == "on":
+        clear_custom_sound(db)
+    elif kds_sound_file is not None and (kds_sound_file.filename or "").strip():
+        try:
+            save_custom_sound(db, kds_sound_file)
+            if (kds_sound_profile or "").strip().lower() != "custom":
+                kds_sound_profile = "custom"
+        except ValueError as exc:
+            sound_err = str(exc)
 
     policy = policy_from_form(
         {
             "kitchen_workflow_enabled": kitchen_workflow_enabled,
+            "kitchen_agent_print_enabled": kitchen_agent_print_enabled,
             "require_kitchen_send_before_pay": require_kitchen_send_before_pay,
             "require_kitchen_send_before_room_charge": require_kitchen_send_before_room_charge,
             "require_kds_ready_table": require_kds_ready_table,
@@ -394,32 +456,75 @@ def settings_order_policy_save(
     )
     save_order_policy(db, policy)
     db.commit()
+    q = "order_policy_saved=1"
+    if sound_err:
+        q += f"&sound_err={quote(sound_err[:160])}"
     return RedirectResponse(
-        "/admin/settings?order_policy_saved=1#order-policy-section",
+        f"/admin/settings?{q}#order-policy-section",
         status_code=302,
     )
 
 
 @router.post("/otp-policy", response_class=HTMLResponse)
-def settings_otp_policy_save(
+async def settings_otp_policy_save(
     request: Request,
     db: DBSession,
     _: User = Depends(_admin),
-    otp_require_hotel_refund: str = Form(""),
-    otp_require_pos_refund: str = Form(""),
-    otp_require_hotel_cancel: str = Form(""),
 ):
-    from modules.security.supervisor_otp import save_otp_policy
+    from modules.security.supervisor_otp import form_checkbox_checked, save_otp_policy
 
+    form = await request.form()
     save_otp_policy(
         db,
-        hotel_refund=otp_require_hotel_refund == "on",
-        pos_refund=otp_require_pos_refund == "on",
-        hotel_cancel=otp_require_hotel_cancel == "on",
+        hotel_refund=False,
+        pos_refund=form_checkbox_checked(form, "otp_require_pos_refund"),
+        hotel_cancel=form_checkbox_checked(form, "otp_require_hotel_cancel"),
+        pos_void=form_checkbox_checked(form, "otp_require_pos_void"),
+        void_otp_min_amount=str(form.get("void_otp_min_amount") or "50"),
     )
     db.commit()
+    invalidate_settings_cache()
     return RedirectResponse(
         "/admin/settings?otp_saved=1#supervisor-otp-section",
+        status_code=302,
+    )
+
+
+@router.post("/purchase-integrity", response_class=HTMLResponse)
+async def settings_purchase_integrity_save(
+    request: Request,
+    db: DBSession,
+    _: User = Depends(_admin),
+):
+    from decimal import Decimal, InvalidOperation
+
+    from modules.security.supervisor_otp import form_checkbox_checked
+
+    form = await request.form()
+    set_setting(
+        db,
+        "purchase_supplier_ref_unique",
+        "1" if form_checkbox_checked(form, "purchase_supplier_ref_unique") else "0",
+    )
+    set_setting(
+        db,
+        "inventory_purchase_require_po",
+        "1" if form_checkbox_checked(form, "inventory_purchase_require_po") else "0",
+    )
+    raw_amt = str(form.get("purchase_invoice_image_min_amount") or "500").strip().replace(
+        ",", "."
+    )
+    try:
+        amt = Decimal(raw_amt)
+        if amt < 0:
+            amt = Decimal("500")
+    except (InvalidOperation, ValueError):
+        amt = Decimal("500")
+    set_setting(db, "purchase_invoice_image_min_amount", f"{amt.quantize(Decimal('0.001'))}")
+    db.commit()
+    invalidate_settings_cache()
+    return RedirectResponse(
+        "/admin/settings?pi_saved=1#purchase-integrity-section",
         status_code=302,
     )
 

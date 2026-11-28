@@ -399,7 +399,7 @@
 
       <br />
 
-      <span style="font-size:0.82rem">يُنقل المبلغ من هذه الخزينة إلى الخزينة الجديدة التي تختارها أدناه.</span>
+      <span style="font-size:0.82rem">غيّر بين محافظ قبض الكاشير فقط (كاش ↔ مصرف/توا). يُنقل المبلغ تلقائياً.</span>
 
     </p>
 
@@ -411,7 +411,7 @@
 
       {% for m in treasury_pay_methods %}
 
-      <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+      <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
 
       {% endfor %}
 

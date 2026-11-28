@@ -76,6 +76,11 @@ class Sale(Base):
     sent_to_kitchen_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    #: أول لقطة لبنود أمر التجهيز (JSON) — للتحقق من التعديل بعد الطباعة/الإرسال
+    kitchen_prep_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kitchen_prep_snapshot_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     served_to_customer_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
@@ -109,7 +114,7 @@ class SaleLine(Base):
     )
 
     sale: Mapped[Sale] = relationship(back_populates="lines")
-    product = relationship("Product", foreign_keys=[product_id])
+    product = relationship("Product", foreign_keys=[product_id], lazy="selectin")
 
 
 class TicketStatus(str, enum.Enum):
@@ -166,3 +171,14 @@ class KitchenTicket(Base):
     kitchen_section = relationship(
         "KitchenSection", foreign_keys=[kitchen_section_id]
     )
+
+from sqlalchemy import event, inspect as sa_inspect
+
+
+@event.listens_for(Sale, "before_update")
+def _forbid_sale_created_at_change(mapper, connection, target) -> None:  # noqa: ARG001
+    """تاريخ فاتورة البيع ثابت — يمنع التلاعب بإعادة لصق وجبات قديمة بتاريخ حديث."""
+    hist = sa_inspect(target).attrs.created_at.history
+    if hist.has_changes():
+        raise ValueError("لا يمكن تغيير تاريخ فاتورة البيع بعد إنشائها.")
+

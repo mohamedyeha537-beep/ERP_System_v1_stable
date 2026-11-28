@@ -67,7 +67,19 @@
     <div style="align-self: center">
       <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;margin-top:1.1rem">
         <input type="checkbox" name="show_in_shop" value="on" checked />
-        عرض في المتجر الإلكتروني
+        عرض في المتجر (توصيل)
+      </label>
+    </div>
+    <div style="align-self: center">
+      <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;margin-top:1.1rem">
+        <input type="checkbox" name="show_in_table_menu" value="on" checked />
+        منيو الطاولات
+      </label>
+    </div>
+    <div style="align-self: center">
+      <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;margin-top:1.1rem">
+        <input type="checkbox" name="show_in_room_menu" value="on" checked />
+        منيو الشقق
       </label>
     </div>
     <p class="muted" style="margin: 0; width: 100%; max-width: 40rem; font-size: 0.85rem">
@@ -136,7 +148,19 @@
       <div style="align-self:center">
         <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;margin-top:1.1rem;font-size:0.85rem">
           <input type="checkbox" name="show_in_shop" value="on" {% if r.show_in_shop %}checked{% endif %} />
-          عرض في المتجر الإلكتروني
+          متجر التوصيل
+        </label>
+      </div>
+      <div style="align-self:center">
+        <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;margin-top:1.1rem;font-size:0.85rem">
+          <input type="checkbox" name="show_in_table_menu" value="on" {% if r.show_in_table_menu %}checked{% endif %} />
+          منيو الطاولات
+        </label>
+      </div>
+      <div style="align-self:center">
+        <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;margin-top:1.1rem;font-size:0.85rem">
+          <input type="checkbox" name="show_in_room_menu" value="on" {% if r.show_in_room_menu %}checked{% endif %} />
+          منيو الشقق
         </label>
       </div>
       <div style="width: 100%; padding: 0.5rem 0.6rem; background: #eff6ff; border-radius: 8px; border: 1px dashed #93c5fd">
@@ -225,7 +249,15 @@
           </label>
           <label style="display:flex;align-items:center;gap:0.3rem;font-size:0.78rem;cursor:pointer;margin-bottom:0.35rem">
             <input type="checkbox" name="show_in_shop" value="on" {% if c.show_in_shop %}checked{% endif %} />
-            عرض في المتجر الإلكتروني
+            متجر التوصيل
+          </label>
+          <label style="display:flex;align-items:center;gap:0.3rem;font-size:0.78rem;cursor:pointer;margin-bottom:0.35rem">
+            <input type="checkbox" name="show_in_table_menu" value="on" {% if c.show_in_table_menu %}checked{% endif %} />
+            منيو الطاولات
+          </label>
+          <label style="display:flex;align-items:center;gap:0.3rem;font-size:0.78rem;cursor:pointer;margin-bottom:0.35rem">
+            <input type="checkbox" name="show_in_room_menu" value="on" {% if c.show_in_room_menu %}checked{% endif %} />
+            منيو الشقق
           </label>
           <button class="btn btn-primary" type="submit" style="font-size: 0.85rem">حفظ</button>
         </form>

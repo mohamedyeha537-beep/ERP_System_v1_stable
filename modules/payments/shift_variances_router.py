@@ -17,6 +17,7 @@ from modules.payments.shift_variances import (
     count_pending_variances,
     employee_shortage_recurrence,
     list_shift_variances,
+    restore_shortage_to_treasury,
     settle_variance_admin,
 )
 
@@ -110,3 +111,28 @@ def variance_cancel(
             "/admin/shift-variances?err=" + quote(str(exc)), status_code=302
         )
     return RedirectResponse("/admin/shift-variances?saved=cancelled", status_code=302)
+
+
+@router.post("/{variance_id}/restore-to-treasury")
+def variance_restore_to_treasury(
+    variance_id: int,
+    db: DBSession,
+    user: User = Depends(_perm),
+    destination: str = Form("reception"),
+    note: str = Form(""),
+):
+    try:
+        restore_shortage_to_treasury(
+            db,
+            variance_id=variance_id,
+            destination=destination,
+            resolved_by_id=user.id,
+            note=note,
+        )
+        db.commit()
+    except ShiftVarianceError as exc:
+        db.rollback()
+        return RedirectResponse(
+            "/admin/shift-variances?err=" + quote(str(exc)), status_code=302
+        )
+    return RedirectResponse("/admin/shift-variances?saved=restored", status_code=302)

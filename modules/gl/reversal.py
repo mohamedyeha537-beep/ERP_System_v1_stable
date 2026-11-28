@@ -25,13 +25,6 @@ def reverse_by_idempotency_key(
     if not key:
         return None
 
-    reverse_key = f"reverse:{key}"
-    existing_reverse_id = db.scalar(
-        select(GlJournalEntry.id).where(GlJournalEntry.idempotency_key == reverse_key)
-    )
-    if existing_reverse_id is not None:
-        return db.get(GlJournalEntry, int(existing_reverse_id))
-
     orig = db.scalar(
         select(GlJournalEntry)
         .where(
@@ -44,6 +37,23 @@ def reverse_by_idempotency_key(
     )
     if orig is None:
         return None
+
+    # مفتاح عكس فريد لكل نسخة قيد — يدعم دورة عكس→إعادة ترحيل→عكس بعد تعديل الفاتورة
+    reverse_key = f"reverse:{key}:{orig.id}"
+    existing_reverse_id = db.scalar(
+        select(GlJournalEntry.id).where(GlJournalEntry.idempotency_key == reverse_key)
+    )
+    if existing_reverse_id is not None:
+        return db.get(GlJournalEntry, int(existing_reverse_id))
+
+    # توافق مع مفاتيح العكس القديمة reverse:{key}
+    legacy_reverse = db.scalar(
+        select(GlJournalEntry).where(
+            GlJournalEntry.idempotency_key == f"reverse:{key}"
+        )
+    )
+    if legacy_reverse is not None and legacy_reverse.reversed_entry_id == orig.id:
+        return legacy_reverse
 
     lines: list[_LineSpec] = []
     for ln in orig.lines:

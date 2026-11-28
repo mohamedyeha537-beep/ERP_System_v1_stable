@@ -6,15 +6,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
-from app.deps import DBSession, require_permission
+from app.deps import DBSession, require_any_permission, require_permission
 from app.jinja_env import templates
 from modules.authz.models import User
-from modules.authz.permissions import MESSAGING_MANAGE
+from modules.authz.permissions import ADMIN_SETTINGS, MESSAGING_MANAGE
 from modules.messaging.events import ALL_EVENT_TYPES, MESSAGING_TEST, MESSAGING_TEST_BUTTONS
 from modules.messaging.categories import (
     AUTOMATIC_EVENT_TYPES,
@@ -53,7 +53,6 @@ from modules.messaging.event_registry import (
     save_hook_mappings,
     update_event,
 )
-from modules.messaging.providers.textmebot import send_textmebot
 from modules.messaging.providers.webhook import send_webhook
 from modules.messaging.seed import ensure_messaging_defaults
 from modules.messaging.service import (
@@ -79,6 +78,7 @@ from modules.settings.service import get_bool, get_setting, set_setting
 
 router = APIRouter(prefix="/admin/messaging", tags=["messaging"])
 _perm = require_permission(MESSAGING_MANAGE)
+_perm_delivery = require_any_permission(MESSAGING_MANAGE, ADMIN_SETTINGS)
 
 SETTING_KEYS = [
     "messaging_enabled",
@@ -91,7 +91,11 @@ SETTING_KEYS = [
     "messaging_test_phone",
     "messaging_whatsapp_provider",
     "messaging_textmebot_apikey",
+    "messaging_textmebot_apikey_hotel",
     "messaging_textmebot_base_url",
+    "messaging_textmebot_base_url_hotel",
+    "messaging_domain_hotel_enabled",
+    "messaging_domain_restaurant_enabled",
     "messaging_country_code",
     "messaging_send_delay_seconds",
     "messaging_outbox_batch_size",
@@ -102,6 +106,7 @@ SETTING_KEYS = [
     "web_chat_enabled",
     "shop_enabled",
     "shop_online_staff_phone",
+    "kitchen_delay_whatsapp_phone",
     "shop_hours_enforce",
     "shop_hours_open",
     "shop_hours_close",
@@ -120,6 +125,15 @@ SETTING_KEYS = [
     "web_chat_ai_model",
     "web_chat_ai_base_url",
 ]
+
+
+def _mask_api_key(value: str | None) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 4:
+        return "••••"
+    return f"••••{text[-4:]}"
 
 
 def _settings_ctx(db) -> dict:
@@ -184,6 +198,12 @@ def messaging_web_chat_settings(request: Request, db: DBSession, _: User = Depen
         {
             "request": request,
             "s": _settings_ctx(db),
+            "restaurant_key_mask": _mask_api_key(
+                get_setting(db, "messaging_textmebot_apikey")
+            ),
+            "hotel_key_mask": _mask_api_key(
+                get_setting(db, "messaging_textmebot_apikey_hotel")
+            ),
             "web_chat_menu_display": web_chat_menu_options_display(db),
             "enabled": messaging_enabled(db),
             "pending": pending,
@@ -219,7 +239,13 @@ def messaging_save(
     messaging_admin_phone: str = Form(""),
     messaging_whatsapp_provider: str = Form("webhook"),
     messaging_textmebot_apikey: str = Form(""),
+    messaging_textmebot_apikey_hotel: str = Form(""),
+    clear_messaging_textmebot_apikey: str = Form(""),
+    clear_messaging_textmebot_apikey_hotel: str = Form(""),
     messaging_textmebot_base_url: str = Form("http://api.textmebot.com/send.php"),
+    messaging_textmebot_base_url_hotel: str = Form(""),
+    messaging_domain_hotel_enabled: str = Form(""),
+    messaging_domain_restaurant_enabled: str = Form(""),
     messaging_country_code: str = Form("218"),
     messaging_send_delay_seconds: str = Form("10"),
     messaging_outbox_batch_size: str = Form("1"),
@@ -230,6 +256,7 @@ def messaging_save(
     web_chat_enabled: str = Form(""),
     shop_enabled: str = Form(""),
     shop_online_staff_phone: str = Form(""),
+    kitchen_delay_whatsapp_phone: str = Form(""),
     shop_hours_enforce: str = Form(""),
     shop_hours_open: str = Form("10:00"),
     shop_hours_close: str = Form("23:00"),
@@ -246,7 +273,25 @@ def messaging_save(
     web_chat_ai_base_url: str = Form(""),
 ):
     set_setting(db, "messaging_enabled", "1" if messaging_enabled_flag == "on" else "0")
-    set_setting(db, "messaging_webhook_url", messaging_webhook_url.strip())
+    set_setting(
+        db,
+        "messaging_domain_hotel_enabled",
+        "1" if messaging_domain_hotel_enabled == "on" else "0",
+    )
+    set_setting(
+        db,
+        "messaging_domain_restaurant_enabled",
+        "1" if messaging_domain_restaurant_enabled == "on" else "0",
+    )
+    wh_url = messaging_webhook_url.strip()
+    if wh_url:
+        from modules.common.safe_http_url import assert_safe_http_url
+
+        try:
+            assert_safe_http_url(wh_url, allow_http=True)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="عنوان Webhook غير مسموح (SSRF).")
+    set_setting(db, "messaging_webhook_url", wh_url)
     set_setting(db, "messaging_webhook_method", messaging_webhook_method.strip().upper())
     set_setting(db, "messaging_webhook_param", messaging_webhook_param.strip() or "text")
     set_setting(
@@ -260,12 +305,37 @@ def messaging_save(
     if prov not in ("webhook", "textmebot"):
         prov = "webhook"
     set_setting(db, "messaging_whatsapp_provider", prov)
-    if messaging_textmebot_apikey.strip():
+    hotel_domain_on = messaging_domain_hotel_enabled == "on"
+    clear_hotel_key = clear_messaging_textmebot_apikey_hotel in ("1", "on")
+    clear_restaurant_key = clear_messaging_textmebot_apikey in ("1", "on")
+    if clear_restaurant_key:
+        set_setting(db, "messaging_textmebot_apikey", "")
+    elif messaging_textmebot_apikey.strip():
         set_setting(db, "messaging_textmebot_apikey", messaging_textmebot_apikey.strip())
+    if clear_hotel_key:
+        set_setting(db, "messaging_textmebot_apikey_hotel", "")
+    elif messaging_textmebot_apikey_hotel.strip():
+        set_setting(
+            db,
+            "messaging_textmebot_apikey_hotel",
+            messaging_textmebot_apikey_hotel.strip(),
+        )
+    if clear_hotel_key or not hotel_domain_on:
+        try:
+            from modules.messaging.outbox import cancel_pending_outbox
+
+            cancel_pending_outbox(db, event_type_prefix="hotel.")
+        except Exception:  # noqa: BLE001
+            pass
     set_setting(
         db,
         "messaging_textmebot_base_url",
         messaging_textmebot_base_url.strip() or "http://api.textmebot.com/send.php",
+    )
+    set_setting(
+        db,
+        "messaging_textmebot_base_url_hotel",
+        messaging_textmebot_base_url_hotel.strip(),
     )
     set_setting(db, "messaging_country_code", messaging_country_code.strip() or "218")
     try:
@@ -302,6 +372,11 @@ def messaging_save(
         db,
         "shop_online_staff_phone",
         (shop_online_staff_phone or "").strip()[:40],
+    )
+    set_setting(
+        db,
+        "kitchen_delay_whatsapp_phone",
+        (kitchen_delay_whatsapp_phone or "").strip()[:80],
     )
     set_setting(db, "shop_hours_enforce", "1" if shop_hours_enforce == "on" else "0")
     from modules.shop.hours import _parse_hhmm, _fmt_time
@@ -410,7 +485,7 @@ def messaging_toggle(db: DBSession, _: User = Depends(_perm)):
 @router.post("/save-test-phone", response_class=HTMLResponse)
 def messaging_save_test_phone(
     db: DBSession,
-    _: User = Depends(_perm),
+    _: User = Depends(_perm_delivery),
     test_phone: str = Form(""),
 ):
     ensure_messaging_defaults(db)
@@ -432,9 +507,19 @@ def messaging_save_test_phone(
 @router.post("/test", response_class=HTMLResponse)
 def messaging_test(
     db: DBSession,
-    _: User = Depends(_perm),
+    _: User = Depends(_perm_delivery),
     test_phone: str = Form(""),
+    test_channel: str = Form("restaurant"),
 ):
+    from modules.messaging.textmebot_config import (
+        CHANNEL_HOTEL,
+        CHANNEL_RESTAURANT,
+        textmebot_channel_ready,
+        textmebot_missing_key_message,
+        textmebot_ready,
+    )
+    from modules.branding.service import hotel_display_name
+
     ensure_messaging_defaults(db)
     phone_raw, recipient = _resolve_test_recipient(db, test_phone)
     if not recipient:
@@ -442,26 +527,41 @@ def messaging_test(
         return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
     if phone_raw:
         set_setting(db, "messaging_test_phone", phone_raw)
-    if whatsapp_provider(db) == "textmebot" and not (
-        get_setting(db, "messaging_textmebot_apikey") or ""
-    ).strip():
-        msg = "مفتاح TextMeBot فارغ — أدخله في الإعدادات واضغط «حفظ الإعدادات»."
+    from modules.messaging.providers.textmebot_gateway import messaging_enabled_fail_closed
+
+    if not messaging_enabled_fail_closed(db):
+        msg = "إرسال واتساب غير مفعّل."
+        return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
+    if whatsapp_provider(db) == "textmebot" and not textmebot_ready(db):
+        msg = "مفتاح TextMeBot فارغ — أدخل مفتاح المطعم أو الفندق في الإعدادات واضغط «حفظ»."
         return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
     if whatsapp_provider(db) != "textmebot":
-        if not messaging_enabled(db):
-            msg = "فعّل البوت أو اختر TextMeBot مباشر للاختبار."
-            return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
         if not (get_setting(db, "messaging_webhook_url") or "").strip():
             msg = "Webhook فارغ — أدخل رابط n8n أو اختر TextMeBot مباشر."
             return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
-    store = get_setting(db, "store_name", "نقطة البيع")
+    channel = (test_channel or CHANNEL_RESTAURANT).strip().lower()
+    if channel not in (CHANNEL_HOTEL, CHANNEL_RESTAURANT):
+        channel = CHANNEL_RESTAURANT
+    if whatsapp_provider(db) == "textmebot" and not textmebot_channel_ready(db, channel):
+        msg = textmebot_missing_key_message(channel)
+        return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
+    if channel == CHANNEL_HOTEL:
+        store = hotel_display_name(db)
+        event_type = "hotel.messaging_test"
+    else:
+        store = get_setting(db, "store_name", "نقطة البيع")
+        event_type = MESSAGING_TEST
     row = enqueue_message(
         db,
-        body=f"اختبار مراسلات {store}",
+        body=f"اختبار مراسلات {store} ({'فندق' if channel == CHANNEL_HOTEL else 'مطعم'})",
         channel=MessageChannel.WHATSAPP.value,
         phone=phone_raw,
-        event_type=MESSAGING_TEST,
-        meta={"kind": message_kind(MESSAGING_TEST), "test": True},
+        event_type=event_type,
+        meta={
+            "kind": message_kind(event_type),
+            "test": True,
+            "whatsapp_channel": channel,
+        },
     )
     row = send_outbox_item_now(db, row)
     msg = _test_result_message(row, recipient)
@@ -490,6 +590,11 @@ def messaging_test_buttons(
         return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
     if phone_raw:
         set_setting(db, "messaging_test_phone", phone_raw)
+    from modules.messaging.providers.textmebot_gateway import messaging_enabled_fail_closed
+
+    if not messaging_enabled_fail_closed(db):
+        msg = "إرسال واتساب غير مفعّل."
+        return RedirectResponse("/admin/notifications/delivery?test=" + quote(msg), status_code=302)
     store = get_setting(db, "store_name", "نقطة البيع")
     row = enqueue_message(
         db,
@@ -1005,13 +1110,14 @@ def broadcast_send(
             "/admin/messaging/broadcast?err=" + quote("فعّل بوت المراسلات أولاً."),
             status_code=302,
         )
-    if whatsapp_provider(db) == "textmebot" and not (
-        get_setting(db, "messaging_textmebot_apikey") or ""
-    ).strip():
-        return RedirectResponse(
-            "/admin/messaging/broadcast?err=" + quote("أدخل مفتاح TextMeBot في الإعدادات."),
-            status_code=302,
-        )
+    if whatsapp_provider(db) == "textmebot":
+        from modules.messaging.textmebot_config import textmebot_ready
+
+        if not textmebot_ready(db):
+            return RedirectResponse(
+                "/admin/messaging/broadcast?err=" + quote("أدخل مفتاح TextMeBot في الإعدادات."),
+                status_code=302,
+            )
     seg = normalize_broadcast_segment(segment)
     audience = normalize_audience_domain(audience_domain)
     lid = int(phone_list_id.strip()) if (phone_list_id or "").strip().isdigit() else None

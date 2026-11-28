@@ -225,16 +225,28 @@ def pay_method_domain(pm: PaymentMethod) -> str:
     return "restaurant"
 
 
-def custody_wallets(db: Session) -> list[PaymentMethod]:
+def custody_wallets(db: Session, domain=None) -> list[PaymentMethod]:
     from modules.gl.purchase_custody_wallets import ensure_purchase_custody_wallets
 
     ensure_purchase_custody_wallets(db)
-    names = (
-        RESTAURANT_PURCHASE_CUSTODY_CASH_PM_NAME,
-        RESTAURANT_PURCHASE_CUSTODY_BANK_PM_NAME,
-        HOTEL_PURCHASE_CUSTODY_CASH_PM_NAME,
-        HOTEL_PURCHASE_CUSTODY_BANK_PM_NAME,
-    )
+    key = _domain_key(domain)
+    if key == "hotel":
+        names = (
+            HOTEL_PURCHASE_CUSTODY_CASH_PM_NAME,
+            HOTEL_PURCHASE_CUSTODY_BANK_PM_NAME,
+        )
+    elif key == "restaurant":
+        names = (
+            RESTAURANT_PURCHASE_CUSTODY_CASH_PM_NAME,
+            RESTAURANT_PURCHASE_CUSTODY_BANK_PM_NAME,
+        )
+    else:
+        names = (
+            RESTAURANT_PURCHASE_CUSTODY_CASH_PM_NAME,
+            RESTAURANT_PURCHASE_CUSTODY_BANK_PM_NAME,
+            HOTEL_PURCHASE_CUSTODY_CASH_PM_NAME,
+            HOTEL_PURCHASE_CUSTODY_BANK_PM_NAME,
+        )
     out: list[PaymentMethod] = []
     for name in names:
         pm = db.scalar(select(PaymentMethod).where(PaymentMethod.name_ar == name))
@@ -564,11 +576,22 @@ def _is_treasury_pm(pm: PaymentMethod | None) -> bool:
 
 
 def session_movements(db: Session, opened_at: datetime) -> DayMovement:
-    """حركة الخزائن الرئيسية (مطعم+فندق) منذ افتتاح جلسة أمين الخزينة."""
+    """حركة الخزائن الرئيسية + محافظ استقبال الفندق منذ افتتاح جلسة أمين الخزينة.
+
+    يشمل صرف الاسترداد من درج الاستقبال حتى يراه أمين الخزينة والأدمن معاً.
+    """
     mains = ensure_main_treasury_payment_methods(db)
     hotels = ensure_hotel_treasury_payment_methods(db)
-    ids = {mains["CASH"].id, mains["BANK"].id, hotels["CASH"].id, hotels["BANK"].id}
-    cash_ids = {mains["CASH"].id, hotels["CASH"].id}
+    reception = ensure_hotel_reception_payment_methods(db)
+    ids = {
+        mains["CASH"].id,
+        mains["BANK"].id,
+        hotels["CASH"].id,
+        hotels["BANK"].id,
+        reception["CASH"].id,
+        reception["BANK"].id,
+    }
+    cash_ids = {mains["CASH"].id, hotels["CASH"].id, reception["CASH"].id}
     xfers = list(
         db.scalars(
             select(PaymentTransfer)
@@ -805,6 +828,31 @@ def build_required_actions(db: Session, domain=None) -> list[DeskAction]:
                 advance_id=adv.id,
             )
         )
+    # طلبات استرداد محفظة محوّلة من الاستقبال
+    if key in (None, "", "hotel"):
+        try:
+            from modules.customers.wallet_refund_requests import (
+                count_pending_wallet_refund_requests,
+                sum_pending_wallet_refund_requests,
+            )
+
+            n_ref = count_pending_wallet_refund_requests(db)
+            if n_ref > 0:
+                tot_ref = sum_pending_wallet_refund_requests(db)
+                actions.insert(
+                    0,
+                    DeskAction(
+                        kind="wallet_refund",
+                        severity="red",
+                        title=f"طلبات استرداد محفظة — {n_ref} طلب · {tot_ref} د.ل",
+                        amount=tot_ref,
+                        href="/pos/treasury/wallet-refunds",
+                        button="تنفيذ",
+                        domain="hotel",
+                    ),
+                )
+        except Exception:  # noqa: BLE001
+            pass
     bals = load_treasury_balances(db)
     if bals.pending_variance_count:
         actions.append(
@@ -950,6 +998,7 @@ def create_purchase_advance(
     purpose: str | None,
     user_id: int | None,
 ) -> PurchaseAdvance:
+    """مسار قديم (عهدة مربوطة بموظف) — يُفضَّل fund_custody_wallet للتحويل إلى خزينة العهدة."""
     amt = money3(amount)
     if amt <= 0:
         raise TreasuryDeskError("أدخل مبلغ العهدة.")
@@ -1003,6 +1052,330 @@ def create_purchase_advance(
     if not row.ref:
         row.ref = f"PUR-ADV-{int(row.id):04d}"
     return row
+
+
+def _is_domain_main_treasury(pm: PaymentMethod | None) -> bool:
+    if pm is None:
+        return False
+    return is_main_treasury_payment_method(pm) or is_hotel_treasury_payment_method(pm)
+
+
+def fund_custody_wallet(
+    db: Session,
+    *,
+    amount,
+    source_pm_id: int,
+    custody_pm_id: int,
+    purpose: str | None,
+    user_id: int | None,
+) -> object:
+    """تحويل من الخزينة الرئيسية إلى خزينة العهدة (بدون ربط بموظف)."""
+    from modules.payments.service import is_purchase_custody_payment_method
+
+    amt = money3(amount)
+    if amt <= 0:
+        raise TreasuryDeskError("أدخل مبلغ التحويل إلى العهدة.")
+    source = db.get(PaymentMethod, int(source_pm_id))
+    if source is None or not _is_domain_main_treasury(source):
+        raise TreasuryDeskError("المصدر يجب أن يكون الخزينة الرئيسية كاش أو مصرف.")
+    custody = db.get(PaymentMethod, int(custody_pm_id))
+    if custody is None or not is_purchase_custody_payment_method(custody):
+        raise TreasuryDeskError("اختر خزينة عهدة المشتريات كوجهة.")
+    if int(source.id) == int(custody.id):
+        raise TreasuryDeskError("المصدر والوجهة يجب أن يختلفا.")
+    if pay_method_domain(source) != pay_method_domain(custody):
+        raise TreasuryDeskError(
+            "المصدر وخزينة العهدة يجب أن يكونا من نفس المجال (مطعم أو فندق)."
+        )
+    bal = method_current_balance(db, source.id)
+    if amt > bal:
+        raise TreasuryDeskError(
+            f"رصيد «{source.name_ar}» ({bal} د.ل) لا يكفي ({amt} د.ل)."
+        )
+    note = (purpose or "").strip() or "تمويل خزينة عهدة المشتريات"
+    return record_manual_transfer(
+        db,
+        from_payment_method_id=source.id,
+        to_payment_method_id=custody.id,
+        amount=amt,
+        user_id=user_id,
+        note=note[:255],
+        transfer_type=PaymentTransferType.MANUAL,
+        require_operation_ref=False,
+    )
+
+
+def return_custody_wallet(
+    db: Session,
+    *,
+    amount,
+    custody_pm_id: int,
+    to_pm_id: int,
+    purpose: str | None,
+    user_id: int | None,
+) -> object:
+    """إرجاع رصيد من خزينة العهدة إلى الخزينة الرئيسية."""
+    from modules.payments.service import is_purchase_custody_payment_method
+
+    amt = money3(amount)
+    if amt <= 0:
+        raise TreasuryDeskError("أدخل مبلغ الإرجاع.")
+    custody = db.get(PaymentMethod, int(custody_pm_id))
+    if custody is None or not is_purchase_custody_payment_method(custody):
+        raise TreasuryDeskError("اختر خزينة العهدة المصدر.")
+    dest = db.get(PaymentMethod, int(to_pm_id))
+    if dest is None or not _is_domain_main_treasury(dest):
+        raise TreasuryDeskError("الوجهة يجب أن تكون الخزينة الرئيسية كاش أو مصرف.")
+    if pay_method_domain(custody) != pay_method_domain(dest):
+        raise TreasuryDeskError(
+            "خزينة العهدة والوجهة يجب أن يكونا من نفس المجال (مطعم أو فندق)."
+        )
+    bal = method_current_balance(db, custody.id)
+    if amt > bal:
+        raise TreasuryDeskError(
+            f"رصيد «{custody.name_ar}» ({bal} د.ل) لا يكفي لإرجاع ({amt} د.ل)."
+        )
+    note = (purpose or "").strip() or f"إرجاع من {custody.name_ar} إلى الخزينة"
+    return record_manual_transfer(
+        db,
+        from_payment_method_id=custody.id,
+        to_payment_method_id=dest.id,
+        amount=amt,
+        user_id=user_id,
+        note=note[:255],
+        transfer_type=PaymentTransferType.MANUAL,
+        require_operation_ref=False,
+    )
+
+
+def custody_wallet_rows(db: Session, domain=None) -> list[dict]:
+    """أرصدة خزائن العهدة مع ملخص للاستخدام في الشاشة."""
+    rows = []
+    for pm in custody_wallets(db, domain=domain):
+        bal = method_current_balance(db, pm.id)
+        domain_key = pay_method_domain(pm)
+        rows.append(
+            {
+                "id": int(pm.id),
+                "name": pm.name_ar,
+                "kind": str(getattr(pm.kind, "value", pm.kind) or "").upper(),
+                "domain": domain_key,
+                "domain_ar": "فندق" if domain_key == "hotel" else "مطعم",
+                "balance": bal,
+            }
+        )
+    return rows
+
+
+def _is_custody_transfer(db: Session, tf: PaymentTransfer) -> bool:
+    from_pm = db.get(PaymentMethod, int(tf.from_payment_method_id))
+    to_pm = db.get(PaymentMethod, int(tf.to_payment_method_id))
+    return bool(
+        (from_pm and is_purchase_custody_payment_method(from_pm))
+        or (to_pm and is_purchase_custody_payment_method(to_pm))
+    )
+
+
+def list_custody_transfers(
+    db: Session, *, domain=None, limit: int = 40
+) -> list[dict]:
+    """تحويلات تمويل/إرجاع العهدة (للعرض وتصحيح الأدمن)."""
+    from modules.payments.service import (
+        TRANSFER_STATUS_DRAFT,
+        TRANSFER_STATUS_POSTED,
+        TRANSFER_STATUS_VOIDED,
+    )
+
+    custody_ids = {int(pm.id) for pm in custody_wallets(db, domain=None)}
+    if not custody_ids:
+        return []
+    rows = list(
+        db.scalars(
+            select(PaymentTransfer)
+            .where(
+                or_(
+                    PaymentTransfer.from_payment_method_id.in_(custody_ids),
+                    PaymentTransfer.to_payment_method_id.in_(custody_ids),
+                ),
+                PaymentTransfer.transfer_type == PaymentTransferType.MANUAL,
+            )
+            .order_by(PaymentTransfer.id.desc())
+            .limit(int(limit) * 3)
+        ).all()
+    )
+    key = _domain_key(domain)
+    out: list[dict] = []
+    for tf in rows:
+        st = (getattr(tf, "status", None) or TRANSFER_STATUS_POSTED).strip().upper()
+        if st == TRANSFER_STATUS_VOIDED:
+            continue
+        from_pm = db.get(PaymentMethod, int(tf.from_payment_method_id))
+        to_pm = db.get(PaymentMethod, int(tf.to_payment_method_id))
+        if from_pm is None or to_pm is None:
+            continue
+        custodial = (
+            is_purchase_custody_payment_method(from_pm)
+            or is_purchase_custody_payment_method(to_pm)
+        )
+        if not custodial:
+            continue
+        dom = pay_method_domain(
+            to_pm if is_purchase_custody_payment_method(to_pm) else from_pm
+        )
+        if key and dom != key:
+            continue
+        direction = (
+            "fund"
+            if is_purchase_custody_payment_method(to_pm)
+            else "return"
+        )
+        out.append(
+            {
+                "id": int(tf.id),
+                "status": st,
+                "is_draft": st == TRANSFER_STATUS_DRAFT,
+                "direction": direction,
+                "direction_ar": "تمويل" if direction == "fund" else "إرجاع",
+                "amount": money3(tf.amount),
+                "from_id": int(tf.from_payment_method_id),
+                "to_id": int(tf.to_payment_method_id),
+                "from_name": from_pm.name_ar,
+                "to_name": to_pm.name_ar,
+                "note": (tf.note or "").strip(),
+                "created_at": tf.created_at,
+                "replaces_id": getattr(tf, "replaces_transfer_id", None),
+                "domain": dom,
+                "domain_ar": "فندق" if dom == "hotel" else "مطعم",
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+def reopen_custody_transfer_to_draft(
+    db: Session, *, transfer_id: int, admin_user_id: int
+) -> PaymentTransfer:
+    """يلغي التحويل المنشور من الرصيد ويُنشئ مسودة قابلة للتعديل."""
+    from modules.gl.reversal import reverse_by_idempotency_key
+    from modules.payments.service import (
+        TRANSFER_STATUS_DRAFT,
+        TRANSFER_STATUS_POSTED,
+        TRANSFER_STATUS_VOIDED,
+    )
+
+    tf = db.get(PaymentTransfer, int(transfer_id))
+    if tf is None:
+        raise TreasuryDeskError("التحويل غير موجود.")
+    st = (getattr(tf, "status", None) or TRANSFER_STATUS_POSTED).strip().upper()
+    if st == TRANSFER_STATUS_DRAFT:
+        return tf
+    if st == TRANSFER_STATUS_VOIDED:
+        raise TreasuryDeskError("هذا التحويل ملغى مسبقاً.")
+    if tf.transfer_type != PaymentTransferType.MANUAL:
+        raise TreasuryDeskError("يمكن تصحيح تحويلات العهدة اليدوية فقط.")
+    if not _is_custody_transfer(db, tf):
+        raise TreasuryDeskError("التحويل لا يخص خزينة عهدة.")
+
+    try:
+        reverse_by_idempotency_key(db, f"payment_transfer:{tf.id}")
+    except Exception:  # noqa: BLE001
+        pass
+
+    tf.status = TRANSFER_STATUS_VOIDED
+    tf.voided_at = datetime.now(timezone.utc)
+    tf.voided_by_id = int(admin_user_id)
+
+    draft = PaymentTransfer(
+        transfer_type=PaymentTransferType.MANUAL,
+        from_payment_method_id=int(tf.from_payment_method_id),
+        to_payment_method_id=int(tf.to_payment_method_id),
+        amount=money3(tf.amount),
+        note=(tf.note or "").strip() or None,
+        status=TRANSFER_STATUS_DRAFT,
+        replaces_transfer_id=int(tf.id),
+        created_by_id=int(admin_user_id),
+    )
+    db.add(draft)
+    db.flush()
+    return draft
+
+
+def update_custody_transfer_draft(
+    db: Session,
+    *,
+    draft_id: int,
+    amount,
+    from_pm_id: int,
+    to_pm_id: int,
+    note: str | None,
+) -> PaymentTransfer:
+    from modules.payments.service import (
+        TRANSFER_STATUS_DRAFT,
+        is_purchase_custody_payment_method,
+    )
+
+    draft = db.get(PaymentTransfer, int(draft_id))
+    if draft is None:
+        raise TreasuryDeskError("المسودة غير موجودة.")
+    st = (getattr(draft, "status", None) or "").strip().upper()
+    if st != TRANSFER_STATUS_DRAFT:
+        raise TreasuryDeskError("يمكن تعديل مسودات التصحيح فقط.")
+    amt = money3(amount)
+    if amt <= 0:
+        raise TreasuryDeskError("أدخل مبلغاً صالحاً.")
+    src = db.get(PaymentMethod, int(from_pm_id))
+    dst = db.get(PaymentMethod, int(to_pm_id))
+    if src is None or dst is None:
+        raise TreasuryDeskError("الحساب المصدر أو الوجهة غير صالح.")
+    if int(src.id) == int(dst.id):
+        raise TreasuryDeskError("المصدر والوجهة يجب أن يختلفا.")
+    custodial = is_purchase_custody_payment_method(src) or is_purchase_custody_payment_method(
+        dst
+    )
+    if not custodial:
+        raise TreasuryDeskError("يجب أن يكون أحد الطرفين خزينة عهدة.")
+    if is_purchase_custody_payment_method(dst) and not _is_domain_main_treasury(src):
+        raise TreasuryDeskError("تمويل العهدة يكون من الخزينة الرئيسية فقط.")
+    if is_purchase_custody_payment_method(src) and not _is_domain_main_treasury(dst):
+        raise TreasuryDeskError("إرجاع العهدة يكون إلى الخزينة الرئيسية فقط.")
+    if pay_method_domain(src) != pay_method_domain(dst):
+        raise TreasuryDeskError("المصدر والوجهة يجب أن يكونا من نفس المجال.")
+    draft.from_payment_method_id = int(src.id)
+    draft.to_payment_method_id = int(dst.id)
+    draft.amount = amt
+    draft.note = (note or "").strip() or None
+    db.flush()
+    return draft
+
+
+def confirm_custody_transfer_draft(
+    db: Session, *, draft_id: int, admin_user_id: int
+) -> PaymentTransfer:
+    """ينشر المسودة في الرصيد بعد تأكيد التصحيح."""
+    from modules.gl.posting import post_payment_transfer_shadow_safe
+    from modules.payments.service import TRANSFER_STATUS_DRAFT, TRANSFER_STATUS_POSTED
+
+    draft = db.get(PaymentTransfer, int(draft_id))
+    if draft is None:
+        raise TreasuryDeskError("المسودة غير موجودة.")
+    st = (getattr(draft, "status", None) or "").strip().upper()
+    if st != TRANSFER_STATUS_DRAFT:
+        raise TreasuryDeskError("هذه المعاملة ليست مسودة.")
+    amt = money3(draft.amount)
+    if amt <= 0:
+        raise TreasuryDeskError("مبلغ المسودة غير صالح.")
+    bal = method_current_balance(db, int(draft.from_payment_method_id))
+    if amt > bal:
+        src = db.get(PaymentMethod, int(draft.from_payment_method_id))
+        name = src.name_ar if src else str(draft.from_payment_method_id)
+        raise TreasuryDeskError(
+            f"رصيد «{name}» ({bal} د.ل) لا يكفي لتأكيد التصحيح ({amt} د.ل)."
+        )
+    draft.status = TRANSFER_STATUS_POSTED
+    db.flush()
+    post_payment_transfer_shadow_safe(db, draft)
+    return draft
 
 
 def return_purchase_advance(

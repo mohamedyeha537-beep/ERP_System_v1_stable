@@ -10,20 +10,27 @@
   <h1 style="margin:0">تقرير تكلفة الإفطار</h1>
   <div style="display:flex;gap:0.45rem;flex-wrap:wrap">
     <a class="btn" href="/admin/hotel/settings#hotel-breakfast">إعداد الإفطار</a>
+    <a class="btn" href="/hotel/settle?tab=breakfast">تسوية الإفطار</a>
     <a class="btn" href="/admin/hotel/reports">رجوع للتقارير</a>
   </div>
 </div>
 
 <div class="card" style="margin-top:0.85rem">
   <p class="muted" style="margin:0 0 0.75rem;line-height:1.55">
-    يعرض فواتير الإفطار المسوّاة كتكلفة على الفندق (بعد زر «تسوية إفطار»)،
-    والفواتير المعلّقة التي تبدو إفطاراً فقط.
+    هذا التقرير لمصروف الإفطار على الفندق (يُخصم من صافي الأرباح).
+    <strong>تكلفة فندق مسجّلة</strong> = وجبات سُوّيت بالفعل ولا تُحمَّل على النزيل.
+    <strong>معلّق</strong> = ما زال بانتظار التسوية من تبويب الإفطار.
     {% if breakfast_included_enabled %}
     الوضع الحالي: <strong style="color:#c2410c">إفطار محسوب كتكلفة فندق</strong>.
     {% else %}
     الوضع الحالي: <strong>معطّل</strong> — الإفطار يُعامل كوجبة عادية على النزيل.
     {% endif %}
   </p>
+  <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.75rem">
+    <a class="btn" href="/admin/hotel/reports/breakfast?preset=week&status={{ status }}">هذا الأسبوع</a>
+    <a class="btn" href="/admin/hotel/reports/breakfast?preset=month&status={{ status }}">هذا الشهر</a>
+    <a class="btn" href="/admin/hotel/reports/breakfast?preset=last_month&status={{ status }}">الشهر الماضي</a>
+  </div>
   <form method="get" action="/admin/hotel/reports/breakfast" class="row" style="gap:0.65rem;align-items:end;flex-wrap:wrap">
     <div>
       <label for="from">من</label>
@@ -33,32 +40,45 @@
       <label for="to">إلى</label>
       <input id="to" type="date" name="to" value="{{ date_to }}" />
     </div>
-    <button class="btn btn-primary" type="submit">عرض</button>
+    <div>
+      <label for="status">العرض</label>
+      <select id="status" name="status">
+        <option value="all" {% if status == 'all' %}selected{% endif %}>الكل</option>
+        <option value="hotel_cost" {% if status == 'hotel_cost' %}selected{% endif %}>تكلفة فندق فقط</option>
+        <option value="pending" {% if status == 'pending' %}selected{% endif %}>معلّق فقط</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" type="submit">عرض الفترة</button>
   </form>
 </div>
 
 <div class="row" style="gap:0.75rem;margin-top:0.85rem;flex-wrap:wrap">
   <div class="card" style="flex:1;min-width:12rem;border-color:#fdba74;background:#fff7ed">
-    <div class="muted" style="font-size:0.85rem">تكلفة فندق مسجّلة</div>
+    <div class="muted" style="font-size:0.85rem">تكلفة فندق مسجّلة (مصروف الفترة)</div>
     <div style="font-size:1.35rem;font-weight:800;color:#c2410c">{{ '%.3f' % hotel_cost_total }} د.ل</div>
+    <div class="muted" style="font-size:0.78rem;margin-top:0.2rem">{{ hotel_rows|length }} فاتورة</div>
   </div>
   <div class="card" style="flex:1;min-width:12rem">
     <div class="muted" style="font-size:0.85rem">معلّق (لم يُسوَّ بعد)</div>
     <div style="font-size:1.35rem;font-weight:800">{{ '%.3f' % pending_total }} د.ل</div>
+    <div class="muted" style="font-size:0.78rem;margin-top:0.2rem">{{ pending_rows|length }} فاتورة</div>
   </div>
   <div class="card" style="flex:1;min-width:12rem;background:#f8fafc">
-    <div class="muted" style="font-size:0.85rem">عدد السجلات</div>
-    <div style="font-size:1.35rem;font-weight:800">{{ rows|length }}</div>
+    <div class="muted" style="font-size:0.85rem">إجمالي الظاهر</div>
+    <div style="font-size:1.35rem;font-weight:800">{{ '%.3f' % (hotel_cost_total + pending_total) }} د.ل</div>
+    <div class="muted" style="font-size:0.78rem;margin-top:0.2rem">{{ rows|length }} سجل · {{ date_from }} → {{ date_to }}</div>
   </div>
 </div>
 
+{% macro breakfast_table(title, items, empty_msg) -%}
 <div class="card sticky-table-wrap" style="margin-top:0.85rem">
-  {% if rows %}
+  <h2 style="margin-top:0;font-size:1.05rem">{{ title }}</h2>
+  {% if items %}
   <table style="width:100%;font-size:0.9rem">
     <thead>
       <tr>
         <th>التاريخ</th>
-        <th>الغرفة</th>
+        <th>الشقة</th>
         <th>الحجز / النزيل</th>
         <th>الفاتورة</th>
         <th>الأصناف</th>
@@ -67,7 +87,7 @@
       </tr>
     </thead>
     <tbody>
-      {% for r in rows %}
+      {% for r in items %}
       <tr {% if r.status == 'hotel_cost' %}style="background:#fff7ed"{% endif %}>
         <td style="white-space:nowrap">{{ r.at.strftime('%Y-%m-%d %H:%M') if r.at else '—' }}</td>
         <td>{{ r.room_number }}</td>
@@ -90,7 +110,15 @@
     </tbody>
   </table>
   {% else %}
-  <p class="muted" style="margin:0">لا توجد وجبات إفطار في الفترة المحددة.</p>
+  <p class="muted" style="margin:0">{{ empty_msg }}</p>
   {% endif %}
 </div>
+{%- endmacro %}
+
+{% if status != 'pending' %}
+{{ breakfast_table('تكلفة الإفطار المسجّلة على الفندق', hotel_rows, 'لا توجد وجبات إفطار مسوّاة كتكلفة فندق في هذه الفترة.') }}
+{% endif %}
+{% if status != 'hotel_cost' %}
+{{ breakfast_table('وجبات إفطار معلّقة (بانتظار التسوية)', pending_rows, 'لا توجد وجبات إفطار معلّقة في هذه الفترة.') }}
+{% endif %}
 {% endblock %}

@@ -21,24 +21,38 @@ def list_expense_category_maps(db: Session) -> list[GlExpenseCategoryMap]:
 
 
 def expense_account_code_for_category(db: Session, category: str | None) -> str:
-    """يُرجع رمز حساب GL للتصنيف — أو 5200 افتراضياً."""
+    """يُرجع رمز حساب GL للتصنيف. الحساب التجميعي 5200 لا يُرحّل عليه."""
     label = (category or "").strip()
-    if not label:
-        return "5200"
-    row = db.scalar(
-        select(GlExpenseCategoryMap)
-        .options(selectinload(GlExpenseCategoryMap.gl_account))
-        .where(GlExpenseCategoryMap.category_label == label)
-    )
-    if row is not None and row.gl_account is not None and row.gl_account.is_active:
-        return str(row.gl_account.code)
-    # مطابقة جزئية (بدون حساسية لحالة الأحرف)
-    for m in list_expense_category_maps(db):
-        if m.gl_account is None or not m.gl_account.is_active:
-            continue
-        if label.lower() in m.category_label.lower() or m.category_label.lower() in label.lower():
-            return str(m.gl_account.code)
-    return "5200"
+
+    def _leaf(code: str) -> str | None:
+        acc = db.scalar(select(GlAccount).where(GlAccount.code == code))
+        if acc is None or not acc.is_active or acc.account_type != GlAccountType.EXPENSE:
+            return None
+        child = db.scalar(
+            select(GlAccount.id).where(GlAccount.parent_id == acc.id).limit(1)
+        )
+        if child is not None:
+            return None
+        return str(acc.code)
+
+    if label:
+        row = db.scalar(
+            select(GlExpenseCategoryMap)
+            .options(selectinload(GlExpenseCategoryMap.gl_account))
+            .where(GlExpenseCategoryMap.category_label == label)
+        )
+        if row is not None and row.gl_account is not None and row.gl_account.is_active:
+            leaf = _leaf(str(row.gl_account.code))
+            if leaf:
+                return leaf
+        for m in list_expense_category_maps(db):
+            if m.gl_account is None or not m.gl_account.is_active:
+                continue
+            if label.lower() in m.category_label.lower() or m.category_label.lower() in label.lower():
+                leaf = _leaf(str(m.gl_account.code))
+                if leaf:
+                    return leaf
+    return _leaf("5250") or "5250"
 
 
 def set_expense_category_map(

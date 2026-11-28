@@ -38,18 +38,75 @@
     استقبال رسائل واردة (صندوق الوارد)
   </label>
 
+  <div style="margin:0.85rem 0 1rem;padding:0.85rem;border:1px solid #93c5fd;border-radius:10px;background:#eff6ff">
+    <h3 style="margin:0 0 0.45rem;font-size:0.95rem">إرسال حسب المجال (مستقل عن المزوّد)</h3>
+    <p class="muted" style="font-size:0.82rem;margin:0 0 0.65rem;line-height:1.5">
+      لإيقاف رسائل <strong>الفندق فقط</strong> مع إبقاء المطعم: ألغِ تحديد «إرسال رسائل الفندق» ثم احفظ.
+      لا تحتاج لإيقاف المفتاح العام. لمسح مفتاح TextMeBot للفندق استخدم مربع «مسح مفتاح الفندق» أسفل.
+      مطالبات الديون اليومية تُضبط أيضاً من
+      <a href="/admin/hotel/settings#hotel-debt-claim">إعدادات الفندق ← مطالبة المديونية</a>.
+    </p>
+    <label style="display:flex;gap:0.4rem;align-items:center;margin-bottom:0.4rem">
+      <input type="checkbox" name="messaging_domain_hotel_enabled" {% if domain_hotel_on %}checked{% endif %} style="width:auto" />
+      إرسال رسائل <strong>الفندق</strong> (حجوزات، مطالبات، تنظيف…)
+    </label>
+    <label style="display:flex;gap:0.4rem;align-items:center">
+      <input type="checkbox" name="messaging_domain_restaurant_enabled" {% if domain_restaurant_on %}checked{% endif %} style="width:auto" />
+      إرسال رسائل <strong>المطعم</strong> (طلبات، مطبخ، ولاء، نقاط بيع…)
+    </label>
+  </div>
+
   <label>مزوّد WhatsApp
     <select name="messaging_whatsapp_provider">
       <option value="textmebot" {% if s.messaging_whatsapp_provider == 'textmebot' %}selected{% endif %}>TextMeBot</option>
       <option value="webhook" {% if s.messaging_whatsapp_provider == 'webhook' %}selected{% endif %}>Webhook / n8n</option>
     </select>
   </label>
-  <label>مفتاح TextMeBot
+  <label>مفتاح TextMeBot — المطعم
     <input name="messaging_textmebot_apikey" dir="ltr" placeholder="اتركه فارغاً للإبقاء على الحالي" style="width:100%;max-width:28rem" autocomplete="off" />
   </label>
-  <label>رابط TextMeBot
+  <p class="muted" style="font-size:0.82rem;margin:0.25rem 0 0.35rem">
+    <strong>مطعم / POS / المتجر</strong>
+    {% if restaurant_key_mask %}
+    — المحفوظ الآن: <code dir="ltr" style="user-select:all">{{ restaurant_key_mask }}</code>
+    {% else %}
+    — <span style="color:#b45309">لم يُضبط بعد</span>
+    {% endif %}
+  </p>
+  {% if restaurant_key_mask %}
+  <label style="display:flex;gap:0.4rem;align-items:center;margin:0 0 0.75rem;font-weight:600;color:#b91c1c">
+    <input type="checkbox" name="clear_messaging_textmebot_apikey" value="1" style="width:auto" />
+    مسح مفتاح المطعم (إيقاف إرسال المطعم عبر TextMeBot)
+  </label>
+  {% endif %}
+
+  <label>مفتاح TextMeBot — الفندق
+    <input name="messaging_textmebot_apikey_hotel" dir="ltr" placeholder="اتركه فارغاً للإبقاء على الحالي" style="width:100%;max-width:28rem" autocomplete="off" />
+  </label>
+  <p class="muted" style="font-size:0.82rem;margin:0.25rem 0 0.35rem">
+    <strong>فندق / حجوزات / مطالبات</strong> — رسائل <code>hotel.*</code>
+    {% if hotel_key_mask %}
+    — المحفوظ الآن: <code dir="ltr" style="user-select:all">{{ hotel_key_mask }}</code>
+    {% else %}
+    — <span style="color:#b45309">فارغ = لن تُرسل رسائل الفندق عبر TextMeBot</span>
+    {% endif %}
+  </p>
+  {% if hotel_key_mask %}
+  <label style="display:flex;gap:0.4rem;align-items:center;margin:0 0 0.75rem;font-weight:600;color:#b91c1c">
+    <input type="checkbox" name="clear_messaging_textmebot_apikey_hotel" value="1" style="width:auto" />
+    مسح مفتاح الفندق (إيقاف رسائل الفندق عبر TextMeBot مع إبقاء المطعم)
+  </label>
+  {% endif %}
+  <label>رابط TextMeBot (مطعم)
     <input name="messaging_textmebot_base_url" value="{{ s.messaging_textmebot_base_url or 'http://api.textmebot.com/send.php' }}" dir="ltr" style="width:100%;max-width:36rem" />
   </label>
+  <label>رابط TextMeBot — الفندق (اختياري، فارغ = نفس رابط المطعم)
+    <input name="messaging_textmebot_base_url_hotel" value="{{ s.messaging_textmebot_base_url_hotel }}" dir="ltr" placeholder="http://api.textmebot.com/send.php" style="width:100%;max-width:36rem" />
+  </label>
+  <p class="muted" style="font-size:0.85rem;margin:0.5rem 0 0;padding:0.55rem 0.75rem;background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;line-height:1.55">
+    <strong>اسم المرسل في واتساب:</strong> يُحدَّد من حساب واتساب المربوط بكل مفتاح TextMeBot (اسم النشاط التجاري في واتساب).
+    لظهور <em>اسم المطعم</em> و<em>اسم الفندق</em> بشكل منفصل للعملاء، تحتاج <strong>مفتاحين</strong> — كل مفتاح مربوط برقم واتساب مختلف في لوحة TextMeBot.
+  </p>
   <label>كود الدولة
     <input name="messaging_country_code" value="{{ s.messaging_country_code or '218' }}" dir="ltr" style="max-width:8rem" />
   </label>
@@ -64,10 +121,20 @@
       <input name="shop_online_staff_phone" value="{{ s.shop_online_staff_phone }}" dir="ltr" placeholder="091xxxxxxx, 092xxxxxxx" style="width:100%;max-width:22rem" />
     </label>
     <p class="muted" style="font-size:0.8rem;margin:0.25rem 0 0.75rem">إشعار فوري عند طلب جديد من متجر المطعم أو محادثة الويب.</p>
+    <label>واتساب تنبيه تأخر تجهيز المطبخ (للمشرف)
+      <input name="kitchen_delay_whatsapp_phone" value="{{ s.kitchen_delay_whatsapp_phone }}" dir="ltr" placeholder="091xxxxxxx" style="width:100%;max-width:22rem" />
+    </label>
+    <p class="muted" style="font-size:0.8rem;margin:0.25rem 0 0.75rem">
+      يُستخدم لاحقاً عند تجاوز زمن تحضير الصنف دون ضغط «تم التجهيز» على شاشة المطبخ. إن فُرغ يُستخدم هاتف المدير أعلاه.
+    </p>
     <label>واتساب طلبات حجز الشقق الأونلاين (/suites)
       <input name="hotel_online_staff_phone" value="{{ s.hotel_online_staff_phone }}" dir="ltr" placeholder="0912345678" style="width:100%;max-width:16rem" />
     </label>
-    <p class="muted" style="font-size:0.8rem;margin:0.25rem 0 0">إشعار فوري عند طلب حجز من متجر الشقق. يمكن ضبطه أيضاً من إعدادات الحجز.</p>
+    <p class="muted" style="font-size:0.8rem;margin:0.25rem 0 0.75rem">إشعار فوري عند طلب حجز من متجر الشقق. يمكن ضبطه أيضاً من إعدادات الحجز.</p>
+    <label>واتساب إشعارات المغسلة
+      <input name="hotel_laundry_phone" value="{{ s.hotel_laundry_phone }}" dir="ltr" placeholder="0912345678" style="width:100%;max-width:16rem" />
+    </label>
+    <p class="muted" style="font-size:0.8rem;margin:0.25rem 0 0">يُستخدم لمستلم نوع <code>laundry_staff</code> عند طلب مغسلة. يمكن ضبطه أيضاً من التنظيف والصيانة.</p>
   </div>
 
   <label>رابط Webhook
@@ -113,6 +180,12 @@
   <form method="post" action="/admin/messaging/test" class="row" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap">
     <label>رقم واتساب
       <input name="test_phone" value="{{ s.messaging_test_phone or s.messaging_admin_phone }}" dir="ltr" />
+    </label>
+    <label>القناة
+      <select name="test_channel">
+        <option value="restaurant">مطعم (POS)</option>
+        <option value="hotel">فندق</option>
+      </select>
     </label>
     <button type="submit" class="btn">إرسال اختبار</button>
   </form>

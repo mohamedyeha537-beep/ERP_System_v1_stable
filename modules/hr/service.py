@@ -123,30 +123,31 @@ def get_department(db: Session, dept_id: int) -> "HrDepartment | None":
 
 
 def ensure_default_departments(db: Session) -> None:
-    """أقسام افتراضية عند أول استخدام."""
+    """أقسام افتراضية عند أول استخدام + ضمان قسم المغسلة."""
     from modules.hr.models import HrDepartment
+    from modules.hotel.laundry_pnl import ensure_laundry_hr_department
 
-    if db.scalar(select(func.count()).select_from(HrDepartment)):
-        return
-    defaults = [
-        ("المقهى", "CAFE", 10),
-        ("المطعم", "REST", 20),
-        ("الاستقبال", "RECEP", 30),
-        ("التنظيف", "CLEAN", 40),
-        ("الحسابات", "ACCT", 50),
-        ("الكاشير", "CASH", 60),
-        ("المطبخ", "KITCHEN", 70),
-    ]
-    for name, code, order in defaults:
-        db.add(
-            HrDepartment(
-                name_ar=name,
-                code=code,
-                sort_order=order,
-                is_active=True,
+    if not db.scalar(select(func.count()).select_from(HrDepartment)):
+        defaults = [
+            ("المقهى", "CAFE", 10),
+            ("المطعم", "REST", 20),
+            ("الاستقبال", "RECEP", 30),
+            ("التنظيف", "CLEAN", 40),
+            ("الحسابات", "ACCT", 50),
+            ("الكاشير", "CASH", 60),
+            ("المطبخ", "KITCHEN", 70),
+        ]
+        for name, code, order in defaults:
+            db.add(
+                HrDepartment(
+                    name_ar=name,
+                    code=code,
+                    sort_order=order,
+                    is_active=True,
+                )
             )
-        )
-    db.flush()
+        db.flush()
+    ensure_laundry_hr_department(db)
 
 
 def upsert_department(
@@ -306,6 +307,34 @@ def create_treasury_clerk_user(db: Session, *, username: str, password: str):
     return u
 
 
+def create_laundry_staff_user(db: Session, *, username: str, password: str):
+    """إنشاء مستخدم موظف مغسلة — نطاق فندق + دور موظف مغسلة."""
+    from modules.authz.models import User
+    from modules.authz.service import get_laundry_staff_role, get_user_by_username, hash_password
+    from modules.platform.business_domain import UserViewScope
+
+    name = (username or "").strip()
+    if len(name) < 2:
+        raise HRError("اسم مستخدم الحساب مطلوب (حرفان على الأقل).")
+    if len((password or "").strip()) < 4:
+        raise HRError("كلمة مرور الحساب قصيرة جداً (4 أحرف على الأقل).")
+    if get_user_by_username(db, name) is not None:
+        raise HRError(f"اسم المستخدم «{name}» مستخدم مسبقاً.")
+    role = get_laundry_staff_role(db)
+    if role is None:
+        raise HRError("دور «موظف مغسلة» غير موجود في النظام.")
+    u = User(
+        username=name,
+        password_hash=hash_password(password.strip()),
+        is_active=True,
+        roles=[role],
+        view_scope=UserViewScope.HOTEL.value,
+    )
+    db.add(u)
+    db.flush()
+    return u
+
+
 def set_employee_pos_pin(
     db: Session,
     emp: Employee,
@@ -326,7 +355,11 @@ def set_employee_pos_pin(
             emp.pos_pin_hash = hash_pos_pin(pin_plain)
         except ValueError as e:
             raise HRError(str(e)) from e
-        if is_pos_cashier is not False and not getattr(emp, "is_hotel_front", False):
+        if (
+            is_pos_cashier is not False
+            and not getattr(emp, "is_hotel_front", False)
+            and not getattr(emp, "is_laundry_staff", False)
+        ):
             emp.is_pos_cashier = True
 
 
@@ -349,6 +382,7 @@ def upsert_employee(
     notes: str | None = None,
     is_pos_cashier: bool = False,
     is_hotel_front: bool = False,
+    is_laundry_staff: bool = False,
     is_pos_supervisor: bool = False,
     work_shift_id: int | None = None,
     department_id: int | None = None,
@@ -399,6 +433,7 @@ def upsert_employee(
     emp.user_id = user_id
     emp.is_pos_cashier = bool(is_pos_cashier)
     emp.is_hotel_front = bool(is_hotel_front)
+    emp.is_laundry_staff = bool(is_laundry_staff)
     emp.is_pos_supervisor = bool(is_pos_supervisor)
     emp.notes = (notes or "").strip() or None
     if work_shift_id is not None and work_shift_id <= 0:
@@ -447,6 +482,8 @@ def upsert_employee(
         raise HRError("كاشير نقطة البيع يجب أن يكون في مجال المطعم.")
     if emp.is_hotel_front and emp.business_domain != "hotel":
         raise HRError("موظف استقبال الفندق يجب أن يكون في مجال الفندق.")
+    if emp.is_laundry_staff and emp.business_domain != "hotel":
+        raise HRError("موظف المغسلة يجب أن يكون في مجال الفندق.")
 
     if status == EmployeeStatus.TERMINATED and emp.terminated_at is None:
         emp.terminated_at = datetime.now(timezone.utc)
@@ -1741,9 +1778,11 @@ def grant_advance(
             supplier=emp.full_name_ar,
             note=(notes or "").strip() or f"سلفة لـ {emp.full_name_ar}",
             user_id=given_by_id,
+            created_at=when,
             pos_shift_id=pos_shift_id,
             allow_any_pay_wallet=allow_any_pay_wallet,
             business_domain=business_domain,
+            for_salary_advance=True,
         )
         if hotel_shift_id is not None:
             purchase.hotel_shift_id = int(hotel_shift_id)

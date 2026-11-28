@@ -166,7 +166,11 @@ def emit_loyalty_points_earned(
 ) -> None:
     if points <= 0:
         return
-    from modules.customers.service import format_money_plain, points_to_dinars
+    from modules.customers.service import (
+        format_loyalty_points_display,
+        format_money_plain,
+        points_to_dinars,
+    )
 
     points_value = points_to_dinars(db, points)
     balance = Decimal(customer.points_balance or 0)
@@ -180,9 +184,9 @@ def emit_loyalty_points_earned(
             "customer_id": customer.id,
             "customer_name": customer.name or "",
             "phone": customer.phone or "",
-            "points": f"{points:.0f}",
+            "points": format_loyalty_points_display(points),
             "points_value": format_money_plain(points_value),
-            "balance": f"{balance:.0f}",
+            "balance": format_loyalty_points_display(balance),
             "balance_value": format_money_plain(balance_value),
             "sale_id": sale_id or "",
             "order_id": sale_id or "",
@@ -200,14 +204,18 @@ def emit_loyalty_points_redeemed(
 ) -> None:
     if points <= 0:
         return
-    from modules.customers.service import format_money_plain, points_to_dinars
+    from modules.customers.service import (
+        format_loyalty_points_display,
+        format_money_plain,
+        points_to_dinars,
+    )
 
     earned_pts = Decimal(str(earned or 0)).quantize(Decimal("0.001"))
     earn_line = ""
     if earned_pts > 0:
         earned_value = points_to_dinars(db, earned_pts)
         earn_line = (
-            f"كما حصلت على {earned_pts:.0f} نقطة جديدة من هذه الفاتورة، "
+            f"كما حصلت على {format_loyalty_points_display(earned_pts)} نقطة جديدة من هذه الفاتورة، "
             f"بقيمة {format_money_plain(earned_value)} د.ل.\n\n"
         )
     balance = Decimal(customer.points_balance or 0)
@@ -220,12 +228,12 @@ def emit_loyalty_points_redeemed(
             "customer_id": customer.id,
             "customer_name": customer.name or "",
             "phone": customer.phone or "",
-            "points": f"{points:.0f}",
+            "points": format_loyalty_points_display(points),
             "points_value": format_money_plain(points_to_dinars(db, points)),
-            "earned_points": f"{earned_pts:.0f}",
+            "earned_points": format_loyalty_points_display(earned_pts),
             "earned_points_value": format_money_plain(points_to_dinars(db, earned_pts)),
             "earn_line": earn_line,
-            "balance": f"{balance:.0f}",
+            "balance": format_loyalty_points_display(balance),
             "balance_value": format_money_plain(points_to_dinars(db, balance)),
             "sale_id": sale_id,
             "order_id": sale_id,

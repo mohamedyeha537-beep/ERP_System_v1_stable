@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -79,8 +79,99 @@ from modules.pos_shifts.shortages import (
     shortage_kind_label_ar,
     shortages_summary,
 )
-from modules.reporting.exports import csv_response
+from modules.reporting.exports import SheetSpec, csv_response, xlsx_response
 from modules.settings.service import get_setting
+
+# مصادر سجل الخزينة — للفلترة والتصدير
+_TREASURY_SOURCE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("sale", "مبيعات"),
+    ("refund", "استرداد مبيعات"),
+    ("purchase", "مشتريات"),
+    ("hotel_pay", "مدفوعات فندق"),
+    ("hotel_refund", "استرداد فندق"),
+    ("transfer", "تحويلات"),
+    ("delivery", "تحصيل توصيل"),
+)
+_TREASURY_SOURCE_LABELS = dict(_TREASURY_SOURCE_OPTIONS)
+
+
+def _parse_treasury_day(raw: str | None) -> date | None:
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw.strip())
+    except ValueError:
+        return None
+
+
+def _filter_treasury_entries(
+    entries: list,
+    *,
+    direction: str,
+    day: date | None,
+    day_from: date | None,
+    day_to: date | None,
+    source: str,
+):
+    """يطبق فلاتر الاتجاه / التاريخ / المصدر على قائمة الحركات."""
+    out = list(entries)
+    if day is not None and day_from is None and day_to is None:
+        day_from = day
+        day_to = day
+    if day_from is not None:
+        out = [e for e in out if e.at and e.at.date() >= day_from]
+    if day_to is not None:
+        out = [e for e in out if e.at and e.at.date() <= day_to]
+    if direction == "in":
+        out = [e for e in out if e.direction == "IN"]
+    elif direction == "out":
+        out = [e for e in out if e.direction == "OUT"]
+    src = (source or "").strip().lower()
+    if src and src in _TREASURY_SOURCE_LABELS:
+        out = [e for e in out if (e.source_kind or "").strip().lower() == src]
+    return out
+
+
+def _treasury_export_rows(entries: list) -> list[list]:
+    rows: list[list] = []
+    for e in entries:
+        amt_in = e.amount if e.direction == "IN" else Decimal("0")
+        amt_out = e.amount if e.direction == "OUT" else Decimal("0")
+        rows.append(
+            [
+                format_local_dt(e.at, "%Y-%m-%d %H:%M:%S") if e.at else "",
+                e.category_ar or "",
+                _TREASURY_SOURCE_LABELS.get(
+                    (e.source_kind or "").strip().lower(), e.source_kind or ""
+                ),
+                e.reference or "",
+                e.employee_name or "",
+                e.session_label or "",
+                e.notes or "",
+                e.flow_from or "",
+                e.flow_to or "",
+                e.method_name or "",
+                amt_in,
+                amt_out,
+            ]
+        )
+    return rows
+
+
+_TREASURY_EXPORT_HEADERS = (
+    "التاريخ والوقت",
+    "المصدر / التصنيف",
+    "نوع المصدر",
+    "المرجع",
+    "الموظف",
+    "الجلسة",
+    "البيان",
+    "من",
+    "إلى",
+    "الحساب",
+    "وارد",
+    "منصرف",
+)
 
 router = APIRouter(prefix="/pos", tags=["pos-shift"])
 _pos_perm = require_permission(SALES_CREATE)
@@ -281,12 +372,7 @@ def pos_shift_shortages_page(
     import logging
 
     try:
-        _ensure_shortage_db_schema(db)
-        backfill_shortages_from_closed_shifts(db)
-        from modules.pos_shifts.loyalty_settlement import reconcile_loyalty_false_shortages
-
-        reconcile_loyalty_false_shortages(db)
-        db.commit()
+        # قراءة فقط — backfill/reconcile عبر سكربت صيانة أو POST صريح
         kind_f = (kind or "all").lower()
         if kind_f not in ("all", "cash", "bank"):
             kind_f = "all"
@@ -485,6 +571,36 @@ def pos_shift_shortage_deduct(
     )
 
 
+def _log_shortage_decision(
+    db,
+    *,
+    user_id: int,
+    shift_id: int | None,
+    action: str,
+    summary_ar: str,
+    commit: bool = True,
+) -> None:
+    try:
+        from modules.session_activity.decision_log import record_decision
+        from modules.session_activity.models import DOMAIN_RESTAURANT
+
+        record_decision(
+            db,
+            domain=DOMAIN_RESTAURANT,
+            action=action,
+            summary_ar=summary_ar,
+            shift_id=shift_id,
+            user_id=user_id,
+            entity_type="pos_shift",
+            entity_id=shift_id,
+            commit=commit,
+        )
+    except Exception:
+        import logging
+
+        logging.getLogger("pos.decisions").exception("فشل تسجيل قرار العفو")
+
+
 @router.post("/shift/shortages/{shortage_id}/forgive", response_class=HTMLResponse)
 def pos_shift_shortage_forgive(
     request: Request,
@@ -498,13 +614,27 @@ def pos_shift_shortage_forgive(
     from modules.payments.models import PaymentMethod
     from modules.payments.service import PaymentsError, record_expense
     from modules.pos_shifts.models import PosShiftShortage
+    from modules.session_activity.decision_log import forgive_failure_summary
 
     _ensure_shortage_db_schema(db)
 
     s = db.get(PosShiftShortage, shortage_id)
     if s is None or (s.shortage_amount or Decimal("0")) <= 0:
+        _log_shortage_decision(
+            db,
+            user_id=user.id,
+            shift_id=int(getattr(s, "shift_id", 0) or 0) or None,
+            action="shortage_forgive_refused",
+            summary_ar=(
+                "عفو العجز لم يُنفَّذ: السجل غير موجود أو مبلغه صفر. "
+                "عجز جلسة الفندق في هذه الصفحة يُحسب من فرق الإقفال وليس من سجل العفو، لذلك لا يُمسح بهذا الزر."
+                if s is None
+                else f"عفو العجز لم يُنفَّذ: جلسة #{s.shift_id} مبلغها الحالي صفر (سُوّيت سابقاً)."
+            ),
+        )
         return RedirectResponse("/pos/shift/shortages?kind=all", status_code=302)
     amt = Decimal(str(s.shortage_amount)).quantize(Decimal("0.001"))
+    kind_ar = shortage_kind_label_ar(s.kind)
 
     try:
         pm_id = int((payment_method_id or "").strip())
@@ -512,15 +642,43 @@ def pos_shift_shortage_forgive(
         pm_id = 0
     pm = db.get(PaymentMethod, pm_id) if pm_id else None
     if pm is None:
+        _log_shortage_decision(
+            db,
+            user_id=user.id,
+            shift_id=int(s.shift_id),
+            action="shortage_forgive_refused",
+            summary_ar=(
+                f"رُفض عفو عجز {kind_ar} جلسة #{s.shift_id} بمبلغ {amt}: "
+                "لم تُختر محفظة. حساب المالك لا يظهر في القائمة لأنه مستبعد من محافظ الصرف."
+            ),
+        )
         return RedirectResponse(
             "/pos/shift/shortages?kind=all&err=" + quote("اختر محفظة خصم (كاش/مصرف) لتسجيل العفو كمصروف."),
             status_code=302,
         )
     # ضمان نوع المحفظة مطابق لنوع العجز
-    from modules.payments.service import payment_method_kind_matches
+    from modules.payments.service import method_current_balance, payment_method_kind_matches
 
     need_kind = PaymentMethodKind.CASH if shortage_kind_is_cash(s.kind) else PaymentMethodKind.BANK
+    shift_ref = int(s.shift_id)
+    wallet_name = pm.name_ar
+    wallet_balance = method_current_balance(db, pm.id)
     if not payment_method_kind_matches(pm, need_kind):
+        db.rollback()
+        _log_shortage_decision(
+            db,
+            user_id=user.id,
+            shift_id=shift_ref,
+            action="shortage_forgive_refused",
+            summary_ar=forgive_failure_summary(
+                shift_id=shift_ref,
+                amount=amt,
+                kind_ar=kind_ar,
+                wallet_name=wallet_name,
+                wallet_balance=wallet_balance,
+                error="المحفظة المختارة لا تطابق نوع العجز (كاش/مصرف).",
+            ),
+        )
         return RedirectResponse(
             "/pos/shift/shortages?kind=all&err="
             + quote("المحفظة المختارة لا تطابق نوع العجز (كاش/مصرف)."),
@@ -545,6 +703,20 @@ def pos_shift_shortage_forgive(
         )
     except PaymentsError as e:
         db.rollback()
+        _log_shortage_decision(
+            db,
+            user_id=user.id,
+            shift_id=shift_ref,
+            action="shortage_forgive_refused",
+            summary_ar=forgive_failure_summary(
+                shift_id=shift_ref,
+                amount=amt,
+                kind_ar=kind_ar,
+                wallet_name=wallet_name,
+                wallet_balance=wallet_balance,
+                error=str(e),
+            ),
+        )
         return RedirectResponse(
             "/pos/shift/shortages?kind=all&err=" + quote(str(e)), status_code=302
         )
@@ -557,6 +729,18 @@ def pos_shift_shortage_forgive(
     s.expense_purchase_id = exp.id
     s.shortage_amount = Decimal("0.000")
     db.flush()
+    _log_shortage_decision(
+        db,
+        user_id=user.id,
+        shift_id=shift_ref,
+        action="shortage_forgive",
+        summary_ar=(
+            f"تم عفو عجز {kind_ar} جلسة #{shift_ref} بمبلغ {amt} "
+            f"من «{wallet_name}» (رصيدها قبل الصرف {wallet_balance}). "
+            "سُجّل مصروف «عجز صندوق» وصار مبلغ العجز صفراً فاختفت البطاقة."
+        ),
+        commit=False,
+    )
     db.commit()
     return RedirectResponse("/pos/shift/shortages?kind=all", status_code=302)
 
@@ -1307,8 +1491,7 @@ def pos_shift_report_print(
     shift_financial = compute_shift_financial_summary(db, shift_id)
     total_costs = compute_shift_total_costs(db, shift_id)
     from modules.payments.service import (
-        is_treasury_wallet_method,
-        list_payment_methods_for_pay,
+        list_payment_methods_for_sale_correction,
     )
     from modules.sales.invoice_actions import (
         user_can_correct_payment,
@@ -1317,11 +1500,9 @@ def pos_shift_report_print(
     )
     from modules.settings.refund_auth import refund_auth_configured
 
-    treasury_pay_methods = [
-        m
-        for m in list_payment_methods_for_pay(db, only_active=True)
-        if is_treasury_wallet_method(m)
-    ]
+    treasury_pay_methods = list_payment_methods_for_sale_correction(
+        db, only_active=True, user=None
+    )
     return templates.TemplateResponse(
         "pos_shift_report.html",
         {
@@ -1355,10 +1536,7 @@ def pos_shift_invoice_panel(
     sh = get_shift(db, shift_id)
     if sh is None or not _can_view_shift_detail(user, sh):
         return HTMLResponse("", status_code=404)
-    from modules.payments.service import (
-        is_treasury_wallet_method,
-        list_payment_methods_for_pay,
-    )
+    from modules.payments.service import list_payment_methods_for_sale_correction
     from modules.sales.invoice_actions import invoice_action_flags, sale_context_label_ar
     from modules.sales.service import load_sale_with_lines
 
@@ -1384,11 +1562,9 @@ def pos_shift_invoice_panel(
             "shift_id": shift_id,
             "payment_method_name": sale_payment_method_label(db, sale.id),
             "payment_method_id": sale_primary_payment_method_id(db, sale.id),
-            "treasury_pay_methods": [
-                m
-                for m in list_payment_methods_for_pay(db, only_active=True)
-                if is_treasury_wallet_method(m)
-            ],
+            "treasury_pay_methods": list_payment_methods_for_sale_correction(
+                db, only_active=True, user=None
+            ),
             **flags,
         },
     )
@@ -1453,6 +1629,9 @@ def pos_treasury_page(
     pm: int | None = Query(None),
     dir: str = Query("all"),
     day: str | None = Query(None),
+    day_from: str | None = Query(None),
+    day_to: str | None = Query(None),
+    source: str = Query(""),
 ):
     import logging
 
@@ -1467,16 +1646,19 @@ def pos_treasury_page(
     if pm_kind not in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
         pm_kind = PaymentMethodKind.CASH
 
-    filter_day: date | None = None
-    if day:
-        try:
-            filter_day = date.fromisoformat(day.strip())
-        except ValueError:
-            filter_day = None
+    filter_day = _parse_treasury_day(day)
+    filter_from = _parse_treasury_day(day_from)
+    filter_to = _parse_treasury_day(day_to)
+    if filter_day is not None and filter_from is None and filter_to is None:
+        filter_from = filter_day
+        filter_to = filter_day
 
     direction = (dir or "all").lower()
     if direction not in ("all", "in", "out"):
         direction = "all"
+    source_filter = (source or "").strip().lower()
+    if source_filter and source_filter not in _TREASURY_SOURCE_LABELS:
+        source_filter = ""
 
     treasury_accounts = list_payment_methods_for_dashboard(db, only_active=True)
     selected_pm_id = pm
@@ -1485,15 +1667,19 @@ def pos_treasury_page(
         if acc is None or not acc.show_on_dashboard:
             selected_pm_id = None
     if selected_pm_id is None:
-        from modules.payments.service import ensure_hotel_treasury_payment_methods
+        from modules.payments.service import ensure_hotel_reception_payment_methods
         from modules.payments.shift_handoff_service import ensure_main_treasury_payment_methods
         from modules.platform.business_domain import BusinessDomain, resolve_finance_domain
 
         domain = resolve_finance_domain(user, request.session)
         if domain == BusinessDomain.HOTEL:
-            hotels = ensure_hotel_treasury_payment_methods(db)
+            # درج الاستقبال هو مصدر الصرف اليومي (استرداد محفظة/مصروف جلسة) —
+            # الخزينة النهائية تستقبل بعد الاعتماد فقط.
+            reception = ensure_hotel_reception_payment_methods(db)
             selected_pm_id = int(
-                hotels["BANK"].id if pm_kind == PaymentMethodKind.BANK else hotels["CASH"].id
+                reception["BANK"].id
+                if pm_kind == PaymentMethodKind.BANK
+                else reception["CASH"].id
             )
         else:
             mains = ensure_main_treasury_payment_methods(db)
@@ -1512,13 +1698,14 @@ def pos_treasury_page(
             summary = treasury_summary_for_kind(db, pm_kind)
             all_entries = list_ledger_entries(db, pm_kind)
         daily = daily_balance_rows(db, pm_kind, entries=all_entries)
-        entries = all_entries
-        if filter_day is not None:
-            entries = [e for e in entries if e.at.date() == filter_day]
-        if direction == "in":
-            entries = [e for e in entries if e.direction == "IN"]
-        elif direction == "out":
-            entries = [e for e in entries if e.direction == "OUT"]
+        entries = _filter_treasury_entries(
+            all_entries,
+            direction=direction,
+            day=None,
+            day_from=filter_from,
+            day_to=filter_to,
+            source=source_filter,
+        )
     except Exception as exc:
         log.exception("treasury page failed: %s", exc)
         label = (
@@ -1541,6 +1728,11 @@ def pos_treasury_page(
                 "daily_rows": [],
                 "filter_dir": direction,
                 "filter_day": filter_day.isoformat() if filter_day else "",
+                "filter_day_from": filter_from.isoformat() if filter_from else "",
+                "filter_day_to": filter_to.isoformat() if filter_to else "",
+                "filter_source": source_filter,
+                "source_options": _TREASURY_SOURCE_OPTIONS,
+                "export_qs": "",
                 "store_name": get_setting(db, "store_name", "نقطة البيع"),
                 "page_error": "تعذّر تحميل حركة الخزينة. راجع سجل السيرفر أو أعد التشغيل.",
                 "can_edit_ledger_note": False,
@@ -1550,6 +1742,20 @@ def pos_treasury_page(
         )
 
     from modules.platform.business_domain import is_system_admin
+
+    export_params: dict[str, str] = {
+        "kind": pm_kind.value.lower(),
+        "dir": direction,
+    }
+    if selected_pm_id is not None:
+        export_params["pm"] = str(selected_pm_id)
+    if filter_from is not None:
+        export_params["day_from"] = filter_from.isoformat()
+    if filter_to is not None:
+        export_params["day_to"] = filter_to.isoformat()
+    if source_filter:
+        export_params["source"] = source_filter
+    export_qs = urlencode(export_params)
 
     return templates.TemplateResponse(
         "pos_treasury.html",
@@ -1566,12 +1772,164 @@ def pos_treasury_page(
             "daily_rows": daily,
             "filter_dir": direction,
             "filter_day": filter_day.isoformat() if filter_day else "",
+            "filter_day_from": filter_from.isoformat() if filter_from else "",
+            "filter_day_to": filter_to.isoformat() if filter_to else "",
+            "filter_source": source_filter,
+            "source_options": _TREASURY_SOURCE_OPTIONS,
+            "export_qs": export_qs,
             "store_name": get_setting(db, "store_name", "نقطة البيع"),
             "page_error": None,
             "can_edit_ledger_note": is_system_admin(user),
             "note_saved": request.query_params.get("saved") == "note",
             "note_error": request.query_params.get("error") or "",
         },
+    )
+
+
+def _resolve_treasury_export_context(
+    request: Request,
+    db: DBSession,
+    user: User,
+    *,
+    kind: str,
+    pm: int | None,
+    dir: str,
+    day: str | None,
+    day_from: str | None,
+    day_to: str | None,
+    source: str,
+):
+    """يحمّل حركات الخزينة بنفس فلاتر الصفحة للتصدير."""
+    from modules.payments.models import PaymentMethod
+    from modules.payments.service import (
+        ensure_hotel_reception_payment_methods,
+    )
+    from modules.payments.shift_handoff_service import ensure_main_treasury_payment_methods
+    from modules.platform.business_domain import BusinessDomain, resolve_finance_domain
+
+    try:
+        pm_kind = PaymentMethodKind(kind.upper())
+    except ValueError:
+        pm_kind = PaymentMethodKind.CASH
+    if pm_kind not in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
+        pm_kind = PaymentMethodKind.CASH
+
+    filter_day = _parse_treasury_day(day)
+    filter_from = _parse_treasury_day(day_from)
+    filter_to = _parse_treasury_day(day_to)
+    if filter_day is not None and filter_from is None and filter_to is None:
+        filter_from = filter_day
+        filter_to = filter_day
+
+    direction = (dir or "all").lower()
+    if direction not in ("all", "in", "out"):
+        direction = "all"
+    source_filter = (source or "").strip().lower()
+    if source_filter and source_filter not in _TREASURY_SOURCE_LABELS:
+        source_filter = ""
+
+    selected_pm_id = pm
+    if selected_pm_id is not None:
+        acc = db.get(PaymentMethod, selected_pm_id)
+        if acc is None or not acc.show_on_dashboard:
+            selected_pm_id = None
+    if selected_pm_id is None:
+        domain = resolve_finance_domain(user, request.session)
+        if domain == BusinessDomain.HOTEL:
+            reception = ensure_hotel_reception_payment_methods(db)
+            selected_pm_id = int(
+                reception["BANK"].id
+                if pm_kind == PaymentMethodKind.BANK
+                else reception["CASH"].id
+            )
+        else:
+            mains = ensure_main_treasury_payment_methods(db)
+            selected_pm_id = int(
+                mains["BANK"].id if pm_kind == PaymentMethodKind.BANK else mains["CASH"].id
+            )
+
+    if selected_pm_id is not None:
+        summary = treasury_summary_for_method(db, selected_pm_id)
+        pm_kind = summary.kind
+        all_entries = list_ledger_entries(db, pm_kind, payment_method_id=selected_pm_id)
+        label = summary.label_ar
+    else:
+        summary = treasury_summary_for_kind(db, pm_kind)
+        all_entries = list_ledger_entries(db, pm_kind)
+        label = summary.label_ar
+
+    entries = _filter_treasury_entries(
+        all_entries,
+        direction=direction,
+        day=None,
+        day_from=filter_from,
+        day_to=filter_to,
+        source=source_filter,
+    )
+    return label, entries
+
+
+@router.get("/treasury/export.xlsx")
+def pos_treasury_export_xlsx(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_treasury_view),
+    kind: str = Query("cash"),
+    pm: int | None = Query(None),
+    dir: str = Query("all"),
+    day: str | None = Query(None),
+    day_from: str | None = Query(None),
+    day_to: str | None = Query(None),
+    source: str = Query(""),
+):
+    _label, entries = _resolve_treasury_export_context(
+        request,
+        db,
+        user,
+        kind=kind,
+        pm=pm,
+        dir=dir,
+        day=day,
+        day_from=day_from,
+        day_to=day_to,
+        source=source,
+    )
+    rows = _treasury_export_rows(entries)
+    return xlsx_response(
+        f"treasury-{kind}",
+        [SheetSpec(name="حركات الخزينة", headers=_TREASURY_EXPORT_HEADERS, rows=rows)],
+    )
+
+
+@router.get("/treasury/export.csv")
+def pos_treasury_export_csv(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_treasury_view),
+    kind: str = Query("cash"),
+    pm: int | None = Query(None),
+    dir: str = Query("all"),
+    day: str | None = Query(None),
+    day_from: str | None = Query(None),
+    day_to: str | None = Query(None),
+    source: str = Query(""),
+):
+    _label, entries = _resolve_treasury_export_context(
+        request,
+        db,
+        user,
+        kind=kind,
+        pm=pm,
+        dir=dir,
+        day=day,
+        day_from=day_from,
+        day_to=day_to,
+        source=source,
+    )
+    return csv_response(
+        f"treasury-{kind}",
+        _TREASURY_EXPORT_HEADERS,
+        _treasury_export_rows(entries),
     )
 
 
@@ -1586,14 +1944,23 @@ def pos_treasury_note_save(
     kind: str = Form("cash"),
     dir: str = Form("all"),
     day: str = Form(""),
+    day_from: str = Form(""),
+    day_to: str = Form(""),
+    source: str = Form(""),
     pm: str = Form(""),
 ):
     from modules.payments.treasury_service import update_ledger_statement
     from modules.platform.business_domain import is_system_admin
 
     qs = f"/pos/treasury?kind={quote(kind)}&dir={quote(dir)}"
-    if day.strip():
+    if day_from.strip():
+        qs += "&day_from=" + quote(day_from.strip())
+    if day_to.strip():
+        qs += "&day_to=" + quote(day_to.strip())
+    elif day.strip():
         qs += "&day=" + quote(day.strip())
+    if source.strip():
+        qs += "&source=" + quote(source.strip())
     if pm.strip().isdigit():
         qs += "&pm=" + quote(pm.strip())
     if not is_system_admin(user):
@@ -1632,7 +1999,9 @@ def pos_treasury_transfer_page(
         sources = list_clerk_transfer_source_methods(
             db, user, request.session, only_active=True
         )
-        targets = list_clerk_transfer_target_methods(db, user, only_active=True)
+        targets = list_clerk_transfer_target_methods(
+            db, user, request.session, only_active=True
+        )
         all_balances = payment_method_balances_map(db)
         balances = {
             m.id: all_balances.get(m.id, Decimal("0"))
@@ -1707,7 +2076,9 @@ def pos_treasury_transfer_submit(
         }
         allowed_to = {
             int(m.id)
-            for m in list_clerk_transfer_target_methods(db, user, only_active=True)
+            for m in list_clerk_transfer_target_methods(
+                db, user, request.session, only_active=True
+            )
         }
         if from_id not in allowed_from:
             raise PaymentsError(
@@ -1717,6 +2088,8 @@ def pos_treasury_transfer_submit(
             raise PaymentsError(
                 "هذا الحساب غير مسموح للتحويل إليه على حسابك — راجع الإدارة."
             )
+        if from_id == to_id:
+            raise PaymentsError("لا يمكن التحويل إلى نفس الحساب.")
         if len((note or "").strip()) < 3:
             raise PaymentsError("أدخل ملاحظة التحويل (سبب التحويل إلزامي — 3 أحرف على الأقل).")
         record_manual_transfer(

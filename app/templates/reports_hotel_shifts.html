@@ -27,7 +27,19 @@
 <p class="muted" style="margin:0 0 1rem;line-height:1.55">
   مثل جلسات الكاشير في المطعم: فتح بالرقم السري → رصيد افتتاح → عمل → عدّ عند الإقفال.
   راجع كل جلسة: الإيراد، المصروف، الكاش/المصرف المعدود، العجز والفائض.
+  <strong>الفائض/العجز = فرق العدّ (معدود − متوقع)</strong> وليس رصيداً يُضاف للخزينة تلقائياً —
+  المال الحقيقي يظهر في محفظة الاستقبال (كاش/مصرف) حسب وسيلة القبض.
 </p>
+
+{% if can_reopen_shift|default(false) %}
+<div class="card" style="margin-bottom:1rem;background:#eff6ff;border:1px solid #93c5fd;padding:0.75rem 1rem">
+  <strong style="color:#1d4ed8">إعادة أي جلسة مغلقة لمسودة (مثال: جلسة يوسف قبل زكريا)</strong>
+  <p class="muted" style="margin:0.3rem 0 0;font-size:0.88rem;line-height:1.55">
+    من زر <strong>↩ مسودة</strong> بجانب الجلسة: يُلغى فرق العدّ الخاطئ، وتبقى معاملات القبض داخل الجلسة،
+    ويُقفل أي جلسة مفتوحة لاحقة إدارياً إن لزم، ثم تدخل المعدود الصحيح وتُقفل من جديد.
+  </p>
+</div>
+{% endif %}
 
 <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;margin-bottom:1rem">
   <a class="btn {% if status_filter == 'all' %}btn-primary{% endif %}" href="/reports/hotel-shifts?status=all">الكل</a>
@@ -110,6 +122,14 @@
           <td style="white-space:nowrap">
             <a class="btn btn-primary" style="padding:0.25rem 0.55rem;font-size:0.82rem"
                href="/admin/hotel/shift/{{ r.shift_id }}/report">تفاصيل</a>
+            {% if r.status == 'CLOSED' and can_reopen_shift|default(false) %}
+            <form method="post" action="/reports/hotel-shifts/{{ r.shift_id }}/reopen-draft" style="display:inline;margin:0"
+                  onsubmit="return confirm('إعادة جلسة #{{ r.shift_id }} ({{ r.operator_label }}) إلى مسودة؟\n\n• يُلغى فرق الفائض/العجز الخاطئ\n• معاملات القبض تبقى مربوطة بالجلسة\n• إن وُجدت جلسة مفتوحة لاحقة تُقفل إدارياً أولاً ثم تُفتح هذه للمعدود الصحيح');">
+              <input type="hidden" name="force" value="1" />
+              <input type="hidden" name="reason" value="تصحيح معدود جلسة {{ r.operator_label }} #{{ r.shift_id }}" />
+              <button type="submit" class="btn" style="padding:0.25rem 0.45rem;font-size:0.78rem;background:#eff6ff;border-color:#93c5fd;color:#1d4ed8">↩ مسودة</button>
+            </form>
+            {% endif %}
             {% if r.status == 'OPEN' and can_admin_close and r.shift_id in stale_ids %}
             <form method="post" action="/reports/hotel-shifts/{{ r.shift_id }}/admin-close" style="display:inline;margin:0"
                   onsubmit="return confirm('إغلاق إداري لهذه الجلسة العالقة؟');">

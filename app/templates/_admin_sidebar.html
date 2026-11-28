@@ -39,6 +39,7 @@
     {{ sidebar_link('/pos/treasury/custody', 'العهد', '/pos/treasury/custody') }}
     {{ sidebar_link('/admin/expenses', 'المصروفات', '/admin/expenses') }}
     {{ sidebar_link('/admin/purchases', 'المشتريات والفواتير', '/admin/purchases') }}
+    {{ sidebar_link('/admin/purchase-orders', 'أوامر الشراء', '/admin/purchase-orders') }}
     {{ sidebar_link('/admin/payroll', 'الرواتب', '/admin/payroll') }}
     {{ sidebar_link('/admin/attendance', 'الحضور والانصراف', '/admin/attendance') }}
     {{ sidebar_link('/admin/advances', 'السلف', '/admin/advances') }}
@@ -99,6 +100,7 @@
     {% else %}
     {{ sidebar_link('/admin/shifts', 'الورديات', '/admin/shifts') }}
     {% endif %}
+    {{ sidebar_link('/admin/session-activity', 'تتبع حركات الجلسات', '/admin/session-activity') }}
 
     {% endif %}
 
@@ -115,6 +117,7 @@
         {% if p('sales:create') %}{{ sidebar_link('/pos', 'نقطة البيع', '/pos', exact=true, ui='ui_pos') }}{% endif %}
 
         {% if p('tables:manage') %}{{ sidebar_link('/admin/tables', 'الطاولات', '/admin/tables', ui='ui_tables') }}{% endif %}
+        {% if p('tables:manage') %}{{ sidebar_link('/admin/order-qr', 'QR طاولات وشقق', '/admin/order-qr', ui='ui_tables') }}{% endif %}
 
         {% if p('kds:view') %}{{ sidebar_link('/admin/kds', 'شاشة المطبخ', '/admin/kds', ui='ui_kds') }}{% endif %}
 
@@ -154,6 +157,8 @@
 
         {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchases', 'المشتريات', '/admin/purchases', ui='ui_purchases') }}{% endif %}
 
+        {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchase-orders', 'أوامر الشراء', '/admin/purchase-orders', ui='ui_purchases') }}{% endif %}
+
       </div>
 
     </details>
@@ -162,19 +167,39 @@
 
     <details class="admin-sidebar-group" open>
 
-      <summary>مستهلكات ومشتريات الفندق</summary>
+      <summary>مشتريات ومستلزمات الفندق</summary>
 
       <div class="admin-sidebar-links">
 
-        {% if p('purchases:manage') %}{{ sidebar_link('/admin/consumables', 'مستهلكات الفندق', '/admin/consumables', ui='ui_purchases') }}{% endif %}
+        {% if p('purchases:manage') %}{{ sidebar_link('/admin/consumables', 'مستهلكات (مناديل/تنظيف…)', '/admin/consumables', ui='ui_purchases') }}{% endif %}
 
         {% if p('purchases:manage') %}{{ sidebar_link('/admin/consumable-categories', 'تصنيفات المستهلكات', '/admin/consumable-categories', ui='ui_purchases') }}{% endif %}
 
-        {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchases', 'المشتريات', '/admin/purchases', ui='ui_purchases') }}{% endif %}
+        {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchases', 'فواتير المشتريات', '/admin/purchases', ui='ui_purchases') }}{% endif %}
+
+        {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchase-orders', 'أوامر الشراء', '/admin/purchase-orders', ui='ui_purchases') }}{% endif %}
 
       </div>
 
     </details>
+
+    {% if p('purchases:manage') %}
+    <details class="admin-sidebar-group" open>
+
+      <summary>مصروفات الفندق</summary>
+
+      <div class="admin-sidebar-links">
+
+        {{ sidebar_link('/admin/expenses', 'تسجيل مصروف (صيانة…)', '/admin/expenses', ui='ui_expenses') }}
+
+        {% if p('payments:manage') or p('purchases:manage') %}{{ sidebar_link('/admin/shift-expense-categories', 'بنود مصروف الجلسة', '/admin/shift-expense-categories', ui='ui_expenses') }}{% endif %}
+
+        {{ sidebar_link('/admin/hotel/shift', 'مصروف من جلسة الاستقبال', '/admin/hotel/shift', ui='ui_expenses') }}
+
+      </div>
+
+    </details>
+    {% endif %}
 
     {% endif %}
 
@@ -282,6 +307,7 @@
 
       <div class="admin-sidebar-links">
         {% if p('admin:settings') or p('reports:view') or p('messaging:manage') %}{{ sidebar_link('/admin/activity', 'مركز الإشعارات', '/admin/activity') }}{% endif %}
+        {% if p('messaging:manage') or p('admin:settings') %}{{ sidebar_link('/admin/notifications/delivery', 'إعدادات WhatsApp', '/admin/notifications/delivery', ui='ui_messaging') }}{% endif %}
         {% if p('messaging:manage') %}{{ sidebar_link('/admin/notifications', 'محرك الإشعارات', '/admin/notifications', ui='ui_messaging') }}{% endif %}
 
         {% if nav_sales and (p('messaging:manage') or p('messaging:view') or p('messaging:send')) %}{{ sidebar_link('/admin/messaging/inbox', 'صندوق الوارد', '/admin/messaging/inbox', ui='ui_messaging') }}{% endif %}

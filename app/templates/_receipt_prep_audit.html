@@ -1,0 +1,52 @@
+{# تحقق أمر التجهيز vs البنود الحالية — يظهر على الشاشة؛ جزء منه على الورق #}
+{% if prep_div is defined and prep_div %}
+<div class="receipt-prep-audit" style="margin:0.45rem 0;padding:0.4rem 0.5rem;border:1px dashed #c2410c;border-radius:8px;font-size:0.78rem;line-height:1.45;background:{% if prep_div.diverged %}#fff7ed{% else %}#f8fafc{% endif %}">
+  <div style="font-weight:700;color:{% if prep_div.diverged %}#9a3412{% else %}#334155{% endif %}">
+    {% if prep_div.diverged %}⚠ تغيّرت البنود بعد أمر التجهيز الأول{% else %}تحقق أمر التجهيز{% endif %}
+  </div>
+  <div class="muted" style="margin-top:0.15rem">{{ prep_div.current_summary }}</div>
+  {% if prep_div.snapshot %}
+  <div style="margin-top:0.25rem">
+    لقطة أولى: {{ prep_source_label|default('—') }}
+    {% if prep_div.snapshot_at %} · {{ pos_format_dt(prep_div.snapshot_at, '%Y-%m-%d %H:%M') }}{% endif %}
+    {% if prep_div.snapshot_total %} · إجمالي اللقطة {{ prep_div.snapshot_total }}{% endif %}
+    · الحالي {{ prep_div.current_total }}
+  </div>
+  {% endif %}
+</div>
+
+{% if prep_div.diverged and prep_div.snapshot_lines %}
+<div class="receipt-prep-snapshot" style="margin:0.35rem 0 0.55rem;font-size:0.78rem">
+  <div style="font-weight:700;margin-bottom:0.2rem;color:#9a3412">بنود أمر التجهيز الأول (محفوظة):</div>
+  <table class="receipt-table" style="font-size:0.75rem">
+    <thead><tr><th>الصنف</th><th class="num">كم</th><th class="num">سعر</th><th class="num">جملة</th></tr></thead>
+    <tbody>
+      {% for ln in prep_div.snapshot_lines %}
+      <tr>
+        <td>{{ ln.name_ar or ('#' ~ ln.product_id) }}</td>
+        <td class="num">{{ ln.qty }}</td>
+        <td class="num">{{ ln.unit_price }}</td>
+        <td class="num">{{ ln.line_total }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div style="font-weight:700;margin:0.35rem 0 0.15rem;color:#1e3a8a">البنود الحالية على الفاتورة ↓</div>
+</div>
+{% endif %}
+{% endif %}
+
+{% if prep_events is defined and prep_events and prep_events|length > 0 %}
+<div class="receipt-prep-events no-print" style="margin:0.55rem 0;padding:0.45rem 0.55rem;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-size:0.78rem">
+  <div style="font-weight:700;margin-bottom:0.3rem">سجل تعديلات هذا الطلب (للتحقق)</div>
+  <ul style="margin:0;padding-inline-start:1.1rem;line-height:1.5">
+    {% for ev in prep_events %}
+    <li>
+      <span dir="ltr">{{ pos_format_dt(ev.created_at, '%H:%M:%S') if ev.created_at else '—' }}</span>
+      — {{ ev.summary_ar }}
+      {% if ev.actor_name %}<span class="muted">({{ ev.actor_name }})</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}

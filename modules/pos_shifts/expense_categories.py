@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 
@@ -9,6 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modules.settings.service import get_setting, set_setting
+
+_log = logging.getLogger(__name__)
 
 SETTING_KEY = "pos_shift_expense_categories_json"
 
@@ -23,6 +26,7 @@ DEFAULT_CATEGORIES: list[dict] = [
     {"key": "hotel_ops", "label": "تشغيل فندق", "active": True, "kind": KIND_EXPENSE, "gl_code": "5520"},
     {"key": "hotel_util", "label": "كهرباء وماء — فندق", "active": True, "kind": KIND_EXPENSE, "gl_code": "5522"},
     {"key": "hotel_maint", "label": "صيانة فندق", "active": True, "kind": KIND_EXPENSE, "gl_code": "5524"},
+    {"key": "hotel_laundry", "label": "مغسلة", "active": True, "kind": KIND_EXPENSE, "gl_code": "5526"},
 ]
 
 
@@ -53,6 +57,20 @@ def _gl_id_for_code(db: Session, code: str | None) -> int | None:
     return int(row.id) if row is not None else None
 
 
+def _resolve_valid_expense_gl_id(db: Session, gl_id: int | None) -> int | None:
+    """يُرجع معرف الحساب فقط إن وُجد وكان مصروفاً نشطاً — وإلا None."""
+    if not gl_id:
+        return None
+    from modules.gl.models import GlAccount, GlAccountType
+
+    acc = db.get(GlAccount, int(gl_id))
+    if acc is None or not acc.is_active:
+        return None
+    if acc.account_type != GlAccountType.EXPENSE:
+        return None
+    return int(acc.id)
+
+
 def _normalize_item(db: Session | None, item: dict) -> dict | None:
     key = str(item.get("key") or "").strip()[:48]
     label = str(item.get("label") or "").strip()[:80]
@@ -64,11 +82,17 @@ def _normalize_item(db: Session | None, item: dict) -> dict | None:
         gl_id = int(gl_id) if gl_id not in (None, "", 0, "0") else None
     except (TypeError, ValueError):
         gl_id = None
+    if db is not None and gl_id is not None:
+        gl_id = _resolve_valid_expense_gl_id(db, gl_id)
     if gl_id is None and db is not None and item.get("gl_code"):
-        gl_id = _gl_id_for_code(db, str(item.get("gl_code")))
+        gl_id = _resolve_valid_expense_gl_id(
+            db, _gl_id_for_code(db, str(item.get("gl_code")))
+        )
     if gl_id is None and db is not None and kind == KIND_EXPENSE:
         defaults = {"ops": "5200", "buy": "5250", "other": "5200"}
-        gl_id = _gl_id_for_code(db, defaults.get(key, "5200"))
+        gl_id = _resolve_valid_expense_gl_id(
+            db, _gl_id_for_code(db, defaults.get(key, "5200"))
+        )
     return {
         "key": key,
         "label": label,
@@ -183,15 +207,31 @@ def list_expense_gl_accounts(db: Session) -> list:
 
 
 def _sync_gl_map(db: Session, *, label: str, gl_account_id: int | None, kind: str) -> None:
+    """يربط التصنيف بـ GL دون إسقاط الصفحة عند بيانات تالفة أو جدول ناقص."""
     if kind == KIND_ADVANCE or not gl_account_id:
         return
+    from sqlalchemy.exc import OperationalError, SQLAlchemyError
+
     from modules.gl.expense_maps import set_expense_category_map
     from modules.gl.service import GLError
 
+    if _resolve_valid_expense_gl_id(db, int(gl_account_id)) is None:
+        _log.warning(
+            "_sync_gl_map skipped invalid account — label=%r gl_account_id=%s",
+            label,
+            gl_account_id,
+        )
+        return
     try:
         set_expense_category_map(db, category_label=label, gl_account_id=int(gl_account_id))
-    except GLError as exc:
-        raise ValueError(str(exc)) from exc
+    except (GLError, OperationalError, SQLAlchemyError) as exc:
+        _log.warning(
+            "_sync_gl_map skipped — label=%r gl_account_id=%s: %s",
+            label,
+            gl_account_id,
+            exc,
+        )
+        return
 
 
 def ensure_category_gl_maps(db: Session) -> list[dict]:

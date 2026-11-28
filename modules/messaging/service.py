@@ -52,9 +52,23 @@ def whatsapp_send_blocker(db: Session) -> str | None:
             "إرسال واتساب غير مفعّل. افتح إعدادات المراسلة وفعّل «تفعيل الإرسال»، "
             "ثم أعد محاولة مهمة التنظيف."
         )
+    from modules.messaging.domain_gates import (
+        messaging_domain_hotel_enabled,
+        messaging_domain_restaurant_enabled,
+    )
+
+    if not messaging_domain_hotel_enabled(db) and not messaging_domain_restaurant_enabled(
+        db
+    ):
+        return (
+            "مجالا الفندق والمطعم متوقفان معاً من إعدادات المراسلة — "
+            "فعّل واحداً على الأقل أو أعد تفعيل الإرسال العام."
+        )
     prov = whatsapp_provider(db)
     if prov == "textmebot":
-        if not (get_setting(db, "messaging_textmebot_apikey") or "").strip():
+        from modules.messaging.textmebot_config import textmebot_ready
+
+        if not textmebot_ready(db):
             return "مفتاح TextMeBot فارغ — أدخله في إعدادات المراسلة واحفظ."
         return None
     if not (get_setting(db, "messaging_webhook_url") or "").strip():
@@ -333,12 +347,14 @@ def notify_loyalty_adjusted(
     delta: Decimal,
     note: str | None,
 ) -> None:
+    from modules.customers.service import format_loyalty_points_display
+
     payload = {
         "customer_id": customer.id,
         "customer_name": customer.name or "",
         "phone": customer.phone,
-        "points": f"{delta:.0f}",
-        "balance": f"{Decimal(customer.points_balance or 0):.0f}",
+        "points": format_loyalty_points_display(delta),
+        "balance": format_loyalty_points_display(customer.points_balance or 0),
         "message": note or "",
     }
     emit_system_hook_background("hook.loyalty.points_adjusted", payload)
@@ -625,7 +641,7 @@ def enqueue_broadcast(
     from modules.messaging.categories import message_kind
 
     store = get_setting(db, "store_name", "نقطة البيع")
-    meta_base: dict = {"kind": message_kind(event_type)}
+    meta_base: dict = {"kind": message_kind(event_type), "audience_domain": audience_domain}
     img = (image_url or "").strip()
     if img:
         meta_base["image_url"] = img

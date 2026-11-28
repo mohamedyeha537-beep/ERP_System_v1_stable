@@ -39,13 +39,49 @@ from modules.branding.service import (
 router = APIRouter(prefix="/admin/branding", tags=["branding"])
 _perm = require_permission(BRANDING_MANAGE)
 
+_VALID_TABS = frozenset({"restaurant", "hotel", "shop"})
+
+
+def _branding_tab(raw: str | None) -> str:
+    key = (raw or "restaurant").strip().lower()
+    return key if key in _VALID_TABS else "restaurant"
+
+
+def _branding_redirect(
+    *,
+    tab: str = "restaurant",
+    saved: bool = False,
+    shop_saved: bool = False,
+    hotel_saved: bool = False,
+    error: str | None = None,
+    anchor: str | None = None,
+) -> RedirectResponse:
+    tab = _branding_tab(tab)
+    q: list[str] = [f"tab={tab}"]
+    if saved:
+        q.append("saved=1")
+    if shop_saved:
+        q.append("shop_saved=1")
+    if hotel_saved:
+        q.append("hotel_saved=1")
+    if error:
+        from urllib.parse import quote
+
+        q.append(f"error={quote(str(error))}")
+    url = "/admin/branding?" + "&".join(q)
+    if anchor:
+        url += f"#{anchor}"
+    return RedirectResponse(url, status_code=302)
+
 
 @router.get("", response_class=HTMLResponse)
 def branding_page(
     request: Request,
     db: DBSession,
     _: User = Depends(_perm),
+    tab: str = "restaurant",
 ):
+    branding_tab = _branding_tab(tab or request.query_params.get("tab"))
     return templates.TemplateResponse(
         "admin_branding.html",
         {
@@ -53,6 +89,7 @@ def branding_page(
             "brand": get_branding(db),
             "shop": get_shop_branding_admin(db),
             "hotel_banners_admin": get_hotel_banners_admin(db),
+            "branding_tab": branding_tab,
             "hotel_saved": request.query_params.get("hotel_saved"),
             "saved": request.query_params.get("saved"),
             "shop_saved": request.query_params.get("shop_saved"),
@@ -79,9 +116,6 @@ def branding_save(
     footer_tagline: str = Form(""),
     receipt_title: str = Form(""),
     receipt_footer_text: str = Form(""),
-    hotel_name: str = Form(""),
-    hotel_header_tagline: str = Form(""),
-    reports_identity: str = Form("restaurant"),
 ):
     save_branding(
         db,
@@ -100,6 +134,18 @@ def branding_save(
         receipt_title=receipt_title,
         receipt_footer_text=receipt_footer_text,
     )
+    db.commit()
+    return _branding_redirect(tab="restaurant", saved=True)
+
+
+@router.post("/save-hotel", response_class=HTMLResponse)
+def branding_save_hotel(
+    db: DBSession,
+    _: User = Depends(_perm),
+    hotel_name: str = Form(""),
+    hotel_header_tagline: str = Form(""),
+    reports_identity: str = Form("restaurant"),
+):
     save_hotel_branding(
         db,
         hotel_name=hotel_name,
@@ -107,7 +153,7 @@ def branding_save(
         reports_identity=reports_identity,
     )
     db.commit()
-    return RedirectResponse("/admin/branding?saved=1", status_code=302)
+    return _branding_redirect(tab="hotel", hotel_saved=True)
 
 
 @router.post("/upload-logo", response_class=HTMLResponse)
@@ -122,10 +168,8 @@ async def branding_upload_logo(
         db.commit()
     except LogoError as e:
         db.rollback()
-        return RedirectResponse(
-            f"/admin/branding?error={e}", status_code=302
-        )
-    return RedirectResponse("/admin/branding?saved=1", status_code=302)
+        return _branding_redirect(tab='restaurant', error=str(e))
+    return _branding_redirect(tab='restaurant', saved=True)
 
 
 @router.post("/upload-print-logo", response_class=HTMLResponse)
@@ -145,10 +189,8 @@ async def branding_upload_print_logo(
         db.commit()
     except LogoError as e:
         db.rollback()
-        return RedirectResponse(
-            f"/admin/branding?error={e}", status_code=302
-        )
-    return RedirectResponse("/admin/branding?saved=1", status_code=302)
+        return _branding_redirect(tab='restaurant', error=str(e))
+    return _branding_redirect(tab='restaurant', saved=True)
 
 
 @router.post("/delete-logo", response_class=HTMLResponse)
@@ -157,7 +199,7 @@ def branding_delete_logo(
     _: User = Depends(_perm),
 ):
     delete_logo(db)
-    return RedirectResponse("/admin/branding?saved=1", status_code=302)
+    return _branding_redirect(tab='restaurant', saved=True)
 
 
 @router.post("/delete-print-logo", response_class=HTMLResponse)
@@ -166,7 +208,7 @@ def branding_delete_print_logo(
     _: User = Depends(_perm),
 ):
     delete_logo(db, setting_key="brand_print_logo_filename")
-    return RedirectResponse("/admin/branding?saved=1", status_code=302)
+    return _branding_redirect(tab='restaurant', saved=True)
 
 
 @router.post("/upload-hotel-logo", response_class=HTMLResponse)
@@ -186,8 +228,8 @@ async def branding_upload_hotel_logo(
         db.commit()
     except LogoError as e:
         db.rollback()
-        return RedirectResponse(f"/admin/branding?error={e}#hotel-branding", status_code=302)
-    return RedirectResponse("/admin/branding?saved=1#hotel-branding", status_code=302)
+        return _branding_redirect(tab='hotel', error=str(e), anchor='hotel-branding')
+    return _branding_redirect(tab='hotel', hotel_saved=True, anchor='hotel-branding')
 
 
 @router.post("/upload-hotel-print-logo", response_class=HTMLResponse)
@@ -207,8 +249,8 @@ async def branding_upload_hotel_print_logo(
         db.commit()
     except LogoError as e:
         db.rollback()
-        return RedirectResponse(f"/admin/branding?error={e}#hotel-branding", status_code=302)
-    return RedirectResponse("/admin/branding?saved=1#hotel-branding", status_code=302)
+        return _branding_redirect(tab='hotel', error=str(e), anchor='hotel-branding')
+    return _branding_redirect(tab='hotel', hotel_saved=True, anchor='hotel-branding')
 
 
 @router.post("/delete-hotel-logo", response_class=HTMLResponse)
@@ -217,7 +259,7 @@ def branding_delete_hotel_logo(
     _: User = Depends(_perm),
 ):
     delete_logo(db, setting_key="brand_hotel_logo_filename")
-    return RedirectResponse("/admin/branding?saved=1#hotel-branding", status_code=302)
+    return _branding_redirect(tab='hotel', hotel_saved=True, anchor='hotel-branding')
 
 
 @router.post("/delete-hotel-print-logo", response_class=HTMLResponse)
@@ -226,7 +268,7 @@ def branding_delete_hotel_print_logo(
     _: User = Depends(_perm),
 ):
     delete_logo(db, setting_key="brand_hotel_print_logo_filename")
-    return RedirectResponse("/admin/branding?saved=1#hotel-branding", status_code=302)
+    return _branding_redirect(tab='hotel', hotel_saved=True, anchor='hotel-branding')
 
 
 @router.post("/save-shop", response_class=HTMLResponse)
@@ -286,7 +328,7 @@ def branding_save_shop(
         page_about_body=shop_page_about_body,
     )
     db.commit()
-    return RedirectResponse("/admin/branding?shop_saved=1#shop-branding", status_code=302)
+    return _branding_redirect(tab='shop', shop_saved=True, anchor='shop-branding')
 
 
 @router.post("/upload-shop-icon", response_class=HTMLResponse)
@@ -306,8 +348,8 @@ async def branding_upload_shop_icon(
         db.commit()
     except LogoError as e:
         db.rollback()
-        return RedirectResponse(f"/admin/branding?error={e}", status_code=302)
-    return RedirectResponse("/admin/branding?shop_saved=1", status_code=302)
+        return _branding_redirect(tab='shop', error=str(e))
+    return _branding_redirect(tab='shop', shop_saved=True)
 
 
 @router.post("/delete-shop-icon", response_class=HTMLResponse)
@@ -316,7 +358,7 @@ def branding_delete_shop_icon(
     _: User = Depends(_perm),
 ):
     delete_logo(db, setting_key="brand_shop_icon_filename")
-    return RedirectResponse("/admin/branding?shop_saved=1", status_code=302)
+    return _branding_redirect(tab='shop', shop_saved=True)
 
 
 @router.post("/save-shop-banners", response_class=HTMLResponse)
@@ -329,8 +371,8 @@ def branding_save_shop_banners(
         set_banner_interval(db, banner_interval_seconds)
         db.commit()
     except (TypeError, ValueError):
-        return RedirectResponse("/admin/branding?error=مدة+البانر+غير+صالحة#shop-branding", status_code=302)
-    return RedirectResponse("/admin/branding?shop_saved=1#shop-banners", status_code=302)
+        return _branding_redirect(tab='shop', error='مدة البانر غير صالحة', anchor='shop-branding')
+    return _branding_redirect(tab='shop', shop_saved=True, anchor='shop-banners')
 
 
 @router.post("/upload-shop-banner", response_class=HTMLResponse)
@@ -345,8 +387,8 @@ async def branding_upload_shop_banner(
         db.commit()
     except ShopBannerError as exc:
         db.rollback()
-        return RedirectResponse(f"/admin/branding?error={exc}#shop-banners", status_code=302)
-    return RedirectResponse("/admin/branding?shop_saved=1#shop-banners", status_code=302)
+        return _branding_redirect(tab='shop', error=str(exc), anchor='shop-banners')
+    return _branding_redirect(tab='shop', shop_saved=True, anchor='shop-banners')
 
 
 @router.post("/delete-shop-banner/{banner_id}", response_class=HTMLResponse)
@@ -357,7 +399,7 @@ def branding_delete_shop_banner(
 ):
     delete_shop_banner(db, banner_id)
     db.commit()
-    return RedirectResponse("/admin/branding?shop_saved=1#shop-banners", status_code=302)
+    return _branding_redirect(tab='shop', shop_saved=True, anchor='shop-banners')
 
 
 @router.post("/save-hotel-banners", response_class=HTMLResponse)
@@ -370,8 +412,8 @@ def branding_save_hotel_banners(
         set_hotel_banner_interval(db, hotel_banner_interval_seconds)
         db.commit()
     except (TypeError, ValueError):
-        return RedirectResponse("/admin/branding?error=مدة+البانر+غير+صالحة#hotel-banners", status_code=302)
-    return RedirectResponse("/admin/branding?hotel_saved=1#hotel-banners", status_code=302)
+        return _branding_redirect(tab='hotel', error='مدة البانر غير صالحة', anchor='hotel-banners')
+    return _branding_redirect(tab='hotel', hotel_saved=True, anchor='hotel-banners')
 
 
 @router.post("/upload-hotel-banner", response_class=HTMLResponse)
@@ -385,8 +427,8 @@ async def branding_upload_hotel_banner(
         add_hotel_banner(db, upload=banner_image, link_url=link_url)
         db.commit()
     except HotelBannerError as exc:
-        return RedirectResponse(f"/admin/branding?error={exc}#hotel-banners", status_code=302)
-    return RedirectResponse("/admin/branding?hotel_saved=1#hotel-banners", status_code=302)
+        return _branding_redirect(tab='hotel', error=str(exc), anchor='hotel-banners')
+    return _branding_redirect(tab='hotel', hotel_saved=True, anchor='hotel-banners')
 
 
 @router.post("/delete-hotel-banner/{banner_id}", response_class=HTMLResponse)
@@ -397,7 +439,7 @@ def branding_delete_hotel_banner(
 ):
     delete_hotel_banner(db, banner_id)
     db.commit()
-    return RedirectResponse("/admin/branding?hotel_saved=1#hotel-banners", status_code=302)
+    return _branding_redirect(tab='hotel', hotel_saved=True, anchor='hotel-banners')
 
 
 @router.post("/reset", response_class=HTMLResponse)
@@ -406,4 +448,4 @@ def branding_reset(
     _: User = Depends(_perm),
 ):
     reset_to_defaults(db)
-    return RedirectResponse("/admin/branding?saved=1", status_code=302)
+    return _branding_redirect(tab='restaurant', saved=True)

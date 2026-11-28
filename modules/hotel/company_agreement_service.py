@@ -493,12 +493,49 @@ def allocate_charge(
     if amt < 0:
         amt = Decimal("0")
     code = (service_code or "OTHER").strip().upper()
+
+    # أولوية: فئات التكلفة المختارة على الحجز (إعدادات الحجز + خيارات الاستقبال)
+    from modules.hotel.booking_models import HotelBooking
+    from modules.hotel.company_cost_categories import (
+        booking_covered_codes,
+        company_covers_service,
+    )
+
+    booking = db.get(HotelBooking, int(booking_id))
+    if booking is not None:
+        from modules.hotel.company_cost_categories import default_covered_codes
+
+        covered = booking_covered_codes(booking)
+        payer = (getattr(booking, "booking_payer", None) or "").strip().upper()
+        # حجز شركة بلا لقطة فئات محفوظة → كل الفئات النشطة (إقامة+مطعم+مغسلة…)
+        if not covered and (
+            payer == "COMPANY" or getattr(booking, "company_customer_id", None)
+        ):
+            covered = default_covered_codes(db)
+        if payer == "COMPANY" or covered:
+            if company_covers_service(
+                db, covered_codes=covered, service_code=code
+            ):
+                return ChargeSplit(
+                    service_code=code,
+                    bearer="COMPANY",
+                    company_amount=amt,
+                    guest_amount=Decimal("0"),
+                    name_ar=name_ar or code,
+                )
+            # فئة غير مغطاة → النزيل (حتى لو booking_payer=COMPANY)
+            if covered or payer == "COMPANY":
+                return ChargeSplit(
+                    service_code=code,
+                    bearer="GUEST",
+                    company_amount=Decimal("0"),
+                    guest_amount=amt,
+                    name_ar=name_ar or code,
+                )
+
     rule = get_booking_rule(db, booking_id, code)
     # حجز بلا قواعد: استخدم stay/extras من الحجز
     if rule is None:
-        from modules.hotel.booking_models import HotelBooking
-
-        booking = db.get(HotelBooking, int(booking_id))
         if booking is None:
             return ChargeSplit(
                 service_code=code,

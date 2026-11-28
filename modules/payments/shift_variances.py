@@ -421,3 +421,78 @@ def cancel_variance_after_investigation(
     row.resolved_note = reason
     db.flush()
     return row
+
+
+def restore_shortage_to_treasury(
+    db: Session,
+    *,
+    variance_id: int,
+    destination: str,
+    resolved_by_id: int | None,
+    note: str | None = None,
+) -> ShiftVariance:
+    """تصحيح عجز ناتج عن عدّ خاطئ: يُودَع المبلغ في الخزينة ويُغلق السجل.
+
+    لا يُسحب من أي خزينة — الإيداع من حساب حقوق الملكية (OWNER_CAPITAL)
+    كتصحيح تشغيلي، بنفس نوع العجز (كاش/مصرف).
+    الوجهة: reception = استقبال الفندق · main = الخزينة الرئيسية.
+    """
+    from modules.payments.service import (
+        PaymentsError,
+        ensure_hotel_reception_payment_methods,
+        record_owner_capital,
+    )
+    from modules.payments.shift_handoff_service import (
+        ensure_main_treasury_payment_methods,
+    )
+
+    row = _require_pending(db, variance_id)
+    diff = money3(row.difference)
+    if diff >= 0:
+        raise ShiftVarianceError(
+            "هذا السجل زيادة وليس عجزاً. للإلغاء استخدم «إلغاء بعد التحقيق» أو التسوية الإدارية."
+        )
+    amt = abs(diff)
+    if amt <= Decimal("0.0005"):
+        raise ShiftVarianceError("لا يوجد مبلغ لإعادته.")
+
+    dest = (destination or "").strip().lower()
+    kind_cash = row.kind == ShiftVarianceKind.CASH or (
+        hasattr(row.kind, "value") and str(row.kind.value).upper() == "CASH"
+    )
+    if dest in ("reception", "hotel_reception", "استقبال"):
+        wallets = ensure_hotel_reception_payment_methods(db)
+        dest_label = "خزينة الاستقبال"
+    elif dest in ("main", "main_treasury", "رئيسية"):
+        wallets = ensure_main_treasury_payment_methods(db)
+        dest_label = "الخزينة الرئيسية"
+    else:
+        raise ShiftVarianceError("اختر الوجهة: استقبال أو الخزينة الرئيسية.")
+
+    pm = wallets["CASH" if kind_cash else "BANK"]
+    why = (note or "").strip()
+    transfer_note = (
+        f"{row.ref} — تصحيح عجز (عدّ خاطئ عند الإقفال) → {dest_label} "
+        f"({pm.name_ar})"
+        + (f" · {why}" if why else "")
+    )
+    try:
+        record_owner_capital(
+            db,
+            to_payment_method_id=int(pm.id),
+            amount=amt,
+            user_id=resolved_by_id,
+            note=transfer_note[:500],
+        )
+    except PaymentsError as exc:
+        raise ShiftVarianceError(str(exc)) from exc
+
+    row.status = ShiftVarianceStatus.ADMIN_SETTLED
+    row.resolved_at = datetime.now(timezone.utc)
+    row.resolved_by_id = resolved_by_id
+    row.resolved_note = (
+        f"أُعيد {amt} د.ل إلى {dest_label} ({'كاش' if kind_cash else 'مصرف'})"
+        + (f" — {why}" if why else "")
+    )[:500]
+    db.flush()
+    return row

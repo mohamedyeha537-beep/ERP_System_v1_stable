@@ -62,7 +62,9 @@ def build_reconciliation(db: Session, domain=None) -> GlReconciliationSummary:
             continue
         pm_dom = getattr(pm, "business_domain", BusinessDomain.SHARED)
         if domain is not None and not payment_method_visible_for_domain(
-            pm_dom, filter_domain=domain
+            pm_dom,
+            filter_domain=domain,
+            pm_name=getattr(pm, "name_ar", None),
         ):
             continue
         op = method_current_balance(db, int(pm.id))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
@@ -15,9 +16,8 @@ from modules.payments.models import PaymentMethod, Purchase, PurchaseKind, Purch
 from modules.payments.service import (
     InventoryPurchaseLineIn,
     PaymentsError,
-    assert_main_treasury_or_supplier_credit,
+    assert_purchase_term_payment_method,
     is_supplier_credit_payment_method,
-    sum_purchase_payments,
 )
 
 
@@ -414,6 +414,17 @@ def _apply_inventory_lines(
     db.flush()
 
 
+@dataclass(frozen=True)
+class PurchasePaymentSyncResult:
+    old_total: Decimal
+    new_total: Decimal
+    paid_before: Decimal
+    paid_after: Decimal
+    refunded_total: Decimal
+    refund_lines: tuple[tuple[str, Decimal], ...]
+    message_ar: str
+
+
 def _sync_payment_after_edit(
     db: Session,
     purchase: Purchase,
@@ -422,33 +433,156 @@ def _sync_payment_after_edit(
     new_total: Decimal,
     payment_method_id: int,
     pm: PaymentMethod,
-) -> None:
+) -> PurchasePaymentSyncResult:
+    """مزامنة المدفوع مع الإجمالي الجديد.
+
+    - آجل / بلا دفعات: يُحدَّث الإجمالي فقط (ينقص/يزيد المتبقي للمورد).
+    - مدفوع جزئياً والمدفوع ≤ الإجمالي الجديد: تبقى الدفعات كما هي.
+    - مدفوع (كلياً أو جزئياً) والمدفوع > الإجمالي الجديد: يُعاد الفرق
+      إلى نفس محافظ الدفع الأصلية (كاش / مصرف / عهدة) بتخفيض الدفعات من الأحدث.
+    """
     payments = list(purchase.payments or [])
     purchase.payment_method_id = payment_method_id
     purchase.amount = new_total
-
-    paid = sum_purchase_payments(db, purchase.id)
-    if paid > new_total:
-        raise PurchaseEditError("مجموع الدفعات يتجاوز الإجمالي الجديد.")
-
-    if is_supplier_credit_payment_method(pm):
-        return
+    paid_before = sum(
+        (Decimal(str(p.amount or 0)) for p in payments), Decimal("0")
+    ).quantize(Decimal("0.001"))
+    credit = is_supplier_credit_payment_method(pm)
 
     if not payments:
+        msg = (
+            f"حُدِّث الإجمالي إلى {new_total} د.ل — فاتورة آجل بلا دفعات؛ "
+            f"المتبقّي للمورد {new_total} د.ل."
+            if credit
+            else f"حُدِّث الإجمالي إلى {new_total} د.ل — لا دفعات مسجّلة."
+        )
+        return PurchasePaymentSyncResult(
+            old_total=old_total,
+            new_total=new_total,
+            paid_before=paid_before,
+            paid_after=Decimal("0"),
+            refunded_total=Decimal("0"),
+            refund_lines=(),
+            message_ar=msg,
+        )
+
+    # المدفوع لا يتجاوز الإجمالي الجديد — أعد الزيادة إلى محافظ الدفع الأصلية
+    refund_map: dict[int, Decimal] = {}
+    refund_names: dict[int, str] = {}
+    if paid_before > new_total:
+        excess = (paid_before - new_total).quantize(Decimal("0.001"))
+        for pp in sorted(payments, key=lambda p: int(p.id or 0), reverse=True):
+            if excess <= 0:
+                break
+            amt = Decimal(str(pp.amount or 0)).quantize(Decimal("0.001"))
+            if amt <= 0:
+                continue
+            take = min(amt, excess)
+            new_amt = (amt - take).quantize(Decimal("0.001"))
+            mid = int(pp.payment_method_id)
+            refund_map[mid] = refund_map.get(mid, Decimal("0")) + take
+            if mid not in refund_names:
+                m = db.get(PaymentMethod, mid)
+                refund_names[mid] = (m.name_ar if m else f"#{mid}") or f"#{mid}"
+            if new_amt <= 0:
+                db.delete(pp)
+            else:
+                pp.amount = new_amt
+            excess = (excess - take).quantize(Decimal("0.001"))
+        db.flush()
+        db.expire(purchase, ["payments"])
+        payments = list(purchase.payments or [])
+
+    # دفعة واحدة متبقية: طابق طريقة السداد المختارة في النموذج
+    if len(payments) == 1 and not credit:
+        payments[0].payment_method_id = payment_method_id
+        db.flush()
+
+    paid_after = sum(
+        (Decimal(str(p.amount or 0)) for p in payments), Decimal("0")
+    ).quantize(Decimal("0.001"))
+    if paid_after > new_total:
+        raise PurchaseEditError("مجموع الدفعات يتجاوز الإجمالي الجديد بعد التعديل.")
+
+    refunded_total = sum(refund_map.values(), Decimal("0")).quantize(Decimal("0.001"))
+    refund_lines = tuple(
+        (refund_names[mid], amt.quantize(Decimal("0.001")))
+        for mid, amt in sorted(refund_map.items())
+        if amt > 0
+    )
+    outstanding = (new_total - paid_after).quantize(Decimal("0.001"))
+
+    if refunded_total > 0:
+        parts = "، ".join(f"{name} (+{amt} د.ل)" for name, amt in refund_lines)
+        msg = (
+            f"خُفِّض الإجمالي من {old_total} إلى {new_total} د.ل — "
+            f"أُعيد {refunded_total} د.ل إلى: {parts}."
+        )
+        if outstanding > 0:
+            msg += f" المتبقّي على الفاتورة {outstanding} د.ل."
+    elif paid_after <= 0:
+        msg = (
+            f"حُدِّث الإجمالي إلى {new_total} د.ل — بلا مدفوع؛ "
+            f"المتبقّي للمورد {new_total} د.ل."
+        )
+    elif outstanding > 0:
+        msg = (
+            f"حُدِّث الإجمالي إلى {new_total} د.ل — المدفوع {paid_after} د.ل "
+            f"كما هو؛ المتبقّي {outstanding} د.ل."
+        )
+    else:
+        msg = (
+            f"حُدِّث الإجمالي إلى {new_total} د.ل — الفاتورة مسدّدة بالكامل "
+            f"({paid_after} د.ل)."
+        )
+
+    return PurchasePaymentSyncResult(
+        old_total=old_total,
+        new_total=new_total,
+        paid_before=paid_before,
+        paid_after=paid_after,
+        refunded_total=refunded_total,
+        refund_lines=refund_lines,
+        message_ar=msg,
+    )
+
+
+def _repost_purchase_gl_after_edit(
+    db: Session,
+    purchase: Purchase,
+    *,
+    pm: PaymentMethod,
+    user_id: int | None,
+) -> None:
+    """عكس قيود الشراء/السداد القديمة وإعادة ترحيلها بالمبالغ الجديدة."""
+    from modules.gl.posting import (
+        post_inventory_purchase_shadow_safe,
+        post_purchase_payment_shadow_safe,
+    )
+    from modules.gl.reversal import reverse_by_idempotency_key
+
+    reverse_by_idempotency_key(
+        db,
+        f"purchase:inventory:{purchase.id}",
+        description_suffix=" — تعديل فاتورة شراء",
+        created_by_id=user_id,
+        ignore_cutover=True,
+    )
+    payments = list(purchase.payments or [])
+    for pp in payments:
+        reverse_by_idempotency_key(
+            db,
+            f"purchase_payment:{pp.id}",
+            description_suffix=" — تعديل فاتورة شراء",
+            created_by_id=user_id,
+            ignore_cutover=True,
+        )
+
+    post_inventory_purchase_shadow_safe(db, purchase)
+    if is_supplier_credit_payment_method(pm):
         return
-    if len(payments) > 1:
-        raise PurchaseEditError(
-            "الفاتورة لها أكثر من دفعة — لا يمكن تعديل طريقة الدفع تلقائياً. "
-            "عدّل الإجمالي فقط أو راجع المحاسبة."
-        )
-    paid_single = Decimal(str(payments[0].amount or 0)).quantize(Decimal("0.001"))
-    if paid_single != old_total.quantize(Decimal("0.001")):
-        raise PurchaseEditError(
-            "مبلغ الدفع لا يطابق إجمالي الفاتورة — لا يمكن تعديلها تلقائياً."
-        )
-    payments[0].amount = new_total
-    payments[0].payment_method_id = payment_method_id
-    db.flush()
+    for pp in payments:
+        post_purchase_payment_shadow_safe(db, pp)
 
 
 def edit_inventory_purchase(
@@ -466,7 +600,7 @@ def edit_inventory_purchase(
     supplier_invoice_ref: str | None = None,
     invoice_image_filename: str | None = None,
     remove_invoice_image: bool = False,
-) -> Purchase:
+) -> tuple[Purchase, PurchasePaymentSyncResult]:
     from modules.inventory.service import WarehouseError, get_main_warehouse, resolve_warehouse_id
 
     purchase = get_editable_inventory_purchase(db, purchase_id)
@@ -476,7 +610,7 @@ def edit_inventory_purchase(
     old_qty = _qty_by_product_from_purchase_lines(old_lines)
 
     try:
-        pm = assert_main_treasury_or_supplier_credit(db, payment_method_id)
+        pm = assert_purchase_term_payment_method(db, payment_method_id)
     except PaymentsError as exc:
         raise PurchaseEditError(str(exc)) from exc
 
@@ -502,6 +636,27 @@ def edit_inventory_purchase(
         purchase.invoice_image_filename = None
     elif invoice_image_filename:
         purchase.invoice_image_filename = invoice_image_filename
+
+    from modules.payments.purchase_integrity import (
+        assert_invoice_image_required,
+        assert_unique_supplier_invoice_ref,
+    )
+    from modules.payments.service import PaymentsError
+
+    try:
+        assert_unique_supplier_invoice_ref(
+            db,
+            supplier=purchase.supplier,
+            supplier_invoice_ref=purchase.supplier_invoice_ref,
+            exclude_purchase_id=int(purchase.id),
+        )
+        assert_invoice_image_required(
+            db,
+            amount=Decimal(str(new_total)),
+            invoice_image_filename=purchase.invoice_image_filename,
+        )
+    except PaymentsError as exc:
+        raise PurchaseEditError(str(exc)) from exc
 
     if warehouse_changed:
         # نقل بين مخازن: عكس القديم كاملاً ثم إدخال الجديد في المخزن الجديد.
@@ -551,7 +706,7 @@ def edit_inventory_purchase(
             user_id=user_id,
         )
 
-    _sync_payment_after_edit(
+    sync = _sync_payment_after_edit(
         db,
         purchase,
         old_total=old_total,
@@ -560,7 +715,10 @@ def edit_inventory_purchase(
         pm=pm,
     )
 
-    from modules.gl.posting import post_inventory_purchase_shadow_safe
-
-    post_inventory_purchase_shadow_safe(db, purchase)
-    return purchase
+    # ثبّت الإجمالي/الدفعات ثم أعد تحميل علاقة الدفعات قبل إعادة ترحيل GL
+    db.flush()
+    db.expire(purchase, ["payments"])
+    _repost_purchase_gl_after_edit(
+        db, purchase, pm=pm, user_id=user_id
+    )
+    return purchase, sync

@@ -22,6 +22,7 @@ HOTEL_OPERATING_ACCOUNTS: tuple[tuple[str, str, GlAccountType, str | None], ...]
     ("3500", "حقوق الملكية — فندق", GlAccountType.EQUITY, None),
     ("3510", "حساب المالك — فندق", GlAccountType.EQUITY, "3500"),
     ("4500", "الإيرادات — فندق", GlAccountType.REVENUE, None),
+    ("4510", "إيرادات المغسلة", GlAccountType.REVENUE, "4500"),
     ("4520", "مرتجعات — فندق", GlAccountType.REVENUE, "4500"),
     ("5500", "المصروفات — فندق", GlAccountType.EXPENSE, None),
     ("5510", "تكلفة المبيعات — فندق", GlAccountType.EXPENSE, "5500"),
@@ -31,7 +32,9 @@ HOTEL_OPERATING_ACCOUNTS: tuple[tuple[str, str, GlAccountType, str | None], ...]
     ("5523", "نقل وتوصيل — فندق", GlAccountType.EXPENSE, "5520"),
     ("5524", "صيانة — فندق", GlAccountType.EXPENSE, "5520"),
     ("5525", "مستلزمات ومشتريات — فندق", GlAccountType.EXPENSE, "5520"),
+    ("5526", "مصروفات المغسلة", GlAccountType.EXPENSE, "5520"),
     ("5530", "مصروفات الرواتب — فندق", GlAccountType.EXPENSE, "5500"),
+    ("5531", "رواتب المغسلة", GlAccountType.EXPENSE, "5530"),
     ("5540", "مصروف إهلاك — فندق", GlAccountType.EXPENSE, "5500"),
 )
 

@@ -15,6 +15,7 @@
   {% endif %}
   {% if p('inventory:receive') %}
   · <a href="/inventory/transfers/inbox">استلام الصرف</a>
+  · <a href="/inventory/integrity">انحرافات اليوم</a>
   {% endif %}
 </p>
 
@@ -33,6 +34,8 @@
 <div class="alert">المنتجات المركّبة لا يمكن تعديل رصيدها يدوياً.</div>
 {% elif err == 'sale_via_pos' %}
 <div class="alert">حركات البيع تُسجَّل تلقائياً من نقطة البيع.</div>
+{% elif err == 'purchase_via_invoice' %}
+<div class="alert">إدخال المخزون يتم فقط عبر <a href="/admin/purchases/new">فاتورة شراء</a> — لا يُسمح بشراء وهمي من هنا.</div>
 {% elif err == 'stock' %}
 <div class="alert">تعذّر تسجيل الحركة (تحقّق من توفّر الرصيد).</div>
 {% elif err == 'type' %}
@@ -57,14 +60,46 @@
 {% endif %}
 
 {% if low_stock %}
-<div class="alert" style="display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;justify-content:space-between">
-  <div>
-    <strong>تنبيه نفاد — {{ current_warehouse.name_ar }}:</strong>
-    {% for p, q in low_stock %}
-    <span>{{ p.name_ar }} ({{ pos_qty_plain(q) }}){% if not loop.last %} — {% endif %}</span>
-    {% endfor %}
+<div class="card" style="border-color:#fdba74;background:#fff7ed;padding:0.85rem 1rem">
+  <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin:0 0 0.65rem">
+    <div>
+      <strong style="color:#9a3412">تنبيه نفاد — {{ current_warehouse.name_ar }}</strong>
+      <span class="muted" style="margin-inline-start:0.4rem">{{ low_stock|length }} صنف</span>
+    </div>
+    <div class="row" style="gap:0.4rem;margin:0;flex-wrap:wrap">
+      <a class="btn" href="/inventory/low-stock/export.xlsx?w={{ warehouse_id }}">⬇ Excel</a>
+      <a class="btn" href="/inventory/low-stock/export.csv?w={{ warehouse_id }}">⬇ CSV</a>
+      <a class="btn" href="/inventory/low-stock/print?warehouse_id={{ warehouse_id }}" target="_blank">🖨 طباعة</a>
+    </div>
   </div>
-  <a class="btn" href="/inventory/low-stock/print?warehouse_id={{ warehouse_id }}" target="_blank">🖨 طباعة / مشاركة القائمة</a>
+  <div style="max-height:22rem;overflow:auto;border:1px solid #fed7aa;border-radius:8px;background:#fff">
+    <table style="margin:0;width:100%">
+      <thead>
+        <tr>
+          <th style="width:2.5rem">#</th>
+          <th>الصنف</th>
+          <th style="width:7rem">المتاح</th>
+          <th style="width:7rem">حد التنبيه</th>
+          <th style="width:5rem">الوحدة</th>
+          <th style="width:5rem">الحالة</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p, q in low_stock %}
+        <tr>
+          <td class="muted">{{ loop.index }}</td>
+          <td>
+            <a href="/inventory/products/{{ p.id }}?w={{ warehouse_id }}">{{ p.name_ar }}</a>
+          </td>
+          <td dir="ltr" style="text-align:right;font-weight:700;color:{% if q < 0 %}#b91c1c{% else %}#c2410c{% endif %}">{{ pos_qty(q) }}</td>
+          <td dir="ltr" style="text-align:right">{{ pos_qty(p.reorder_level) }}</td>
+          <td>{{ p.unit }}</td>
+          <td>{% if q < 0 %}<span style="color:#b91c1c;font-weight:700">سالب</span>{% else %}<span style="color:#c2410c">منخفض</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endif %}
 
@@ -92,10 +127,11 @@
     <div style="max-width: 28rem">{% include "_inventory_movement_combobox.html" %}</div>
     <label for="movement_type">نوع الحركة</label>
     <select id="movement_type" name="movement_type" required>
-      <option value="PURCHASE">شراء / إدخال (+)</option>
-      <option value="ADJUSTMENT">تسوية (يمكن سالباً أو موجباً)</option>
-      <option value="ONLINE_SYNC">مزامنة أونلاين</option>
+      <option value="ADJUSTMENT">تسوية يدوية (موجب أو سالب)</option>
     </select>
+    <p class="muted" style="margin:0.35rem 0 0;font-size:0.82rem">
+      إدخال البضاعة يكون فقط من <a href="/admin/purchases/new">فاتورة شراء</a> — الهدر والجرد من صفحة تتبع الصنف.
+    </p>
     <label for="quantity">الكمية</label>
     <input id="quantity" name="quantity" required value="0" />
     <label for="note">ملاحظة</label>

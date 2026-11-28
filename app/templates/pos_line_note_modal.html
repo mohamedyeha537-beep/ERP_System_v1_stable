@@ -5,6 +5,7 @@
   <p id="pos-line-modal-product" style="margin:0 0 0.65rem;font-weight:700;color:#1d4ed8"></p>
   <form id="pos-line-add-form" method="post" action="/pos/add-line"
         hx-post="/pos/add-line" hx-target="#pos-sidebar-live" hx-swap="innerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
     <input type="hidden" name="product_id" id="pos-line-product-id" value="" />
     <input type="hidden" name="quantity" value="1" />
     <input type="hidden" name="line_id" id="pos-line-edit-id" value="" />

@@ -639,6 +639,42 @@ def reports_hotel_bookings(
     return templates.TemplateResponse("reports_hotel_bookings.html", ctx)
 
 
+@router.get("/laundry", response_class=HTMLResponse)
+def reports_laundry(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+    period: str = Query("month"),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+):
+    """تقرير أرباح/مصروفات المغسلة ضمن التقارير العامة."""
+    from modules.hotel.laundry_pnl import build_laundry_pnl_report
+    from modules.platform.business_domain import domain_label, reports_show_hotel_sections
+
+    if not reports_show_hotel_sections(user, request.session):
+        return RedirectResponse("/reports?period=month", status_code=302)
+
+    period, s, e = _resolve_period(period, start, end)
+    date_from = s.date() if hasattr(s, "date") else s
+    date_to = e.date() if hasattr(e, "date") else e
+    report = build_laundry_pnl_report(db, date_from=date_from, date_to=date_to)
+    domain = _finance_domain_filter(request, user)
+    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx.update(
+        {
+            "report": report,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "preset": period if period in ("week", "month") else "",
+            "finance_domain_filter": domain,
+            "domain_label": domain_label(domain) if domain else "الكل",
+            "reports_mode": True,
+        }
+    )
+    return templates.TemplateResponse("hotel/laundry_report.html", ctx)
+
+
 @router.get("/hotel-balances", response_class=HTMLResponse)
 def reports_hotel_balances(
     request: Request,
@@ -956,6 +992,28 @@ def reports_purchases(
     return templates.TemplateResponse("reports_purchases.html", ctx)
 
 
+def _expense_wallet_label(db, item) -> str:
+    return _wallet_csv_label(db, getattr(item, "method", None))
+
+
+def _load_expense_report(db, s, e, domain, query: str | None):
+    from modules.reporting.expense_search import (
+        expense_rollups,
+        filter_expenses,
+        normalize_expense_query,
+    )
+    from modules.reporting.queries import PurchasesSummary
+
+    q = normalize_expense_query(query)
+    items = list_purchases(db, s, e, kind=PurchaseKind.EXPENSE, domain=domain)
+    if not q:
+        return items, q, None
+    label_of = lambda item: _expense_wallet_label(db, item)  # noqa: E731
+    filtered = filter_expenses(items, q, label_of)
+    count, total, by_cat, by_pm = expense_rollups(filtered, label_of)
+    return filtered, q, (PurchasesSummary(count=count, total=total), by_cat, by_pm)
+
+
 @router.get("/expenses", response_class=HTMLResponse)
 def reports_expenses(
     request: Request,
@@ -964,17 +1022,21 @@ def reports_expenses(
     period: str = Query("month"),
     start: str | None = Query(None),
     end: str | None = Query(None),
+    q: str | None = Query(None),
 ):
     period, s, e = _resolve_period(period, start, end)
     domain = _finance_domain_filter(request, user)
     from modules.platform.business_domain import domain_label
 
-    summary = report_queries.expenses_summary(db, s, e, domain=domain)
-    by_pm = report_queries.purchases_by_payment_method(
-        db, s, e, kind=PurchaseKind.EXPENSE, domain=domain
-    )
-    by_cat = report_queries.expenses_by_category(db, s, e, domain=domain)
-    items = list_purchases(db, s, e, kind=PurchaseKind.EXPENSE, domain=domain)
+    items, query, filtered = _load_expense_report(db, s, e, domain, q)
+    if filtered is None:
+        summary = report_queries.expenses_summary(db, s, e, domain=domain)
+        by_pm = report_queries.purchases_by_payment_method(
+            db, s, e, kind=PurchaseKind.EXPENSE, domain=domain
+        )
+        by_cat = report_queries.expenses_by_category(db, s, e, domain=domain)
+    else:
+        summary, by_cat, by_pm = filtered
     ctx = _common_ctx(request, period, s, e, start, end)
     ctx.update(
         {
@@ -982,6 +1044,7 @@ def reports_expenses(
             "by_pm": by_pm,
             "by_cat": by_cat,
             "items": items,
+            "q": query,
             "finance_domain_filter": domain,
             "domain_label": domain_label(domain) if domain else "الكل",
         }
@@ -1346,7 +1409,11 @@ def reports_financial_operational(
         for pm in db.scalars(
             select(PaymentMethod).order_by(PaymentMethod.sort_order, PaymentMethod.id)
         ).all()
-        if payment_method_visible_for_domain(pm.business_domain, filter_domain=domain)
+        if payment_method_visible_for_domain(
+            pm.business_domain,
+            filter_domain=domain,
+            pm_name=pm.name_ar,
+        )
     ]
     customers = (
         list(db.scalars(select(Customer).order_by(Customer.phone).limit(500)).all())
@@ -1963,7 +2030,7 @@ def export_hotel_bookings_csv(
         "حالة الدفع",
         "القيمة المالية",
         "استحقاق الإقامة",
-        "المدفوع",
+        "مدفوع (كل الوسائل)",
         "المتبقي",
     ]
     rows: list[list] = [
@@ -1974,7 +2041,10 @@ def export_hotel_bookings_csv(
         ["إجمالي الليالي", summary.nights_total],
         ["القيمة المالية", summary.folio_total],
         ["إجمالي استحقاق الإقامة", summary.accommodation_total],
-        ["إجمالي المدفوع", summary.paid_total],
+        ["إجمالي المدفوع (كل الوسائل)", summary.paid_total],
+        ["منها كاش", summary.paid_cash],
+        ["منها مصرف", summary.paid_bank],
+        ["منها محفظة/شركات", summary.paid_other],
         ["إجمالي المتبقي", summary.balance_total],
         ["مسكّن حالياً", summary.checked_in_count],
         ["مغادر", summary.checked_out_count],
@@ -2353,30 +2423,36 @@ def export_expenses_csv(
     period: str = Query("month"),
     start: str | None = Query(None),
     end: str | None = Query(None),
+    q: str | None = Query(None),
 ):
     period, s, e = _resolve_period(period, start, end)
     domain = _finance_domain_filter(request, user)
-    items = list_purchases(db, s, e, kind=PurchaseKind.EXPENSE, domain=domain)
+    items, query, _filtered = _load_expense_report(db, s, e, domain, q)
     headers = [
+        "الرقم",
         "التاريخ",
-        "التصنيف",
-        "أسلوب الدفع",
         "المبلغ",
+        "التصنيف",
+        "الجهة",
+        "المحفظة",
         "ملاحظة",
     ]
     rows = [
         [
-            p.created_at,
-            p.expense_category or "—",
-            _wallet_csv_label(db, p.method),
+            p.id,
+            format_local_dt(p.created_at, "%Y-%m-%d %H:%M") if p.created_at else "",
             p.amount,
+            p.expense_category or "—",
+            p.supplier or "",
+            _expense_wallet_label(db, p),
             p.note or "",
         ]
         for p in items
     ]
-    return csv_response(
-        f"expenses-{_period_tag(period, s, e)}", headers, rows
-    )
+    tag = _period_tag(period, s, e)
+    if query:
+        tag = f"{tag}-search"
+    return csv_response(f"expenses-{tag}", headers, rows)
 
 
 @router.get("/export/assets.csv")
@@ -2611,11 +2687,13 @@ def reports_shifts_export_csv(
         "فتح",
         "إغلاق",
         "عدد الفواتير",
+        "وجبات الإفطار (تكلفة فندق)",
+        "وجبات على حساب الشقق",
+        "كاش معدود",
+        "مصرف معدود",
         "إجمالي المبيعات",
         "كاش متوقع",
         "مصرف متوقع",
-        "كاش معدود",
-        "مصرف معدود",
         "فرق كاش",
         "فرق مصرف",
         "عجز",

@@ -104,77 +104,37 @@ def build_robots_txt(db: Session) -> str:
 
 
 def _shop_indexable(db: Session) -> bool:
-    shop = get_surface_admin_config(db, SURFACE_RESTAURANT_SHOP)
-    return not (shop.get("robots") or "").startswith("noindex")
+    from modules.seo.page_registry import shop_indexable
+
+    return shop_indexable(db)
 
 
 def _hotel_indexable(db: Session) -> bool:
-    hotel = get_surface_admin_config(db, SURFACE_HOTEL_PORTAL)
-    return not (hotel.get("robots") or "").startswith("noindex")
+    from modules.seo.page_registry import hotel_indexable
+
+    return hotel_indexable(db)
 
 
 def _sitemap_urls(db: Session) -> list[tuple[str, str]]:
-    """صفحات عامة قابلة للفهرسة فقط — بدون login/admin/API."""
-    base = public_base_url(db)
-    today = date.today().isoformat()
-    urls: list[tuple[str, str]] = []
-    if _shop_indexable(db):
-        for path in ("/shop", "/offers", "/about"):
-            urls.append((_abs(base, path), today))
-    if _hotel_indexable(db):
-        for path in ("/suites", "/stay"):
-            urls.append((_abs(base, path), today))
-        urls.extend(_room_urls(db, base, today))
-    # إزالة التكرار مع الإبقاء على أول ظهور
-    seen: set[str] = set()
-    deduped: list[tuple[str, str]] = []
-    for loc, lastmod in urls:
-        if not loc.startswith("http") or loc in seen:
-            continue
-        seen.add(loc)
-        deduped.append((loc, lastmod))
-    return deduped
+    """صفحات عامة قابلة للفهرسة فقط — بدون login/admin/API.
+
+    العضوية تُفوَّض إلى page_registry مع الحفاظ الحرفي على القواعد السابقة.
+    """
+    from modules.seo.page_registry import main_sitemap_url_pairs
+
+    return main_sitemap_url_pairs(db)
 
 
 def _room_urls(db: Session, base: str, today: str) -> list[tuple[str, str]]:
-    urls: list[tuple[str, str]] = []
-    try:
-        from modules.hotel.store_service import list_store_rooms, store_enabled
+    from modules.seo.page_registry import room_sitemap_url_pairs
 
-        if store_enabled(db):
-            for card in list_store_rooms(db):
-                room = getattr(card, "room", None)
-                rid = getattr(room, "id", None) if room is not None else None
-                if rid is None:
-                    continue
-                if hasattr(room, "seo_indexable") and room.seo_indexable is False:
-                    continue
-                urls.append((_abs(base, f"/suites/room/{int(rid)}"), today))
-    except Exception:  # noqa: BLE001
-        pass
-    return urls
+    return room_sitemap_url_pairs(db, base=base, today=today)
 
 
 def _product_urls(db: Session, base: str, today: str) -> list[tuple[str, str]]:
-    urls: list[tuple[str, str]] = []
-    if not _shop_indexable(db):
-        return urls
-    try:
-        from modules.catalog.models import Product
+    from modules.seo.page_registry import product_sitemap_url_pairs
 
-        products = db.scalars(
-            select(Product).where(
-                Product.is_active.is_(True),
-                Product.show_in_shop.is_(True),
-            )
-        ).all()
-        for p in products:
-            if hasattr(p, "seo_indexable") and p.seo_indexable is False:
-                continue
-            urls.append((_abs(base, f"/shop?product={p.id}"), today))
-    except Exception:  # noqa: BLE001
-        pass
-    return urls
+    return product_sitemap_url_pairs(db, base=base, today=today)
 
 
 def _image_urls(db: Session, base: str, today: str) -> list[tuple[str, str, str]]:

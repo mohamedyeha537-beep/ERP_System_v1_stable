@@ -21,6 +21,7 @@
       </svg>
       فاتورة شراء جديدة
     </a>
+    <a class="btn" href="/admin/purchase-orders">أوامر الشراء</a>
     {% if pos_perm(request)('purchases:manage') %}
     <a class="btn" href="/admin/assets">الأصول</a>
     <a class="btn" href="/admin/consumables">الاستهلاكات</a>
@@ -234,8 +235,9 @@
             {% if not row.is_cost_reference %}
             <a class="btn btn-primary" href="/admin/purchases/{{ p.id }}/edit" style="padding: 0.2rem 0.5rem; font-size: 0.85rem">تعديل</a>
             {% endif %}
-            <form method="post" action="/admin/purchases/{{ p.id }}/delete" onsubmit="return confirm('حذف هذه الفاتورة؟');" style="margin: 0">
-              <button type="submit" class="btn btn-danger" style="padding: 0.2rem 0.5rem; font-size: 0.85rem">حذف</button>
+            <form method="post" action="/admin/purchases/{{ p.id }}/delete" class="purchase-delete-form" style="margin: 0; display: flex; gap: 0.25rem; align-items: center">
+              <input type="hidden" name="stock_action" value="reverse" />
+              <button type="submit" class="btn btn-danger" style="padding: 0.2rem 0.5rem; font-size: 0.85rem" title="يحذف الفاتورة ويعكس المخزون">حذف</button>
             </form>
           </div>
         </td>
@@ -248,4 +250,13 @@
   {% endif %}
 </div>
 <script src="/static/searchable_combobox.js?v=1"></script>
+<script>
+(function () {
+  document.querySelectorAll(".purchase-delete-form").forEach(function (form) {
+    form.addEventListener("submit", function (e) {
+      if (!confirm("حذف الفاتورة وخصم كل بنودها من المخزون؟")) e.preventDefault();
+    });
+  });
+})();
+</script>
 {% endblock %}

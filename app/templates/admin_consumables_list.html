@@ -2,23 +2,26 @@
 {% block title %}أدوات واستهلاكات{% endblock %}
 {% block body %}
 <div class="row" style="justify-content: space-between; align-items: center">
-  <h1 style="margin: 0">{% if finance_domain_filter and finance_domain_filter.value == 'hotel' %}مستهلكات الفندق{% else %}أدوات واستهلاكات{% endif %}</h1>
+  <h1 style="margin: 0">{% if finance_domain_filter and finance_domain_filter.value == 'hotel' %}مشتريات المستهلكات — الفندق{% else %}مشتريات المستهلكات{% endif %}</h1>
   <div class="row" style="gap: 0.5rem">
-    <a class="btn btn-primary" href="/admin/consumables/new">+ فاتورة استهلاك</a>
-    <a class="btn" href="/admin/consumable-categories">تصنيفات الاستهلاك</a>
-    <a class="btn" href="/admin/assets">الأصول</a>
-    <a class="btn" href="/admin/purchases">فواتير الشراء</a>
+    <a class="btn btn-primary" href="/admin/consumables/new">+ فاتورة مستهلكات</a>
+    <a class="btn" href="/admin/consumable-categories">تصنيفات المستهلكات</a>
+    <a class="btn" href="/admin/expenses" style="background:#fff7ed;border-color:#fdba74;color:#9a3412">مصروفات (صيانة…) ←</a>
+    <a class="btn" href="/admin/purchases">فواتير المشتريات</a>
   </div>
 </div>
 
-<p class="muted">
-  {% if finance_domain_filter and finance_domain_filter.value == 'hotel' %}
-  فراش، مواد تنظيف، ومستلزمات الغرف والشقق — تُخصم كاملةً في شهر الشراء (مجال: {{ domain_label }}).
-  {% else %}
-  مناديل، منظفات، أدوات مكتبية، ومستلزمات تُستهلك داخلياً — تُخصم كاملةً في شهر الشراء (بدون إهلاك).
-  {% if domain_label is defined and domain_label %} · المجال: {{ domain_label }}{% endif %}
-  {% endif %}
-</p>
+<div class="card" style="margin:0.75rem 0;border-color:#86efac;background:#f0fdf4">
+  <p style="margin:0;line-height:1.55;font-size:0.92rem">
+    <strong>هذا القسم للمشتريات التي تُستهلك:</strong> مناديل، منظفات، معطرات، مواد تنظيف، مستلزمات غرف.
+    <br />
+    <strong style="color:#9a3412">ليس للصيانة أو أجرة فني أو خدمات</strong> —
+    سجّل تلك من
+    <a href="/admin/expenses" style="font-weight:800;color:#9a3412">صفحة المصروفات</a>
+    أو من
+    <a href="/admin/hotel/shift#hotel-shift-expense" style="font-weight:800;color:#9a3412">مصروف جلسة الاستقبال</a>.
+  </p>
+</div>
 
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
 {% if saved %}

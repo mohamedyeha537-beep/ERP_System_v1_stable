@@ -413,16 +413,19 @@ def _make_backup_mysql(target_dir: Path) -> Path:
             try:
                 subprocess.run(cmd, check=True, capture_output=True, text=True)
             except FileNotFoundError as exc:
+                dst.unlink(missing_ok=True)
                 raise RuntimeError(
                     "أداة mysqldump غير موجودة. ثبّت MySQL client أو عيّن MYSQL_BIN / MYSQLDUMP_PATH."
                 ) from exc
             except subprocess.CalledProcessError as exc:
+                dst.unlink(missing_ok=True)
                 detail = (exc.stderr or exc.stdout or str(exc)).strip()
                 if "gtid" in detail.lower() or "set-gtid-purged" in detail.lower():
                     cmd = [c for c in cmd if c != "--set-gtid-purged=OFF"]
                     try:
                         subprocess.run(cmd, check=True, capture_output=True, text=True)
                     except subprocess.CalledProcessError as exc2:
+                        dst.unlink(missing_ok=True)
                         detail2 = (exc2.stderr or exc2.stdout or str(exc2)).strip()
                         raise RuntimeError(f"فشل mysqldump: {detail2}") from exc2
                 else:
@@ -1032,6 +1035,185 @@ def clear_notifications(db: Session) -> dict[str, int]:
     """تصفير الإشعارات فقط — دون مسح العملاء أو الحركات."""
     counts: dict[str, int] = {}
     _clear_notifications(db, counts)
+    db.commit()
+    return counts
+
+
+def clear_room_settlements(
+    db: Session,
+    *,
+    user_id: int | None = None,
+    restore_inventory: bool = True,
+) -> dict[str, int]:
+    """تصفير قائمة تسوية وجبات الشقق — دون مسح الحجوزات أو العملاء."""
+    from modules.hotel.room_charge_admin import clear_all_open_room_settlements
+
+    counts = clear_all_open_room_settlements(
+        db, user_id=user_id, restore_inventory=restore_inventory
+    )
+    db.commit()
+    return counts
+
+
+def clear_inventory_balances(db: Session) -> dict[str, int]:
+    """تصفير أرصدة المخزون فقط — دون مسح المبيعات أو الحجوزات أو الأصناف."""
+    counts: dict[str, int] = {}
+    if _table_exists(db, "stock_balances"):
+        try:
+            r = db.execute(text("UPDATE stock_balances SET quantity = 0"))
+            counts["stock_balances_zeroed"] = int(r.rowcount or 0)
+        except Exception:
+            counts["stock_balances_zeroed"] = 0
+    if _table_exists(db, "products"):
+        try:
+            r = db.execute(text("UPDATE products SET stock_quantity = 0"))
+            counts["products_stock_zeroed"] = int(r.rowcount or 0)
+        except Exception:
+            counts["products_stock_zeroed"] = 0
+    if _table_exists(db, "inventory_lots"):
+        try:
+            r = db.execute(text("UPDATE inventory_lots SET qty_remaining = 0"))
+            counts["inventory_lots_zeroed"] = int(r.rowcount or 0)
+        except Exception:
+            counts["inventory_lots_zeroed"] = 0
+    if _table_exists(db, "stock_movements"):
+        counts["stock_movements"] = _safe_delete(db, "DELETE FROM stock_movements")
+    db.commit()
+    return counts
+
+
+def _purchase_ids_inventory_expense(db: Session) -> list[int]:
+    if not _table_exists(db, "purchases"):
+        return []
+    try:
+        rows = db.execute(
+            text("SELECT id FROM purchases WHERE kind IN ('INVENTORY','EXPENSE')")
+        ).fetchall()
+        return [int(r[0]) for r in rows]
+    except Exception:
+        return []
+
+
+def _delete_by_purchase_ids(db: Session, table: str, ids: list[int]) -> int:
+    """حذف صفوف مرتبطة بمشتريات محددة (آمن لـ MySQL بدون subquery في DELETE)."""
+    if not ids or not _table_exists(db, table):
+        return 0
+    total = 0
+    chunk = 500
+    for i in range(0, len(ids), chunk):
+        part = ids[i : i + chunk]
+        placeholders = ", ".join(str(int(x)) for x in part)
+        total += _safe_delete(
+            db, f"DELETE FROM {table} WHERE purchase_id IN ({placeholders})"
+        )
+    return total
+
+
+def _zero_stock_balances(db: Session, counts: dict[str, int]) -> None:
+    if _table_exists(db, "stock_movements"):
+        counts["stock_movements"] = _safe_delete(db, "DELETE FROM stock_movements")
+    if _table_exists(db, "stock_balances"):
+        try:
+            r = db.execute(text("UPDATE stock_balances SET quantity = 0"))
+            counts["stock_balances_zeroed"] = int(r.rowcount or 0)
+        except Exception:
+            counts["stock_balances_zeroed"] = 0
+    if _table_exists(db, "products"):
+        try:
+            r = db.execute(text("UPDATE products SET stock_quantity = 0"))
+            counts["products_stock_zeroed"] = int(r.rowcount or 0)
+        except Exception:
+            counts["products_stock_zeroed"] = 0
+    if _table_exists(db, "inventory_lots"):
+        try:
+            r = db.execute(text("UPDATE inventory_lots SET qty_remaining = 0"))
+            counts["inventory_lots_zeroed"] = int(r.rowcount or 0)
+        except Exception:
+            counts["inventory_lots_zeroed"] = 0
+
+
+def clear_inventory_and_purchases(db: Session) -> dict[str, int]:
+    """مستوى مطعم ٢: تصفير المخزون + حذف فواتير الشراء/المصروف (بدون مبيعات أو جلسات).
+
+    يُبقي: المبيعات، ورديات الكاشير، الحجوزات، الأصناف، العملاء، المستخدمين.
+    يحذف: فواتير شراء المخزون والمصروفات ومدفوعاتها، حركات/أرصدة المخزون.
+    لا يمس فواتير الأصول الثابتة (ASSET).
+    """
+    counts: dict[str, int] = {}
+    purchase_ids = _purchase_ids_inventory_expense(db)
+    counts["purchase_payments"] = _delete_by_purchase_ids(db, "purchase_payments", purchase_ids)
+    counts["purchase_lines"] = _delete_by_purchase_ids(db, "purchase_lines", purchase_ids)
+    counts["purchases"] = 0
+    if purchase_ids:
+        chunk = 500
+        for i in range(0, len(purchase_ids), chunk):
+            part = purchase_ids[i : i + chunk]
+            placeholders = ", ".join(str(int(x)) for x in part)
+            counts["purchases"] += _safe_delete(
+                db, f"DELETE FROM purchases WHERE id IN ({placeholders})"
+            )
+
+    _zero_stock_balances(db, counts)
+    db.commit()
+    return counts
+
+
+def clear_restaurant_sales_purchases_inventory(db: Session) -> dict[str, int]:
+    """مستوى مطعم ٣: مخزون + مشتريات + مبيعات المطعم + جلسات الكاشير.
+
+    لا يمس حجوزات الفندق ولا جلسات الاستقبال ولا العملاء ولا الأصناف.
+    """
+    counts: dict[str, int] = {}
+
+    # جلسات POS أولاً (قبل المبيعات إن وُجدت روابط)
+    _run_deletes(
+        db,
+        counts,
+        [
+            (
+                "hr_deduction_repayments_shift",
+                "DELETE FROM hr_deduction_repayments WHERE deduction_id IN "
+                "(SELECT id FROM hr_employee_deductions WHERE source_type = 'POS_SHIFT_SHORTAGE')",
+            ),
+            (
+                "hr_employee_deductions_shift",
+                "DELETE FROM hr_employee_deductions WHERE source_type = 'POS_SHIFT_SHORTAGE'",
+            ),
+            ("pos_shift_shortages", "DELETE FROM pos_shift_shortages"),
+            ("pos_shifts", "DELETE FROM pos_shifts"),
+        ],
+    )
+
+    _run_deletes(
+        db,
+        counts,
+        [
+            ("refund_payments", "DELETE FROM refund_payments"),
+            ("sale_return_lines", "DELETE FROM sale_return_lines"),
+            ("sale_returns", "DELETE FROM sale_returns"),
+            ("delivery_cash_settlements", "DELETE FROM delivery_cash_settlements"),
+            ("delivery_handoffs", "DELETE FROM delivery_handoffs"),
+            ("kitchen_tickets", "DELETE FROM kitchen_tickets"),
+            ("sale_payments", "DELETE FROM sale_payments"),
+            ("sale_lines", "DELETE FROM sale_lines"),
+            ("sales", "DELETE FROM sales"),
+        ],
+    )
+
+    purchase_ids = _purchase_ids_inventory_expense(db)
+    counts["purchase_payments"] = _delete_by_purchase_ids(db, "purchase_payments", purchase_ids)
+    counts["purchase_lines"] = _delete_by_purchase_ids(db, "purchase_lines", purchase_ids)
+    counts["purchases"] = 0
+    if purchase_ids:
+        chunk = 500
+        for i in range(0, len(purchase_ids), chunk):
+            part = purchase_ids[i : i + chunk]
+            placeholders = ", ".join(str(int(x)) for x in part)
+            counts["purchases"] += _safe_delete(
+                db, f"DELETE FROM purchases WHERE id IN ({placeholders})"
+            )
+
+    _zero_stock_balances(db, counts)
     db.commit()
     return counts
 

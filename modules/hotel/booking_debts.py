@@ -1,10 +1,10 @@
-"""ديون حجوزات الفندق — ترحيل عند المغادرة، تحصيل (كامل/جزئي)، ملاحظات وتذكير."""
+"""مستحقات حجوزات الفندق — ترحيل عند المغادرة، تحصيل (كامل/جزئي)، ملاحظات وتذكير."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from modules.hotel.booking_models import (
@@ -97,7 +97,7 @@ def debt_reminder_is_due(
 
 
 def list_debts_due_for_shift_followup(db: Session, *, as_of: date | None = None) -> list[HotelBookingDebt]:
-    """ديون مفتوحة حان موعد تذكيرها، أو بلا موعد (تذكير كل وردية)."""
+    """مستحقات مفتوحة حان موعد تذكيرها، أو بلا موعد (تذكير كل وردية)."""
     from app.datetime_local import now_local
 
     now = now_local() if as_of is None else as_of
@@ -127,9 +127,13 @@ def sync_open_debts_with_folio(
     *,
     user_id: int | None = None,
 ) -> int:
-    """يحدّث ديون المغادرة المفتوحة لتطابق متبقي الفوليو بعد سداد/خصم محفظة."""
-    from modules.hotel.folio import build_folio
+    """يحدّث مستحقات المغادرة المفتوحة لتطابق متبقي الفوليو بعد سداد/فصل وجبات."""
+    from modules.hotel.folio import build_folio, clear_folio_cache
 
+    try:
+        clear_folio_cache(db)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         folio_due = max(Decimal("0"), Decimal(str(build_folio(db, int(booking_id)).balance or 0)))
     except Exception:  # noqa: BLE001
@@ -150,21 +154,34 @@ def sync_open_debts_with_folio(
                 entity_id=debt.id,
                 action="collect",
                 new_value=str(rem),
-                reason="تصفير تلقائي بعد سداد/خصم رصيد المحفظة",
+                reason="تصفير تلقائي بعد سداد أو فصل فواتير من الحجز",
                 user_id=user_id,
             )
             changed += 1
-        elif rem > folio_due + Decimal("0.0005"):
+        elif abs(rem - folio_due) > Decimal("0.0005"):
+            # طابق الدين مع الفوليو صعوداً أو هبوطاً (فصل وجبات يقلّل المتبقي)
             debt.amount_remaining = folio_due
-            log_audit(
-                db,
-                entity_type="booking_debt",
-                entity_id=debt.id,
-                action="collect",
-                new_value=str((rem - folio_due).quantize(Decimal("0.001"))),
-                reason=f"تخفيض الدين ليطابق الفوليو — متبقي {folio_due}",
-                user_id=user_id,
-            )
+            if folio_due < rem:
+                log_audit(
+                    db,
+                    entity_type="booking_debt",
+                    entity_id=debt.id,
+                    action="collect",
+                    new_value=str((rem - folio_due).quantize(Decimal("0.001"))),
+                    reason=f"تخفيض المستحق ليطابق الفوليو — متبقي {folio_due}",
+                    user_id=user_id,
+                )
+            else:
+                log_audit(
+                    db,
+                    entity_type="booking_debt",
+                    entity_id=debt.id,
+                    action="update",
+                    old_value=str(rem),
+                    new_value=str(folio_due),
+                    reason=f"مواءمة المستحق مع الفوليو — متبقي {folio_due}",
+                    user_id=user_id,
+                )
             changed += 1
     if changed:
         try:
@@ -190,9 +207,10 @@ def create_checkout_debt(
 ) -> HotelBookingDebt:
     amt = Decimal(str(amount)).quantize(Decimal("0.001"))
     if amt <= 0:
-        raise BookingError("مبلغ الدين غير صالح.")
+        raise BookingError("مبلغ المستحق غير صالح.")
     # حد ائتمان الشركة يُفرض عند إنشاء حجز جديد — لا يُحبس النزيل في الشقة
     # عند المغادرة: يُرحَّل المتبقي إلى الذمم لتحرير الشقة والتحصيل لاحقاً.
+    # إن وُجد مستحق مفتوح (مثلاً من تسجيل الشركة عند الإنشاء) نحدّثه بدل رفض المغادرة.
     existing = db.scalar(
         select(HotelBookingDebt).where(
             HotelBookingDebt.booking_id == booking.id,
@@ -200,7 +218,40 @@ def create_checkout_debt(
         )
     )
     if existing is not None:
-        raise BookingError("يوجد دين مفتوح على هذا الحجز بالفعل.")
+        old_rem = debt_remaining(existing)
+        old_amt = Decimal(str(existing.amount or 0)).quantize(Decimal("0.001"))
+        if amt > old_amt:
+            existing.amount = amt
+        existing.amount_remaining = amt
+        note_clean = (note or "").strip()
+        if note_clean:
+            existing.reason = note_clean
+        if settlement_json:
+            existing.settlement_json = settlement_json
+        if reminder_at is not None:
+            existing.reminder_at = reminder_at
+            existing.reminder_time = (
+                normalize_reminder_time(reminder_time) if reminder_at else None
+            )
+        db.flush()
+        try:
+            from modules.hotel.nav_badges import invalidate_hotel_nav_badges
+
+            invalidate_hotel_nav_badges()
+        except Exception:
+            pass
+        if abs(old_rem - amt) > Decimal("0.0005"):
+            log_audit(
+                db,
+                entity_type="booking_debt",
+                entity_id=existing.id,
+                action="update",
+                old_value=str(old_rem),
+                new_value=str(amt),
+                reason=existing.reason or "مواءمة المستحق المفتوح مع متبقي المغادرة",
+                user_id=user_id,
+            )
+        return existing
     debt = HotelBookingDebt(
         booking_id=booking.id,
         amount=amt,
@@ -243,12 +294,12 @@ def collect_booking_debt(
 ) -> HotelBookingDebt:
     debt = db.get(HotelBookingDebt, debt_id)
     if debt is None:
-        raise BookingError("سجل الدين غير موجود.")
+        raise BookingError("سجل المستحق غير موجود.")
     if debt.status != HotelBookingDebtStatus.OPEN:
-        raise BookingError("هذا الدين ليس مفتوحاً.")
+        raise BookingError("هذا المستحق ليس مفتوحاً.")
     remaining = debt_remaining(debt)
     if remaining <= Decimal("0.0005"):
-        raise BookingError("لا يتبقى مبلغ على هذا الدين.")
+        raise BookingError("لا يتبقى مبلغ على هذا المستحق.")
     try:
         take = (
             Decimal(str(amount)).quantize(Decimal("0.001"))
@@ -270,7 +321,7 @@ def collect_booking_debt(
         is_deposit=False,
         user_id=user_id,
         note=(note or "").strip()
-        or f"تحصيل دين حجز #{debt.booking_id} ({take} من {remaining})",
+        or f"تحصيل مستحق حجز #{debt.booking_id} ({take} من {remaining})",
         allow_closed=True,
     )
     new_rem = (remaining - take).quantize(Decimal("0.001"))
@@ -314,9 +365,9 @@ def update_debt_followup(
 ) -> HotelBookingDebt:
     debt = db.get(HotelBookingDebt, debt_id)
     if debt is None:
-        raise BookingError("سجل الدين غير موجود.")
+        raise BookingError("سجل المستحق غير موجود.")
     if debt.status != HotelBookingDebtStatus.OPEN:
-        raise BookingError("يمكن تحديث الديون المفتوحة فقط.")
+        raise BookingError("يمكن تحديث المستحقات المفتوحة فقط.")
     note_s = (note or "").strip()
     if note_s:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
@@ -354,10 +405,10 @@ def write_off_booking_debt(
 ) -> HotelBookingDebt:
     debt = db.get(HotelBookingDebt, debt_id)
     if debt is None:
-        raise BookingError("سجل الدين غير موجود.")
+        raise BookingError("سجل المستحق غير موجود.")
     if debt.status != HotelBookingDebtStatus.OPEN:
-        raise BookingError("يمكن شطب الديون المفتوحة فقط.")
-    why = (reason or "").strip() or "شطب دين — عدم التسديد (خسارة)"
+        raise BookingError("يمكن شطب المستحقات المفتوحة فقط.")
+    why = (reason or "").strip() or "شطب مستحق — عدم التسديد (خسارة)"
     debt.status = HotelBookingDebtStatus.WRITTEN_OFF
     debt.written_off_at = datetime.now(timezone.utc)
     debt.written_off_by_id = user_id
@@ -382,6 +433,156 @@ def write_off_booking_debt(
     return debt
 
 
+def _apply_false_debt_folio_credit(
+    db: Session,
+    booking_id: int,
+    *,
+    amount: Decimal,
+    user_id: int | None,
+    reason: str,
+) -> None:
+    """يصفّر متبقي الفوليو ببند تصحيحي سالب — بدون قبض نقدي وبدون مصروف خسارة."""
+    from modules.hotel.booking_models import HotelBookingService
+    from modules.hotel.folio import booking_balance_due, clear_folio_cache
+
+    due = Decimal(str(booking_balance_due(db, int(booking_id)) or 0)).quantize(
+        Decimal("0.001")
+    )
+    credit = min(due, Decimal(str(amount or 0)).quantize(Decimal("0.001")))
+    if credit <= Decimal("0.0005"):
+        return
+    neg = (-credit).quantize(Decimal("0.001"))
+    svc = HotelBookingService(
+        booking_id=int(booking_id),
+        name_ar="تصحيح مديونية وهمية (خطأ تشغيلي)",
+        quantity=Decimal("1"),
+        unit_price=neg,
+        line_total=neg,
+        notes=(reason or "")[:400] or None,
+        added_by_id=user_id,
+        charged_to_guest=True,
+        service_code="DEBT_CORRECTION",
+        folio_side="GUEST",
+        company_amount=Decimal("0"),
+        guest_amount=neg,
+    )
+    db.add(svc)
+    db.flush()
+    try:
+        clear_folio_cache(db)
+    except Exception:
+        pass
+    from modules.hotel.booking_service import _recalc_payment_status
+
+    booking = db.get(HotelBooking, int(booking_id))
+    if booking is not None:
+        _recalc_payment_status(db, booking)
+
+
+def correct_false_booking_debt(
+    db: Session,
+    debt_id: int,
+    *,
+    reason: str | None,
+    user_id: int | None = None,
+) -> HotelBookingDebt:
+    """إعفاء مديونية وهمية (نسيت إقفال الحجز…) دون تسجيل خسارة على الربح.
+
+    يغلق سجل الذمم ويضيف بنداً تصحيحياً على الفوليو ليختفي المتبقي من المطالبات.
+    """
+    debt = db.get(HotelBookingDebt, debt_id)
+    if debt is None:
+        raise BookingError("سجل المستحق غير موجود.")
+    if debt.status != HotelBookingDebtStatus.OPEN:
+        raise BookingError("يمكن تصحيح المستحقات المفتوحة فقط.")
+    why = (reason or "").strip()
+    if len(why) < 4:
+        raise BookingError("اكتب سبب التصحيح (مثال: النزيل غادر ولا دين — خطأ عدم الإقفال).")
+
+    rem = debt_remaining(debt)
+    _apply_false_debt_folio_credit(
+        db,
+        int(debt.booking_id),
+        amount=rem if rem > 0 else Decimal(str(debt.amount or 0)),
+        user_id=user_id,
+        reason=why,
+    )
+
+    debt.status = HotelBookingDebtStatus.CORRECTED
+    debt.written_off_at = datetime.now(timezone.utc)
+    debt.written_off_by_id = user_id
+    debt.write_off_reason = f"تصحيح بدون خسارة: {why}"
+    debt.amount_remaining = Decimal("0")
+    log_audit(
+        db,
+        entity_type="booking_debt",
+        entity_id=debt.id,
+        action="debt_corrected",
+        new_value=str(debt.amount),
+        reason=why,
+        user_id=user_id,
+    )
+    db.flush()
+    try:
+        from modules.hotel.nav_badges import invalidate_hotel_nav_badges
+
+        invalidate_hotel_nav_badges()
+    except Exception:
+        pass
+    return debt
+
+
+def correct_false_booking_balance(
+    db: Session,
+    booking_id: int,
+    *,
+    reason: str | None,
+    user_id: int | None = None,
+) -> Decimal:
+    """تصحيح متبقي فوليو بلا سجل ذمم (مغادر/مقيم يظهر في الذمم بالخطأ)."""
+    from modules.hotel.folio import booking_balance_due
+
+    why = (reason or "").strip()
+    if len(why) < 4:
+        raise BookingError("اكتب سبب التصحيح.")
+    booking = db.get(HotelBooking, int(booking_id))
+    if booking is None:
+        raise BookingError("الحجز غير موجود.")
+    due = Decimal(str(booking_balance_due(db, int(booking_id)) or 0)).quantize(
+        Decimal("0.001")
+    )
+    if due <= Decimal("0.0005"):
+        raise BookingError("لا يوجد متبقٍ للتصحيح على هذا الحجز.")
+    _apply_false_debt_folio_credit(
+        db, int(booking_id), amount=due, user_id=user_id, reason=why
+    )
+    # أغلق أي ذمم مفتوحة مرتبطة
+    for d in list_open_debts(db, booking_id=int(booking_id)):
+        if d.status == HotelBookingDebtStatus.OPEN:
+            d.status = HotelBookingDebtStatus.CORRECTED
+            d.written_off_at = datetime.now(timezone.utc)
+            d.written_off_by_id = user_id
+            d.write_off_reason = f"تصحيح بدون خسارة: {why}"
+            d.amount_remaining = Decimal("0")
+    log_audit(
+        db,
+        entity_type="booking",
+        entity_id=int(booking_id),
+        action="debt_balance_corrected",
+        new_value=str(due),
+        reason=why,
+        user_id=user_id,
+    )
+    db.flush()
+    try:
+        from modules.hotel.nav_badges import invalidate_hotel_nav_badges
+
+        invalidate_hotel_nav_badges()
+    except Exception:
+        pass
+    return due
+
+
 def create_uncollectible_checkout_debt(
     db: Session,
     booking: HotelBooking,
@@ -392,7 +593,7 @@ def create_uncollectible_checkout_debt(
     settlement_json: str | None = None,
 ) -> HotelBookingDebt:
     """دين مغادرة مسجّل فوراً كـ«غير قابل للتحصيل» (شطب/خسارة) — للأدمن فقط."""
-    why = (note or "").strip() or "دين غير قابل للتحصيل عند المغادرة (قرار إداري)"
+    why = (note or "").strip() or "مستحق غير قابل للتحصيل عند المغادرة (قرار إداري)"
     debt = create_checkout_debt(
         db,
         booking,
@@ -411,45 +612,37 @@ def create_uncollectible_checkout_debt(
 
 
 def open_debts_summary(db: Session) -> tuple[list[HotelBookingDebt], Decimal]:
-    """ديون مفتوحة لها متبقٍ فعلي — يستبعد سجلات الدين بعد تصفير الفوليو."""
+    """مستحقات مفتوحة لها متبقٍ مسجّل — بدون بناء فوليو لكل صف (قائمة/شارات).
+
+    مزامنة الفوليو ↔ السجل تتم في مسارات الكتابة أو سكربت الصيانة.
+    """
     rows: list[HotelBookingDebt] = []
+    total = Decimal("0")
     for r in list_open_debts(db):
         rem = debt_remaining(r)
         if rem <= Decimal("0.0005"):
             continue
-        try:
-            from modules.hotel.folio import booking_balance_due
-
-            due = Decimal(str(booking_balance_due(db, int(r.booking_id)) or 0))
-            if due <= Decimal("0.0005"):
-                continue
-        except Exception:  # noqa: BLE001
-            pass
         rows.append(r)
-    total = sum((debt_remaining(r) for r in rows), Decimal("0")).quantize(
-        Decimal("0.001")
-    )
-    return rows, total
+        total += rem
+    return rows, total.quantize(Decimal("0.001"))
 
 
 def debts_followup_counts(db: Session) -> dict[str, int]:
     due = list_debts_due_for_shift_followup(db)
-    open_n = sum(
-        1 for d in list_open_debts(db) if debt_remaining(d) > Decimal("0.0005")
-    )
+    open_rows, _ = open_debts_summary(db)
     return {
-        "open": open_n,
+        "open": len(open_rows),
         "due_today": len(due),
         "no_reminder": sum(1 for d in due if d.reminder_at is None),
     }
 
 
 def cleanup_stale_debt_alerts(db: Session) -> int:
-    """يصفر ديون مفتوحة بلا متبقٍ ويوقف تتبّع المطالبة بعد السداد — يمنع شارة وهمية."""
+    """يصفر مستحقات مفتوحة بلا متبقٍ ويوقف تتبّع المطالبة بعد السداد — يمنع شارة وهمية."""
     from modules.hotel.follow_up import clear_claim_wa_if_settled
 
     changed = 0
-    # أولاً: طابق ديون المغادرة المفتوحة مع رصيد الفوليو (سداد عبر القبض دون collect_debt)
+    # أولاً: طابق مستحقات المغادرة المفتوحة مع رصيد الفوليو (سداد عبر القبض دون collect_debt)
     booking_ids = {int(d.booking_id) for d in list_open_debts(db)}
     for bid in booking_ids:
         try:
@@ -497,45 +690,28 @@ def cleanup_stale_debt_alerts(db: Session) -> int:
 
 
 def debts_nav_badge_count(db: Session) -> int:
-    """عدد تقريبي سريع لشارة الذمم — بدون بناء folio لكل الحجوزات.
+    """عدد حجوزات عليها مستحق مفتوح مسجّل — استعلام واحد خفيف للشارة.
 
-    الدقة الكاملة تبقى في صفحة الذمم. الشارة تُحدَّث مع كاش التنقل (~120 ث)
-    وتُمسح عند التحصيل/المغادرة عبر invalidate_hotel_nav_badges.
+    لا يعيد بناء الفوليو لكل حجز (ذلك كان يجمّد كل صفحات الفندق/الخزينة).
+    تنظيف السجلات الوهمية يتم عبر cleanup_stale_debt_alerts في مسارات الكتابة/الصيانة.
     """
-    from modules.hotel.booking_models import BookingPaymentStatus, BookingStatus
-
-    ids: set[int] = set()
-    for d in list_open_debts(db):
-        if debt_remaining(d) > Decimal("0.0005"):
-            ids.add(int(d.booking_id))
-
-    try:
-        unpaid_ids = db.scalars(
-            select(HotelBooking.id).where(
-                HotelBooking.booking_status.in_(
-                    (BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT)
-                ),
-                HotelBooking.payment_status.in_(
-                    (
-                        BookingPaymentStatus.UNPAID,
-                        BookingPaymentStatus.PARTIALLY_PAID,
-                    )
-                ),
-            )
-        ).all()
-        ids.update(int(i) for i in unpaid_ids if i)
-    except Exception:
-        pass
-    return len(ids)
+    rem = func.coalesce(HotelBookingDebt.amount_remaining, HotelBookingDebt.amount)
+    n = db.scalar(
+        select(func.count(func.distinct(HotelBookingDebt.booking_id))).where(
+            HotelBookingDebt.status == HotelBookingDebtStatus.OPEN,
+            rem > Decimal("0.0005"),
+        )
+    )
+    return int(n or 0)
 
 
 def bookings_with_debt_amounts(
     db: Session, booking_ids: list[int]
 ) -> dict[int, Decimal]:
-    """معرّف الحجز → المتبقي الإجمالي (>0) لعرض شارة الدين في قائمة الحجوزات.
+    """معرّف الحجز → المتبقي الإجمالي (>0) لعرض شارة المستحق في قائمة الحجوزات.
 
-    المصدر: كشف الحساب الكامل (إقامة + تمديد + مطعم + مغسلة + خدمات) كتلة واحدة،
-    مع أخذ الأعلى بين الفوليو وأي دين مغادرة مسجّل — حتى لا يُخفى جزء من الدين.
+    إن وُجد مستحق مفتوح مُواءَم مع الفوليو يُعرض هو (نفس رقم الفاتورة)،
+    وإلا تقدير الإقامة + قيود الغرفة المفتوحة.
     """
     summaries = bookings_list_pay_summaries(db, booking_ids)
     return {
@@ -548,33 +724,105 @@ def bookings_with_debt_amounts(
 def bookings_list_pay_summaries(
     db: Session, booking_ids: list[int]
 ) -> dict[int, dict[str, Decimal]]:
-    """ملخص حساب موحّد لكل حجز في القائمة: due / credit / total / paid.
+    """ملخص قائمة الحجوزات من الفوليو: إقامة + مطعم + مغسلة − المدفوع.
 
-    لا يُخصم من المحفظة هنا — الخصم يتم عند شحن الرصيد أو بطلب الاستقبال.
+    إن تطابق المدفوع مع المستحق فالحالة مدفوعة. المستحق يظهر فقط إذا بقي مبلغ
+    بعد المدفوع. رصيد المحفظة لا يُعرض للصرف ما دام على الطرف حجز مستحق.
     """
     if not booking_ids:
         return {}
     from modules.customers.models import Customer
-    from modules.hotel.booking_models import BookingStatus
-    from modules.hotel.folio import build_folio
+    from modules.hotel.booking_models import BookingStatus, RecordKind
     from modules.hotel.models import RoomCharge
+    from sqlalchemy import func
 
     out: dict[int, dict[str, Decimal]] = {}
-    id_set = {int(i) for i in booking_ids}
+    id_list = [int(i) for i in booking_ids]
+    id_set = set(id_list)
 
     recorded_debt: dict[int, Decimal] = {}
-    for d in list_open_debts(db):
-        bid = int(d.booking_id)
-        if bid not in id_set:
+    rem_expr = func.coalesce(HotelBookingDebt.amount_remaining, HotelBookingDebt.amount)
+    for bid, amt in db.execute(
+        select(HotelBookingDebt.booking_id, func.coalesce(func.sum(rem_expr), 0))
+        .where(
+            HotelBookingDebt.booking_id.in_(id_list),
+            HotelBookingDebt.status == HotelBookingDebtStatus.OPEN,
+        )
+        .group_by(HotelBookingDebt.booking_id)
+    ).all():
+        if bid is None:
             continue
-        rem = debt_remaining(d)
-        if rem > Decimal("0.0005"):
-            recorded_debt[bid] = (
-                recorded_debt.get(bid, Decimal("0")) + rem
+        val = Decimal(str(amt or 0)).quantize(Decimal("0.001"))
+        if val > Decimal("0.0005"):
+            recorded_debt[int(bid)] = val
+
+    open_charges: dict[int, Decimal] = {}
+    try:
+        from modules.hotel.folio import room_charge_guest_liability
+        from modules.refunds.service import sale_outstanding_totals
+        from modules.sales.models import Sale
+
+        charge_rows = list(
+            db.execute(
+                select(
+                    RoomCharge.booking_id,
+                    RoomCharge.sale_id,
+                    RoomCharge.folio_side,
+                    RoomCharge.guest_amount,
+                    RoomCharge.company_amount,
+                    Sale.total,
+                )
+                .join(Sale, Sale.id == RoomCharge.sale_id)
+                .where(
+                    RoomCharge.booking_id.in_(id_list),
+                    RoomCharge.is_settled.is_(False),
+                )
+            ).all()
+        )
+        outstanding = sale_outstanding_totals(
+            db, [int(row.sale_id) for row in charge_rows if row.sale_id]
+        )
+        for row in charge_rows:
+            if row.booking_id is None or row.sale_id is None:
+                continue
+            guest_due = room_charge_guest_liability(
+                row,
+                outstanding.get(int(row.sale_id), Decimal("0")),
+                sale_total=row.total,
+            )
+            if guest_due <= 0:
+                continue
+            bid = int(row.booking_id)
+            open_charges[bid] = (
+                open_charges.get(bid, Decimal("0")) + guest_due
             ).quantize(Decimal("0.001"))
+    except Exception:  # noqa: BLE001
+        # لا تُسقط لوحة الشقق/قائمة الحجوزات بسبب تجميع اختياري
+        open_charges = {}
+
+    bookings = {
+        int(b.id): b
+        for b in db.scalars(select(HotelBooking).where(HotelBooking.id.in_(id_list))).all()
+    }
+
+    wallet_cids: set[int] = set()
+    for b in bookings.values():
+        if b.booking_status in (
+            BookingStatus.CANCELLED,
+            BookingStatus.NO_SHOW,
+            BookingStatus.LATE_CANCELLATION,
+        ):
+            continue
+        for cid in (getattr(b, "company_customer_id", None), getattr(b, "customer_id", None)):
+            if cid:
+                wallet_cids.add(int(cid))
+    wallets = {
+        int(c.id): c
+        for c in db.scalars(select(Customer).where(Customer.id.in_(list(wallet_cids)))).all()
+    } if wallet_cids else {}
 
     for bid in id_set:
-        booking = db.get(HotelBooking, bid)
+        booking = bookings.get(bid)
         if booking is None:
             continue
         if booking.booking_status in (
@@ -583,60 +831,41 @@ def bookings_list_pay_summaries(
             BookingStatus.LATE_CANCELLATION,
         ):
             continue
+        # عرض السعر ليس ديناً محاسبياً — حتى لو رُفض أو بقي معلّقاً
+        if getattr(booking, "record_kind", None) == RecordKind.QUOTATION:
+            continue
 
-        total = Decimal("0")
-        paid = Decimal("0")
-        folio_bal = Decimal("0")
+        from modules.hotel.folio import build_guest_account
+
+        guest = build_guest_account(db, bid)
+        paid = Decimal(str(guest.total_paid or 0)).quantize(Decimal("0.001"))
+        total = Decimal(str(guest.total_charges or 0)).quantize(Decimal("0.001"))
+        due = Decimal(str(guest.amount_due or 0)).quantize(Decimal("0.001"))
+        credit = Decimal(str(guest.amount_credit or 0)).quantize(Decimal("0.001"))
+        if due > Decimal("0.0005"):
+            credit = Decimal("0")
+
         wallet_left = Decimal("0")
-        try:
-            folio = build_folio(db, bid)
-            total = Decimal(str(folio.total or 0)).quantize(Decimal("0.001"))
-            paid = Decimal(str(folio.paid or 0)).quantize(Decimal("0.001"))
-            folio_bal = Decimal(str(folio.balance or 0)).quantize(Decimal("0.001"))
-        except Exception:
-            paid = Decimal(str(booking.paid_amount or 0)).quantize(Decimal("0.001"))
-            total = (
-                Decimal(str(booking.accommodation_total or 0))
-                - Decimal(str(booking.discount_amount or 0))
-            ).quantize(Decimal("0.001"))
-            folio_bal = (total - paid).quantize(Decimal("0.001"))
-
-        due = max(Decimal("0"), folio_bal)
-        credit = max(Decimal("0"), -folio_bal)
-
-        # دين مغادرة مسجّل على *هذا* الحجز فقط — لا فواتير نزيل سابق على نفس الشقة
-        rec = recorded_debt.get(bid, Decimal("0"))
-        if rec > due:
-            due = rec
-            # الرصيد الموجب على نفس الحجز يغطّي الدين المسجّل
-            if credit > Decimal("0.0005"):
-                cover = min(credit, due)
-                due = (due - cover).quantize(Decimal("0.001"))
-                credit = (credit - cover).quantize(Decimal("0.001"))
-
+        wallet_owner_id: int | None = None
+        wallet_owner_name = ""
         if due <= Decimal("0.0005"):
-            has_charge = db.scalar(
-                select(RoomCharge.id)
-                .where(
-                    RoomCharge.booking_id == bid,
-                    RoomCharge.is_settled.is_(False),
-                )
-                .limit(1)
-            )
-            if has_charge and paid <= Decimal("0.0005"):
-                # إشارة ضعيفة — لا نخترع مبلغاً؛ أعد بناء الفوليو إن أمكن
-                pass
-
-        # رصيد محفظة العميل المتبقي يظهر كرصيد موجب (بعد تغطية الدين)
-        wallet_left = Decimal("0")
-        if booking.customer_id and due <= Decimal("0.0005"):
-            cust = db.get(Customer, int(booking.customer_id))
-            if cust is not None:
-                wallet_left = Decimal(str(cust.wallet_balance or 0)).quantize(
-                    Decimal("0.001")
-                )
-            if wallet_left > Decimal("0.0005"):
-                credit = (credit + wallet_left).quantize(Decimal("0.001"))
+            for cid in (
+                getattr(booking, "company_customer_id", None),
+                getattr(booking, "customer_id", None),
+            ):
+                if not cid:
+                    continue
+                cust = wallets.get(int(cid))
+                if cust is None:
+                    continue
+                bal = Decimal(str(cust.wallet_balance or 0)).quantize(Decimal("0.001"))
+                if bal > wallet_left:
+                    wallet_left = bal
+                    wallet_owner_id = int(cust.id)
+                    wallet_owner_name = (
+                        (cust.company_name or cust.name or "").strip()
+                        or f"عميل #{cust.id}"
+                    )
 
         out[bid] = {
             "due": due.quantize(Decimal("0.001")),
@@ -644,5 +873,45 @@ def bookings_list_pay_summaries(
             "total": total,
             "paid": paid,
             "wallet_credit": wallet_left.quantize(Decimal("0.001")),
+            "wallet_customer_id": wallet_owner_id or 0,
+            "wallet_customer_name": wallet_owner_name,
         }
+
+    # أظهر محفظة العميل مرة واحدة فقط (أحدث حجز في القائمة) لتفادي التكرار المضلل
+    seen_wallets: set[int] = set()
+    for bid in sorted(out.keys(), reverse=True):
+        wid = int(out[bid].get("wallet_customer_id") or 0)
+        wc = Decimal(str(out[bid].get("wallet_credit") or 0))
+        if wid <= 0 or wc <= Decimal("0.0005"):
+            out[bid]["wallet_credit"] = Decimal("0")
+            out[bid]["wallet_customer_name"] = ""
+            continue
+        if wid in seen_wallets:
+            out[bid]["wallet_credit"] = Decimal("0")
+            out[bid]["wallet_customer_name"] = ""
+        else:
+            seen_wallets.add(wid)
+
+    # شركة/نزيل عليه مستحق في أي حجز: المحفظة ليست رصيداً للصرف.
+    owing_parties: set[int] = set()
+    for bid, row in out.items():
+        if Decimal(str(row.get("due") or 0)) <= Decimal("0.0005"):
+            continue
+        booking = bookings.get(bid)
+        if booking is None:
+            continue
+        for cid in (
+            getattr(booking, "company_customer_id", None),
+            getattr(booking, "customer_id", None),
+        ):
+            if cid:
+                owing_parties.add(int(cid))
+    if owing_parties:
+        for row in out.values():
+            wid = int(row.get("wallet_customer_id") or 0)
+            if wid in owing_parties:
+                row["wallet_credit"] = Decimal("0")
+                row["wallet_customer_name"] = ""
     return out
+
+

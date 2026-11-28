@@ -256,6 +256,12 @@ def _make_section_ticket(sale: Sale, section: KitchenSection) -> KitchenTicket:
     return ticket
 
 
+def _kitchen_agent_print_enabled(db: Session) -> bool:
+    from modules.sales.order_policy import load_order_policy
+
+    return bool(load_order_policy(db).kitchen_agent_print_enabled)
+
+
 def _enqueue_department_kitchen_print(
     db: Session,
     ticket: KitchenTicket,
@@ -264,6 +270,10 @@ def _enqueue_department_kitchen_print(
     lines: list[SaleLine],
 ) -> None:
     """طباعة تذكرة قسم — عبر طابعة الفئة أو طابعة الكاشير."""
+    if not _kitchen_agent_print_enabled(db):
+        ticket.delivery_status = "SCREEN"
+        ticket.delivery_info = "يُعرض على شاشة المطبخ — اطبع من الهاتف عند الحاجة"
+        return
     mode = _coerce_routing_mode(dept.routing_mode)
     if mode in (CategoryRouting.NONE, CategoryRouting.WHATSAPP):
         return
@@ -300,6 +310,10 @@ def _enqueue_root_category_print(
     root: ProductCategory,
 ) -> None:
     """طباعة تذكرة الفئة الجذر عبر قسم المطبخ المرتبط بالفئة."""
+    if not _kitchen_agent_print_enabled(db):
+        ticket.delivery_status = "SCREEN"
+        ticket.delivery_info = "يُعرض على شاشة المطبخ — اطبع من الهاتف عند الحاجة"
+        return
     if root.kitchen_section_id is None:
         return
     section = db.get(KitchenSection, root.kitchen_section_id)
@@ -312,13 +326,45 @@ def _enqueue_root_category_print(
         ticket.delivery_info = "مهمة طباعة في قائمة الانتظار"
 
 
+def reprint_ticket_via_agent(db: Session, ticket_id: int):
+    """إعادة طباعة تذكرة KDS عبر وكيل الكمبيوتر (زر «طباعة عادية»).
+
+    لا يعتمد على إعداد الطباعة التلقائية — الطلب يدوي من الشاشة.
+    """
+    from modules.sales.service import load_sale_with_lines
+
+    ticket = db.get(KitchenTicket, ticket_id)
+    if ticket is None:
+        raise ValueError("التذكرة غير موجودة.")
+    sale = load_sale_with_lines(db, ticket.sale_id)
+    if sale is None:
+        raise ValueError("الطلب غير موجود.")
+
+    section: KitchenSection | None = None
+    if ticket.kitchen_section_id is not None:
+        section = db.get(KitchenSection, ticket.kitchen_section_id)
+    if section is None or not section.is_active:
+        raise ValueError("لا يوجد قسم مطبخ نشط مرتبط بهذه التذكرة.")
+
+    job = enqueue_kitchen_ticket_print(db, ticket, sale, section)
+    if job is None:
+        raise ValueError(
+            "تعذّرت الطباعة عبر الوكيل — تحقق من ربط القسم بطابعة وتشغيل الوكيل."
+        )
+    ticket.delivery_status = "PENDING_PRINT"
+    ticket.delivery_info = "مهمة طباعة في قائمة الانتظار"
+    return job
+
+
 def create_tickets_for_sale(db: Session, sale_id: int) -> list[KitchenTicket]:
     """يُنشئ تذكرة لكل قسم مطبخ + مهمة طباعة للوكيل عند الحاجة."""
     from modules.sales.order_policy import load_order_policy
     from modules.sales.service import load_sale_with_lines
 
-    if not load_order_policy(db).kitchen_workflow_enabled:
+    policy = load_order_policy(db)
+    if not policy.kitchen_workflow_enabled:
         return []
+    agent_print = bool(policy.kitchen_agent_print_enabled)
 
     sale = load_sale_with_lines(db, sale_id)
     if sale is None:
@@ -344,10 +390,26 @@ def create_tickets_for_sale(db: Session, sale_id: int) -> list[KitchenTicket]:
         ticket.root_category_id = root.id if root else None
         db.add(ticket)
         db.flush()
-        job = enqueue_kitchen_ticket_print(db, ticket, sale, section)
-        if job is not None:
-            ticket.delivery_status = "PENDING_PRINT"
-            ticket.delivery_info = "مهمة طباعة في قائمة الانتظار"
+        if agent_print:
+            job = enqueue_kitchen_ticket_print(db, ticket, sale, section)
+            if job is not None:
+                ticket.delivery_status = "PENDING_PRINT"
+                ticket.delivery_info = "مهمة طباعة في قائمة الانتظار"
+            else:
+                from modules.printing.service import _is_drinks_section
+
+                ticket.delivery_status = "SCREEN"
+                if _is_drinks_section(section):
+                    ticket.delivery_info = (
+                        "تعذّرت طباعة أمر المشروبات — تحقق من طابعة الكاشير والوكيل"
+                    )
+                else:
+                    ticket.delivery_info = (
+                        "يُعرض على شاشة المطبخ — اطبع من الهاتف عند الحاجة"
+                    )
+        else:
+            ticket.delivery_status = "SCREEN"
+            ticket.delivery_info = "يُعرض على شاشة المطبخ — اطبع من الهاتف عند الحاجة"
         created.append(ticket)
         try:
             from modules.notifications.marketing_hooks import emit_kitchen_ticket_created
@@ -356,7 +418,7 @@ def create_tickets_for_sale(db: Session, sale_id: int) -> list[KitchenTicket]:
                 db,
                 sale=sale,
                 ticket_id=ticket.id,
-                section_name=section.name_ar if section else "",
+                section_name=section.name if section else "",
             )
         except Exception:  # noqa: BLE001
             pass
@@ -506,7 +568,13 @@ def _supplement_snapshot(items: list[tuple[SaleLine, Decimal]]) -> str:
 
 def create_supplement_tickets_for_sale(db: Session, sale_id: int) -> list[KitchenTicket]:
     """تذاكر تكميل جديدة (لا تُدمَج مع التذكرة الأصلية) للبنود الزائدة فقط."""
+    from modules.sales.order_policy import load_order_policy
     from modules.sales.service import line_kitchen_pending_qty, load_sale_with_lines
+
+    policy = load_order_policy(db)
+    if not policy.kitchen_workflow_enabled:
+        return []
+    agent_print = bool(policy.kitchen_agent_print_enabled)
 
     sale = load_sale_with_lines(db, sale_id)
     if sale is None or sale.sent_to_kitchen_at is None:
@@ -545,10 +613,14 @@ def create_supplement_tickets_for_sale(db: Session, sale_id: int) -> list[Kitche
         ticket.supplement_lines_json = _supplement_snapshot(items)
         db.add(ticket)
         db.flush()
-        job = enqueue_supplement_kitchen_ticket_print(db, ticket, sale, section, items)
-        if job is not None:
-            ticket.delivery_status = "PENDING_PRINT"
-            ticket.delivery_info = "تكميل — مهمة طباعة في قائمة الانتظار"
+        if agent_print:
+            job = enqueue_supplement_kitchen_ticket_print(db, ticket, sale, section, items)
+            if job is not None:
+                ticket.delivery_status = "PENDING_PRINT"
+                ticket.delivery_info = "تكميل — مهمة طباعة في قائمة الانتظار"
+        else:
+            ticket.delivery_status = "SCREEN"
+            ticket.delivery_info = "تكميل — يُعرض على الشاشة؛ اطبع من الهاتف"
         created.append(ticket)
 
     dept_groups: dict[int, list[tuple[SaleLine, Decimal]]] = defaultdict(list)
@@ -592,19 +664,23 @@ def create_supplement_tickets_for_sale(db: Session, sale_id: int) -> list[Kitche
                 ticket.delivery_status = "SENT" if ok else "ERROR"
                 ticket.delivery_info = info[:500]
         elif mode in (CategoryRouting.PRINT, CategoryRouting.SCREEN):
-            if root is not None:
-                _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+            if agent_print:
+                if root is not None:
+                    _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+                else:
+                    job = enqueue_department_supplement_print(
+                        db,
+                        ticket,
+                        sale,
+                        dept_name=dept.name_ar,
+                        items=items,
+                    )
+                    if job is not None:
+                        ticket.delivery_status = "PENDING_PRINT"
+                        ticket.delivery_info = "تكميل — مهمة طباعة في قائمة الانتظار"
             else:
-                job = enqueue_department_supplement_print(
-                    db,
-                    ticket,
-                    sale,
-                    dept_name=dept.name_ar,
-                    items=items,
-                )
-                if job is not None:
-                    ticket.delivery_status = "PENDING_PRINT"
-                    ticket.delivery_info = "تكميل — مهمة طباعة في قائمة الانتظار"
+                ticket.delivery_status = "SCREEN"
+                ticket.delivery_info = "تكميل — يُعرض على الشاشة؛ اطبع من الهاتف"
         created.append(ticket)
 
     root_groups: dict[int, list[tuple[SaleLine, Decimal]]] = defaultdict(list)
@@ -631,7 +707,11 @@ def create_supplement_tickets_for_sale(db: Session, sale_id: int) -> list[Kitche
         db.flush()
         mode = _coerce_routing_mode(root.routing_mode)
         if mode in (CategoryRouting.PRINT, CategoryRouting.SCREEN):
-            _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+            if agent_print:
+                _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+            else:
+                ticket.delivery_status = "SCREEN"
+                ticket.delivery_info = "تكميل — يُعرض على الشاشة؛ اطبع من الهاتف"
         created.append(ticket)
 
     db.flush()
@@ -645,8 +725,14 @@ def create_void_kitchen_tickets(
     reason: str,
 ) -> list[KitchenTicket]:
     """تذاكر إلغاء/مسح للمطبخ — تُطبَع مثل التكميل مع بادئة «إلغاء»."""
+    from modules.sales.order_policy import load_order_policy
+
     if not void_items:
         return []
+    policy = load_order_policy(db)
+    if not policy.kitchen_workflow_enabled:
+        return []
+    agent_print = bool(policy.kitchen_agent_print_enabled)
     reason = (reason or "").strip()
     created: list[KitchenTicket] = []
     section_groups: dict[int, list[tuple[SaleLine, Decimal]]] = defaultdict(list)
@@ -674,10 +760,14 @@ def create_void_kitchen_tickets(
         ticket.delivery_info = f"إلغاء — {reason[:200]}"
         db.add(ticket)
         db.flush()
-        job = enqueue_supplement_kitchen_ticket_print(db, ticket, sale, section, items)
-        if job is not None:
-            ticket.delivery_status = "PENDING_PRINT"
-            ticket.delivery_info = f"إلغاء — مهمة طباعة ({reason[:120]})"
+        if agent_print:
+            job = enqueue_supplement_kitchen_ticket_print(db, ticket, sale, section, items)
+            if job is not None:
+                ticket.delivery_status = "PENDING_PRINT"
+                ticket.delivery_info = f"إلغاء — مهمة طباعة ({reason[:120]})"
+        else:
+            ticket.delivery_status = "SCREEN"
+            ticket.delivery_info = f"إلغاء — على الشاشة ({reason[:120]})"
         created.append(ticket)
 
     dept_groups: dict[int, list[tuple[SaleLine, Decimal]]] = defaultdict(list)
@@ -722,19 +812,23 @@ def create_void_kitchen_tickets(
                 ticket.delivery_status = "SENT" if ok else "ERROR"
                 ticket.delivery_info = info[:500]
         elif mode in (CategoryRouting.PRINT, CategoryRouting.SCREEN):
-            if root is not None:
-                _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+            if agent_print:
+                if root is not None:
+                    _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+                else:
+                    job = enqueue_department_supplement_print(
+                        db,
+                        ticket,
+                        sale,
+                        dept_name=dept.name_ar,
+                        items=items,
+                    )
+                    if job is not None:
+                        ticket.delivery_status = "PENDING_PRINT"
+                        ticket.delivery_info = f"إلغاء — مهمة طباعة ({reason[:120]})"
             else:
-                job = enqueue_department_supplement_print(
-                    db,
-                    ticket,
-                    sale,
-                    dept_name=dept.name_ar,
-                    items=items,
-                )
-                if job is not None:
-                    ticket.delivery_status = "PENDING_PRINT"
-                    ticket.delivery_info = f"إلغاء — مهمة طباعة ({reason[:120]})"
+                ticket.delivery_status = "SCREEN"
+                ticket.delivery_info = f"إلغاء — على الشاشة ({reason[:120]})"
         created.append(ticket)
 
     root_groups: dict[int, list[tuple[SaleLine, Decimal]]] = defaultdict(list)
@@ -762,7 +856,11 @@ def create_void_kitchen_tickets(
         db.flush()
         mode = _coerce_routing_mode(root.routing_mode)
         if mode in (CategoryRouting.PRINT, CategoryRouting.SCREEN):
-            _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+            if agent_print:
+                _enqueue_root_category_supplement_print(db, ticket, sale, root, items)
+            else:
+                ticket.delivery_status = "SCREEN"
+                ticket.delivery_info = f"إلغاء — على الشاشة ({reason[:120]})"
         created.append(ticket)
 
     db.flush()
@@ -798,6 +896,7 @@ def _enqueue_root_category_supplement_print(
     root: ProductCategory,
     items: list[tuple[SaleLine, Decimal]],
 ) -> None:
+    """يُستدعى فقط عندما يكون kitchen_agent_print_enabled مفعّلاً عند المستدعي."""
     if root.kitchen_section_id is None:
         return
     section = db.get(KitchenSection, root.kitchen_section_id)

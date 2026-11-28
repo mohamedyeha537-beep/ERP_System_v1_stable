@@ -16,6 +16,7 @@ from modules.hotel.booking_models import (
     SecurityContactChannel,
     SecurityGuestScope,
 )
+from modules.hotel.guest_documents import guest_document_view_path
 from modules.messaging.models import MessageChannel, MessageOutboxStatus
 from modules.messaging.outbox import enqueue_message, send_outbox_item_now
 from modules.messaging.phone_utils import (
@@ -171,7 +172,16 @@ SECURITY_EXPORT_HEADERS = (
     "الخروج",
     "الشقة",
     "الهاتف",
+    "الوثيقة",
 )
+
+
+def _document_export_cell(guest: HotelBookingGuest, booking: HotelBooking) -> str:
+    fn = (getattr(guest, "id_document_filename", None) or "").strip()
+    gid = getattr(guest, "id", None)
+    if not fn or not gid:
+        return ""
+    return guest_document_view_path(booking.id, int(gid))
 
 
 def security_export_table(
@@ -197,6 +207,7 @@ def security_export_table(
                 b.check_out.isoformat() if b.check_out else "",
                 _room_label(b),
                 g.phone or b.guest_phone or "",
+                _document_export_cell(g, b),
             ]
         )
     return SECURITY_EXPORT_HEADERS, rows

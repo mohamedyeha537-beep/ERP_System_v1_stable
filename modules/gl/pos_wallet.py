@@ -84,12 +84,20 @@ def provision_pos_wallet_for_gl_account(db: Session, account_id: int) -> Payment
 
 
 def hide_wallets_from_dashboard_when_gl(db: Session) -> None:
-    """إخفاء بطاقات المحافظ من اللوحة — العرض من GL فقط."""
+    """إخفاء بطاقات المحافظ من اللوحة — العرض من GL فقط.
+
+    يستثني محافظ قبض كاشير المطعم (مثل كاش/توا) لأنها غالباً بلا حساب GL
+    وبدونها تختفي خزينة التحصيل اليومي من لوحة «الخزينة والذمم».
+    """
     from modules.gl.service import is_gl_enabled
+    from modules.payments.shift_handoff_service import is_pos_cashier_collection_wallet
 
     if not is_gl_enabled(db):
         return
     for pm in db.scalars(select(PaymentMethod)).all():
+        if is_pos_cashier_collection_wallet(pm):
+            pm.show_on_dashboard = True
+            continue
         if pm.show_on_dashboard:
             pm.show_on_dashboard = False
     db.flush()

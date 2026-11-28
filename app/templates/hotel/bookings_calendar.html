@@ -5,7 +5,7 @@
 <p><a class="btn" href="/admin/hotel/bookings">← قائمة الحجوزات</a> · {{ start }} → {{ end }}</p>
 <div class="card sticky-table-wrap">
   <table>
-    <thead><tr><th>الغرفة</th>{% for d in date_cols %}<th>{{ d }}</th>{% endfor %}</tr></thead>
+    <thead><tr><th>الشقة</th>{% for d in date_cols %}<th>{{ d }}</th>{% endfor %}</tr></thead>
     <tbody>
     {% for room in rooms %}
     <tr>

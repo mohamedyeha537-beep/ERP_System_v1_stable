@@ -8,7 +8,7 @@ from modules.platform.business_domain import (
 )
 
 _SHARED_ACCOUNT_CODES = frozenset(
-    {"1000", "1100", "2000", "3000", "4000", "5000", "3100", "3500", "3600"}
+    {"1000", "1100", "2000", "3000", "4000", "5000", "3100", "3120", "3500", "3600"}
 )
 _HOTEL_ACCOUNT_CODES = frozenset(
     {
@@ -28,6 +28,7 @@ _HOTEL_ACCOUNT_CODES = frozenset(
         "2520",
         "3510",
         "4500",
+        "4510",
         "4520",
         "5500",
         "5510",
@@ -37,7 +38,9 @@ _HOTEL_ACCOUNT_CODES = frozenset(
         "5523",
         "5524",
         "5525",
+        "5526",
         "5530",
+        "5531",
         "5540",
     }
 )

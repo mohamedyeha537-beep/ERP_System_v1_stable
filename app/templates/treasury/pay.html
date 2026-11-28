@@ -146,7 +146,7 @@
         <label>الخزينة ({{ domain_label or 'مطعم' }})
           <select name="payment_method_id" id="pay-method" required>
             {% for m in pay_methods %}
-            <option value="{{ m.id }}">{{ pos_wallet_label(m) }} — {{ pos_money(pay_balances.get(m.id, 0)) }}</option>
+            <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
             {% endfor %}
           </select>
         </label>
@@ -159,7 +159,7 @@
         <button class="btn btn-primary" type="submit">تنفيذ الدفع</button>
       </div>
       <p class="muted" style="margin:0.7rem 0 0;font-size:0.82rem">
-        عهدة المشتريات تُحوَّل من شاشة تحويل الأموال / العهد — ليست صرفاً من هنا.
+        عهدة المشتريات = خزينة عهدة: يموّلها أمين الخزينة من الرئيسية، ويدفع منها موظف المشتريات الفواتير.
       </p>
     </form>
   </div>

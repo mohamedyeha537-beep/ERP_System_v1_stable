@@ -2,10 +2,11 @@ from contextlib import asynccontextmanager
 from html import escape
 from pathlib import Path
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -44,6 +45,7 @@ from modules.admin.schema_fix_router import router as schema_fix_router
 from modules.alerts.router_web import router as alerts_router
 from modules.payments.asset_edit_router import router as asset_edit_router
 from modules.payments.purchase_edit_router import router as purchase_edit_router
+from modules.payments.purchase_order_router import router as purchase_orders_router
 from modules.payments.consumable_categories_router import (
     router as consumable_categories_router,
 )
@@ -79,6 +81,10 @@ from modules.hotel.router_web import (
     rooms_router as hotel_rooms_router,
     settle_router as hotel_settle_router,
 )
+from modules.hotel.laundry_router import (
+    laundry_admin_router,
+    laundry_router,
+)
 from modules.hotel.router_bookings import bookings_router as hotel_bookings_router
 from modules.hotel.router_housekeeping_public import (
     hk_public_router as hotel_hk_public_router,
@@ -94,6 +100,8 @@ from modules.customers.router_web import (
     loyalty_router as loyalty_settings_router,
 )
 from modules.customers.export_router import router as customers_export_router
+from modules.customers.wallet_topup_router import router as wallet_topup_router
+from modules.customers.hotel_customers_router import router as hotel_customers_router
 from modules.delivery.router_web import router as delivery_router
 from modules.branding.router_web import router as branding_router
 from modules.web_marketing.router_web import router as web_marketing_router
@@ -108,6 +116,7 @@ from modules.sales.invoice_edit_router import router as sales_invoice_edit_route
 from modules.pos_shifts.router_web import router as pos_shifts_router
 from modules.pos_shifts.reports_router import router as pos_shift_reports_router
 from modules.admin_shifts_router import router as admin_shifts_router
+from modules.session_activity.router_web import router as session_activity_router
 from modules.pos_shifts.expense_categories_router import router as shift_expense_categories_router
 from modules.payments.pay_categories_router import router as treasury_pay_categories_router
 from modules.payments.shift_variances_router import router as shift_variances_router
@@ -125,6 +134,11 @@ from modules.messaging.router_web_chat import api_router as web_chat_api_router
 from modules.messaging.router_web_chat import router as web_chat_router
 from modules.shop.router_web import api_router as shop_api_router
 from modules.shop.router_web import router as shop_router
+from modules.order_qr.router_web import (
+    admin_router as order_qr_admin_router,
+    api_router as order_qr_api_router,
+    router as order_qr_router,
+)
 from modules.tables.router_web import router as tables_router
 from modules.settings.service import ensure_default_settings
 from sqlalchemy.orm import sessionmaker
@@ -149,6 +163,7 @@ async def lifespan(app: FastAPI):
     import modules.hotel.models  # noqa: F401
     import modules.hotel.booking_models  # noqa: F401
     import modules.hotel.company_agreement_models  # noqa: F401
+    import modules.hotel.laundry_models  # noqa: F401
     import modules.hotel.shift_models  # noqa: F401
     import modules.customers.models  # noqa: F401
     import modules.delivery.models  # noqa: F401
@@ -168,29 +183,9 @@ async def lifespan(app: FastAPI):
     import modules.security.supervisor_otp  # noqa: F401
 
     engine = get_engine()
-    bootstrap_schema(engine)
-    try:
-        from infra.catalog_schema import repair_catalog_schema
+    settings = get_settings()
+    from infra.startup_lock import try_advisory_lock
 
-        added = repair_catalog_schema(engine)
-        if added:
-            print(f"Catalog schema repaired at startup: {added}", flush=True)
-    except Exception as exc:
-        print(f"WARN catalog schema repair at startup: {exc}", flush=True)
-    try:
-        from modules.seo.schema_ensure import ensure_seo_entity_columns
-
-        seo_cols = ensure_seo_entity_columns(engine)
-        if seo_cols:
-            print(f"SEO entity columns added: {seo_cols}", flush=True)
-    except Exception as exc:
-        print(f"WARN SEO schema ensure at startup: {exc}", flush=True)
-    try:
-        from modules.marketing_room.schema_ensure import ensure_marketing_room_schema
-
-        ensure_marketing_room_schema(engine)
-    except Exception as exc:
-        print(f"WARN marketing_room schema ensure: {exc}", flush=True)
     upload_root = Path(__file__).resolve().parent / "static" / "uploads" / "products"
     upload_root.mkdir(parents=True, exist_ok=True)
     purchase_inv_root = Path(__file__).resolve().parent / "static" / "uploads" / "purchases"
@@ -199,87 +194,136 @@ async def lifespan(app: FastAPI):
     (purchase_inv_root / "payment_receipts").mkdir(parents=True, exist_ok=True)
     branding_root = Path(__file__).resolve().parent / "static" / "uploads" / "branding"
     branding_root.mkdir(parents=True, exist_ok=True)
-    Session = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
-    db = Session()
-    try:
-        seed_if_empty(db)
-        sync_permissions(db)
-        ensure_demo_users(db)
-        ensure_purchases_clerk_demo_user(db)
-        ensure_treasury_clerk_login_user(db)
-        db.commit()
-        ensure_default_units(db)
-        ensure_default_settings(db)
-        from modules.security.supervisor_otp import ensure_hotel_guest_refund_otp_off
 
-        ensure_hotel_guest_refund_otp_off(db)
-        from modules.sales.order_policy import ensure_order_policy_defaults
+    # قفل تسلسلي بين عمال uvicorn — البذور idempotent
+    with try_advisory_lock(engine, "baytak_startup_seed", timeout_sec=120) as _seed_lock:
+        if settings.bootstrap_create_all:
+            bootstrap_schema(engine)
+        else:
+            try:
+                from infra.schema_bootstrap import ensure_schema_patched
 
-        ensure_order_policy_defaults(db)
-        ensure_default_payment_methods(db)
-        ensure_hotel_treasury_payment_methods(db)
-        from modules.hr.meal_allowance import ensure_staff_meal_payment_method
+                ensure_schema_patched()
+            except Exception as exc:
+                print(f"WARN schema patch at startup: {exc}", flush=True)
+        try:
+            from infra.catalog_schema import repair_catalog_schema
 
-        ensure_staff_meal_payment_method(db)
-        from modules.platform.module_registry import ensure_default_modules
+            added = repair_catalog_schema(engine)
+            if added:
+                print(f"Catalog schema repaired at startup: {added}", flush=True)
+        except Exception as exc:
+            print(f"WARN catalog schema repair at startup: {exc}", flush=True)
+        try:
+            from modules.seo.schema_ensure import ensure_seo_entity_columns
 
-        ensure_default_modules(db)
-        from modules.hotel.booking_service import (
-            ensure_default_cancellation_policy,
-            ensure_default_property,
-            ensure_default_room_types,
-        )
+            seo_cols = ensure_seo_entity_columns(engine)
+            if seo_cols:
+                print(f"SEO entity columns added: {seo_cols}", flush=True)
+        except Exception as exc:
+            print(f"WARN SEO schema ensure at startup: {exc}", flush=True)
+        try:
+            from modules.marketing_room.schema_ensure import ensure_marketing_room_schema
 
-        ensure_default_property(db)
-        ensure_default_room_types(db)
-        ensure_default_cancellation_policy(db)
-        from modules.hotel.rate_plans import ensure_default_rate_plans
+            ensure_marketing_room_schema(engine)
+        except Exception as exc:
+            print(f"WARN marketing_room schema ensure: {exc}", flush=True)
+        try:
+            from modules.order_qr.schema_ensure import ensure_order_qr_schema
 
-        ensure_default_rate_plans(db)
-        db.commit()
-        from modules.payments.service import (
-            ensure_owner_equity_payment_method,
-            ensure_supplier_credit_payment_method,
-        )
+            oq_cols = ensure_order_qr_schema(engine)
+            if oq_cols:
+                print(f"Order QR schema added: {oq_cols}", flush=True)
+        except Exception as exc:
+            print(f"WARN order_qr schema ensure: {exc}", flush=True)
+        Session = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+        db = Session()
+        try:
+            seed_if_empty(db)
+            sync_permissions(db)
+            ensure_demo_users(db)
+            ensure_purchases_clerk_demo_user(db)
+            ensure_treasury_clerk_login_user(db)
+            db.commit()
+            ensure_default_units(db)
+            ensure_default_settings(db)
+            from modules.security.supervisor_otp import ensure_hotel_guest_refund_otp_off
 
-        ensure_supplier_credit_payment_method(db)
-        ensure_owner_equity_payment_method(db)
-        from modules.payments.shift_handoff_service import ensure_main_treasury_payment_methods
+            ensure_hotel_guest_refund_otp_off(db)
+            from modules.sales.order_policy import ensure_order_policy_defaults
 
-        ensure_main_treasury_payment_methods(db)
-        from modules.inventory.service import ensure_main_warehouse
+            ensure_order_policy_defaults(db)
+            ensure_default_payment_methods(db)
+            ensure_hotel_treasury_payment_methods(db)
+            from modules.hr.meal_allowance import ensure_staff_meal_payment_method
 
-        ensure_main_warehouse(db)
-        from modules.kds.sections_seed import (
-            ensure_default_kitchen_sections,
-            sync_catalog_kitchen_routing,
-        )
+            ensure_staff_meal_payment_method(db)
+            from modules.platform.module_registry import ensure_default_modules
 
-        ensure_default_kitchen_sections(db)
-        sync_catalog_kitchen_routing(db)
-        from modules.messaging.seed import ensure_messaging_defaults
+            ensure_default_modules(db)
+            from modules.hotel.booking_service import (
+                ensure_default_cancellation_policy,
+                ensure_default_property,
+                ensure_default_room_types,
+            )
 
-        ensure_messaging_defaults(db)
-        from modules.notifications.seed import ensure_notification_defaults
+            ensure_default_property(db)
+            ensure_default_room_types(db)
+            ensure_default_cancellation_policy(db)
+            from modules.hotel.rate_plans import ensure_default_rate_plans
 
-        ensure_notification_defaults(db)
-        from modules.gl.seed import ensure_default_chart_of_accounts, ensure_default_fiscal_year
+            ensure_default_rate_plans(db)
+            from modules.hotel.checkin_stay import ensure_checkin_stay_policy_defaults
 
-        ensure_default_chart_of_accounts(db)
-        ensure_default_fiscal_year(db)
-        from modules.hr.zkbio_config import zkbio_install_detected
-        from modules.settings.service import get_setting, set_setting
+            ensure_checkin_stay_policy_defaults(db)
+            from modules.hotel.late_checkout import ensure_late_checkout_policy_defaults
 
-        if zkbio_install_detected() and get_setting(db, "zk_sync_enabled") == "0":
-            if not get_setting(db, "zk_last_sync_at"):
-                set_setting(db, "zk_sync_enabled", "1")
-        db.commit()
-    finally:
-        db.close()
+            ensure_late_checkout_policy_defaults(db)
+            db.commit()
+            from modules.payments.service import (
+                ensure_owner_equity_payment_methods,
+                ensure_supplier_credit_payment_method,
+            )
+
+            ensure_supplier_credit_payment_method(db)
+            ensure_owner_equity_payment_methods(db)
+            from modules.payments.shift_handoff_service import ensure_main_treasury_payment_methods
+
+            ensure_main_treasury_payment_methods(db)
+            from modules.inventory.service import ensure_main_warehouse
+
+            ensure_main_warehouse(db)
+            from modules.kds.sections_seed import (
+                ensure_default_kitchen_sections,
+                sync_catalog_kitchen_routing,
+            )
+
+            ensure_default_kitchen_sections(db)
+            sync_catalog_kitchen_routing(db)
+            from modules.messaging.seed import ensure_messaging_defaults
+
+            ensure_messaging_defaults(db)
+            from modules.notifications.seed import ensure_notification_defaults
+
+            ensure_notification_defaults(db)
+            from modules.gl.seed import ensure_default_chart_of_accounts, ensure_default_fiscal_year
+
+            ensure_default_chart_of_accounts(db)
+            ensure_default_fiscal_year(db)
+            from modules.hr.zkbio_config import zkbio_install_detected
+            from modules.settings.service import get_setting, set_setting
+
+            if zkbio_install_detected() and get_setting(db, "zk_sync_enabled") == "0":
+                if not get_setting(db, "zk_last_sync_at"):
+                    set_setting(db, "zk_sync_enabled", "1")
+            db.commit()
+        finally:
+            db.close()
 
     import threading
 
     from infra.background import with_db
+    from infra.startup_lock import run_once_per_cluster
 
     def _messaging_worker() -> None:
         import time as _time
@@ -334,13 +378,43 @@ async def lifespan(app: FastAPI):
                 pass
             _time.sleep(interval)
 
-    threading.Thread(
-        target=_messaging_worker, daemon=True, name="messaging-outbox"
-    ).start()
-    threading.Thread(target=_zk_sync_worker, daemon=True, name="zkbio-sync").start()
+    def _backup_worker() -> None:
+        import logging
+        import time as _time
 
-    # تشغيل مزامنة أوفلاين/أونلاين
-    start_scheduler()
+        log = logging.getLogger("pos.backup")
+        _time.sleep(90)
+        while True:
+            try:
+                with with_db() as db:
+                    from modules.backup.auto_backup import run_if_due
+
+                    note = run_if_due(db)
+                    if note:
+                        db.commit()
+            except Exception:
+                log.exception("automatic backup cycle failed")
+            _time.sleep(900)
+
+    def _start_background_jobs() -> None:
+        threading.Thread(
+            target=_messaging_worker, daemon=True, name="messaging-outbox"
+        ).start()
+        threading.Thread(target=_zk_sync_worker, daemon=True, name="zkbio-sync").start()
+        threading.Thread(target=_backup_worker, daemon=True, name="auto-backup").start()
+        # تشغيل مزامنة أوفلاين/أونلاين
+        start_scheduler()
+
+    if settings.run_background_jobs:
+        # عامل واحد فقط يشغّل الخلفيات عبر العنقود
+        run_once_per_cluster(
+            engine,
+            "baytak_background_jobs",
+            _start_background_jobs,
+            label="background-jobs",
+        )
+    else:
+        print("Background jobs disabled (RUN_BACKGROUND_JOBS=false)", flush=True)
 
     yield
 
@@ -372,9 +446,27 @@ def _warn_insecure_settings(settings) -> None:
             )
         if settings.seed_demo_users:
             print("WARN SECURITY: SEED_DEMO_USERS=true في الإنتاج — عطّله.", flush=True)
+        sync_key = (getattr(settings, "online_sync_api_key", None) or "").strip()
+        if sync_key and not settings.online_sync_require_hmac:
+            print(
+                "WARN SECURITY: مفتاح المزامنة مضبوط لكن ONLINE_SYNC_REQUIRE_HMAC=false — فعّل HMAC في الإنتاج.",
+                flush=True,
+            )
+        if sync_key and not (settings.online_sync_ip_allowlist or "").strip():
+            print(
+                "WARN SECURITY: ONLINE_SYNC_IP_ALLOWLIST فارغ مع مفتاح مزامنة — قيّد عناوين IP.",
+                flush=True,
+            )
+        if (settings.integration_api_key or "").strip() and not (
+            settings.integration_api_ip_allowlist or ""
+        ).strip():
+            print(
+                "WARN SECURITY: INTEGRATION_API_KEY مضبوط بدون IP allowlist.",
+                flush=True,
+            )
 
 
-def create_app() -> FastAPI:
+def create_app():
     settings = get_settings()
     _warn_insecure_settings(settings)
     docs_url = "/docs" if settings.show_docs else None
@@ -387,6 +479,8 @@ def create_app() -> FastAPI:
         redoc_url=redoc_url,
         openapi_url=openapi_url,
     )
+    # تطبيق خفيف لمسار المزامنة — بدون Session/BaseHTTPMiddleware (انظر app/sync_asgi.py)
+    sync_api_app = FastAPI(title="POS Sync API", docs_url=None, redoc_url=None, openapi_url=None)
 
     _SKIP_STATE_PREFIXES = ("/static/", "/uploads/")
     # مسارات خفيفة: لا تحمّل branding الثقيل (استطلاعات الهيدر / APIs متكررة)
@@ -400,14 +494,15 @@ def create_app() -> FastAPI:
         "/api/suites",
         "/stay/my",
         "/api/web-analytics",
+        # /api/sync يُعالَج عبر SyncApiDispatch قبل هذا الـ middleware
         "/api/sync",
         "/admin/activity/api",
         "/admin/sync/status",
     )
 
-    _BRAND_CACHE: dict[str, tuple[float, dict]] = {}
-    _BRAND_CACHE_TTL = 180.0
+    _BRAND_CACHE_TTL = 180.0  # kept for compatibility; TTL lives in runtime_cache
     from app.user_cache import cache_drop_stale, cache_get, cache_set
+    from modules.branding.runtime_cache import brand_cache_get, brand_cache_set
 
     # =====================================================================
     # ترتيب الـ middlewares في FastAPI: الأخير المُضاف يُنفَّذ أولاً عند
@@ -490,30 +585,46 @@ def create_app() -> FastAPI:
                             cache_drop_stale(uid_i)
                 if not light:
                     try:
-                        from modules.branding.service import resolve_active_branding
+                        from modules.branding.service import (
+                            apply_restaurant_branding_to_request,
+                            resolve_active_branding,
+                        )
 
                         session = (
                             request.session
                             if hasattr(request, "session")
                             else None
                         )
-                        view_mode = ""
-                        if session is not None:
-                            view_mode = str(session.get("view_mode") or "")
-                        brand_key = f"{getattr(u, 'id', 0)}:{view_mode}"
-                        brand_hit = _BRAND_CACHE.get(brand_key)
-                        now = time.monotonic()
-                        if brand_hit and (now - brand_hit[0]) < _BRAND_CACHE_TTL:
-                            brand = brand_hit[1]
-                        else:
-                            brand = resolve_active_branding(
-                                db, user=u, session=session
-                            )
-                            _BRAND_CACHE[brand_key] = (now, brand)
-                        request.state.brand = brand
-                        request.state.store_name = brand.get("pos_label") or get_setting(
-                            db, "store_name", "نقطة البيع"
+                        path = request.url.path or ""
+                        # فواتير نقطة البيع دائماً بهوية المطعم (روف) — حتى في وضع الفندق
+                        force_restaurant = (
+                            path.startswith("/pos/receipt")
+                            or path.startswith("/pos/prebill")
+                            or path.startswith("/pos/refund/receipt")
                         )
+                        if force_restaurant:
+                            brand = apply_restaurant_branding_to_request(request, db)
+                        else:
+                            from modules.platform.business_domain import (
+                                SESSION_VIEW_MODE_KEY,
+                            )
+
+                            view_mode = ""
+                            if session is not None:
+                                view_mode = str(
+                                    session.get(SESSION_VIEW_MODE_KEY) or ""
+                                ).strip().lower()
+                            brand_key = f"{getattr(u, 'id', 0)}:{view_mode}"
+                            brand = brand_cache_get(brand_key)
+                            if brand is None:
+                                brand = resolve_active_branding(
+                                    db, user=u, session=session
+                                )
+                                brand_cache_set(brand_key, brand)
+                            request.state.brand = brand
+                            request.state.store_name = brand.get("pos_label") or get_setting(
+                                db, "store_name", "نقطة البيع"
+                            )
                     except Exception:
                         request.state.brand = None
                         try:
@@ -557,6 +668,18 @@ def create_app() -> FastAPI:
         return await call_next(request)
 
     @app.middleware("http")
+    async def _laundry_kiosk_guard(request: Request, call_next):
+        """يحصر حساب موظف المغسلة في جلسة المغسلة فقط."""
+        from fastapi.responses import RedirectResponse
+        from modules.authz.kiosk import is_laundry_kiosk_user, laundry_kiosk_allowed_path
+
+        user = getattr(request.state, "current_user", None)
+        if user and is_laundry_kiosk_user(user):
+            if not laundry_kiosk_allowed_path(request.url.path):
+                return RedirectResponse("/laundry", status_code=302)
+        return await call_next(request)
+
+    @app.middleware("http")
     async def _hotel_nav_badges(request: Request, call_next):
         """يحسب شارات تنقل الفندق لمسارات الاستقبال.
 
@@ -587,37 +710,23 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def _dashboard_info_section_seen(request: Request, call_next):
-        """أقسام إعلامية: تُمسح الشارة عند فتح الصفحة (لكل مستخدم)."""
-        response = await call_next(request)
-        if request.method != "GET" or response.status_code >= 400:
-            return response
-        user = getattr(request.state, "current_user", None)
-        if user is None:
-            return response
-        from modules.dashboard_notify.constants import INFO_ONLY_SECTIONS
-        from modules.dashboard_notify.service import mark_seen_for_path, section_for_path
-
-        key = section_for_path(request.url.path)
-        if not key or key not in INFO_ONLY_SECTIONS:
-            return response
-        try:
-            from infra.db import get_session_factory
-
-            Session = get_session_factory()
-            db = Session()
-            try:
-                mark_seen_for_path(db, user.id, request.url.path)
-                db.commit()
-            finally:
-                db.close()
-        except Exception:
-            pass
-        return response
+        """Disabled: no COMMIT on GET. Mark-seen via activity hub POST only."""
+        return await call_next(request)
 
     # SessionMiddleware يجب أن يُضاف بعد المخصَّص ليُنفَّذ أولاً
     app.add_middleware(CsrfMiddleware)
     app.add_middleware(GZipMiddleware, minimum_size=500)
     app.add_middleware(RateLimitMiddleware)
+    from app.perf_middleware import PerformanceMiddleware, install_sqlalchemy_query_counter
+
+    app.add_middleware(PerformanceMiddleware)
+    # عدّ استعلامات SQL دائماً (لـ slow_request في الإنتاج؛ خفيف)
+    try:
+        from infra.db import get_engine as _ge
+
+        install_sqlalchemy_query_counter(_ge())
+    except Exception:
+        pass
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.secret_key,
@@ -652,6 +761,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(admin_shifts_router)
+    app.include_router(session_activity_router)
     app.include_router(catalog_router)
     app.include_router(categories_router, prefix="/catalog")
     app.include_router(catalog_import_router, prefix="/catalog")
@@ -669,6 +779,7 @@ def create_app() -> FastAPI:
     app.include_router(payables_router)
     app.include_router(delivery_router)
     app.include_router(integration_router)
+    sync_api_app.include_router(sync_api_router)
     app.include_router(sync_api_router)
     app.include_router(sync_admin_router)
     app.include_router(settings_router)
@@ -676,6 +787,7 @@ def create_app() -> FastAPI:
     app.include_router(gl_router)
     app.include_router(payments_admin_router)
     app.include_router(payments_purchases_router)
+    app.include_router(purchase_orders_router)
     app.include_router(payments_expenses_router)
     app.include_router(payments_assets_router)
     app.include_router(payments_consumables_router)
@@ -695,6 +807,9 @@ def create_app() -> FastAPI:
     app.include_router(web_chat_admin_router)
     app.include_router(shop_router)
     app.include_router(shop_api_router)
+    app.include_router(order_qr_router)
+    app.include_router(order_qr_api_router)
+    app.include_router(order_qr_admin_router)
     app.include_router(tables_router)
     app.include_router(kds_router)
     app.include_router(kitchen_departments_router)
@@ -720,8 +835,12 @@ def create_app() -> FastAPI:
     app.include_router(hotel_suites_router)
     app.include_router(hotel_suites_api_router)
     app.include_router(hotel_settle_router)
+    app.include_router(laundry_router)
+    app.include_router(laundry_admin_router)
     app.include_router(customers_export_router)
     app.include_router(customers_admin_router)
+    app.include_router(wallet_topup_router)
+    app.include_router(hotel_customers_router)
     app.include_router(loyalty_settings_router)
     app.include_router(branding_router)
     app.include_router(web_marketing_router)
@@ -736,6 +855,29 @@ def create_app() -> FastAPI:
 
     from sqlalchemy.exc import OperationalError, ProgrammingError
     from modules.hotel.shift_session import HotelShiftRedirectNeeded
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(request: Request, exc: RequestValidationError):
+        """عرض رسالة عربية بدل JSON الخام في نماذج الويب."""
+        path = request.url.path or ""
+        accept = (request.headers.get("accept") or "").lower()
+        wants_html = "text/html" in accept or "*/*" in accept or not accept
+        if path == "/auth/login" and wants_html:
+            return RedirectResponse("/auth/login?e=csrf", status_code=303)
+        # مستخدم مسجّل: لا ترسل لشاشة الدخول بسبب خطأ تحقق في نموذج
+        if wants_html and not path.startswith("/api/"):
+            if request.session.get("user_id"):
+                if path.startswith("/pos"):
+                    return RedirectResponse(
+                        "/pos?ctx_err=" + quote("تعذّر تنفيذ الطلب — تحقّق من الحقول وأعد المحاولة."),
+                        status_code=303,
+                    )
+                referer = (request.headers.get("referer") or "").strip()
+                if referer and request.base_url.hostname and request.base_url.hostname in referer:
+                    return RedirectResponse(referer, status_code=303)
+                return RedirectResponse("/", status_code=303)
+            return RedirectResponse("/auth/login?e=csrf", status_code=303)
+        return JSONResponse({"detail": exc.errors()}, status_code=422)
 
     @app.exception_handler(HotelShiftRedirectNeeded)
     async def _hotel_shift_redirect(_request: Request, exc: HotelShiftRedirectNeeded):
@@ -825,28 +967,11 @@ def create_app() -> FastAPI:
 
     from app.deps import DBSession
 
-    @app.get("/", response_class=HTMLResponse)
-    def home(
-        request: Request,
-        db: DBSession,
-        user=Depends(get_current_user),
-    ):
-        if user is None:
-            return RedirectResponse("/auth/login", status_code=302)
+    def _render_control_dashboard(request: Request, db, user):
+        """لوحة التحكم الرئيسية (روابط سريعة + مؤشرات)."""
+        from app.perf_middleware import PhaseTimer
 
-        from modules.authz.domain_scope import default_landing_path, lands_on_hotel_dashboard
-        from modules.authz.kiosk import is_cashier_kiosk_user
-
-        if is_cashier_kiosk_user(user):
-            return RedirectResponse("/pos", status_code=302)
-
-        # موظفو الفندق: لوحة الشقق مباشرة بدل صفحة الأيقونات المكررة
-        if lands_on_hotel_dashboard(user):
-            from modules.authz.kiosk import requires_hotel_shift_pin
-
-            if requires_hotel_shift_pin(user):
-                return RedirectResponse("/admin/hotel/pin", status_code=302)
-            return RedirectResponse(default_landing_path(user), status_code=302)
+        phases = PhaseTimer("/dashboard")
 
         def perm(code: str) -> bool:
             return user_has_permission(user, code)
@@ -854,6 +979,7 @@ def create_app() -> FastAPI:
         from modules.platform.business_domain import domain_label, resolve_finance_domain
 
         finance_domain = resolve_finance_domain(user, request.session)
+        phases.mark("auth_domain")
 
         try:
             stats = collect_dashboard_stats(db, domain=finance_domain)
@@ -864,6 +990,7 @@ def create_app() -> FastAPI:
                 "فشل تحميل إحصائيات اللوحة: %s", exc
             )
             stats = None
+        phases.mark("collect_stats")
 
         from modules.dashboard_notify.service import badge_counts
 
@@ -871,8 +998,9 @@ def create_app() -> FastAPI:
             badges = badge_counts(db, user.id, domain=finance_domain)
         except Exception:
             badges = {}
+        phases.mark("badges")
 
-        return templates.TemplateResponse(
+        response = templates.TemplateResponse(
             "dashboard.html",
             {
                 "request": request,
@@ -885,8 +1013,54 @@ def create_app() -> FastAPI:
                 else "الكل",
             },
         )
+        phases.mark("template")
+        phases.finish()
+        return response
 
-    return app
+    @app.get("/", response_class=HTMLResponse)
+    def home(
+        request: Request,
+        db: DBSession,
+        user=Depends(get_current_user),
+    ):
+        if user is None:
+            return RedirectResponse("/auth/login", status_code=302)
+
+        from modules.authz.domain_scope import default_landing_path, lands_on_hotel_dashboard
+
+        # موظفو الفندق: لوحة الشقق مباشرة بدل صفحة الأيقونات المكررة
+        if lands_on_hotel_dashboard(user):
+            from modules.authz.kiosk import requires_hotel_shift_pin
+
+            if requires_hotel_shift_pin(user):
+                return RedirectResponse("/admin/hotel/pin", status_code=302)
+            return RedirectResponse(default_landing_path(user), status_code=302)
+
+        return _render_control_dashboard(request, db, user)
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def control_dashboard(
+        request: Request,
+        db: DBSession,
+        user=Depends(get_current_user),
+    ):
+        """مسار صريح للوحة التحكم — لا يُعاد توجيهه إلى /pos."""
+        if user is None:
+            return RedirectResponse("/auth/login", status_code=302)
+        return _render_control_dashboard(request, db, user)
+
+    from sqlalchemy.exc import OperationalError as _SyncOpErr
+    from sqlalchemy.exc import ProgrammingError as _SyncProgErr
+
+    @sync_api_app.exception_handler(_SyncOpErr)
+    @sync_api_app.exception_handler(_SyncProgErr)
+    async def _sync_api_db_error(_request: Request, _exc: Exception):
+        """أخطاء DB على مسار المزامنة — JSON فقط (بدون صفحة HTML للإصلاح)."""
+        return JSONResponse({"detail": "database_error"}, status_code=500)
+
+    from app.sync_asgi import SyncApiDispatch
+
+    return SyncApiDispatch(app, sync_api_app)
 
 
 app = create_app()

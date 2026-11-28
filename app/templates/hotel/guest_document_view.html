@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}وثيقة {{ guest.full_name }} · {{ booking.reference }}{% endblock %}
+{% block body %}
+<div style="max-width:960px;margin:0 auto">
+  <p style="margin:0 0 0.75rem">
+    <a href="/admin/hotel/bookings/{{ booking.id }}">← رجوع لتفاصيل الحجز {{ booking.reference }}</a>
+  </p>
+  <div class="card">
+    <h1 style="margin-top:0;font-size:1.2rem">وثيقة هوية — {{ guest.full_name }}</h1>
+    {% if request.query_params.get('uploaded') %}
+    <div class="alert" style="background:#ecfdf5;border-color:#10b981;color:#065f46;margin-bottom:0.75rem">تم رفع الوثيقة بنجاح.</div>
+    {% endif %}
+    <p class="muted" style="margin:0 0 0.85rem;line-height:1.6">
+      <strong>الحجز:</strong> {{ booking.reference }}
+      · <strong>الهوية:</strong> {{ guest.id_number or '—' }}{% if guest.id_type %} ({{ guest.id_type }}){% endif %}
+      · <strong>الجنسية:</strong> {{ guest.nationality or booking.guest_nationality or '—' }}
+    </p>
+    <p style="margin:0 0 1rem">
+      <a class="btn btn-primary" href="{{ file_url }}" target="_blank" rel="noopener">فتح في تبويب جديد</a>
+      <a class="btn" href="{{ file_url }}" download style="margin-inline-start:0.35rem">تنزيل</a>
+    </p>
+    {% if is_pdf %}
+    <iframe src="{{ file_url }}" title="وثيقة {{ guest.full_name }}"
+            style="width:100%;min-height:72vh;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc"></iframe>
+    {% else %}
+    <div style="text-align:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:0.75rem">
+      <img src="{{ file_url }}" alt="وثيقة {{ guest.full_name }}"
+           style="max-width:100%;max-height:75vh;border-radius:8px;object-fit:contain" />
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

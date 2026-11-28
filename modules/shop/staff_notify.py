@@ -72,6 +72,29 @@ def build_cashier_order_whatsapp_body(db: Session, sale: Sale) -> str:
         "DINE_IN": "صالة",
     }.get(order_type.upper(), order_type or "أونلاين")
 
+    ctx = getattr(sale, "context_type", None)
+    ctx_val = getattr(ctx, "value", None) or str(ctx or "")
+    table_label = ""
+    room_label = ""
+    if str(ctx_val).upper() == "TABLE":
+        type_ar = "طلب طاولة (QR)"
+        if getattr(sale, "table", None) is not None:
+            table_label = (sale.table.name_ar or "").strip()
+        elif getattr(sale, "table_id", None):
+            table_label = str(sale.table_id)
+    elif str(ctx_val).upper() == "ROOM":
+        type_ar = "طلب شقة (QR) — على الحساب"
+        try:
+            from modules.refunds.service import get_open_room_charge
+
+            rc = get_open_room_charge(db, int(sale.id))
+            if rc is not None and getattr(rc, "room", None) is not None:
+                room_label = str(rc.room.number or "")
+            elif rc is not None:
+                room_label = str(rc.room_id or "")
+        except Exception:  # noqa: BLE001
+            pass
+
     total = Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
     zone = (getattr(sale, "delivery_zone_name", None) or "").strip()
     addr = (getattr(sale, "delivery_address", None) or "").strip()
@@ -99,6 +122,10 @@ def build_cashier_order_whatsapp_body(db: Session, sale: Sale) -> str:
         f"الزبون: {guest or '—'}\n"
         f"الهاتف: {guest_phone or '—'}\n"
     )
+    if table_label:
+        body += f"الطاولة: {table_label}\n"
+    if room_label:
+        body += f"الشقة: {room_label}\n"
     if zone:
         body += f"المنطقة: {zone}\n"
     if addr:

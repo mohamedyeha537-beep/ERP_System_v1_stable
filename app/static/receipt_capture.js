@@ -185,13 +185,25 @@
     return canvas.toDataURL("image/png");
   }
 
+  function csrfHeaders() {
+    var headers = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    var token = meta ? (meta.getAttribute("content") || "").trim() : "";
+    if (!token) {
+      var inp = document.querySelector('input[name="csrf_token"]');
+      token = inp ? String(inp.value || "").trim() : "";
+    }
+    if (token) headers["X-CSRF-Token"] = token;
+    return headers;
+  }
+
   async function postReceiptImage(url, dataUrl) {
     var res = await fetch(url, {
       method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
+      headers: csrfHeaders(),
       credentials: "same-origin",
       body: JSON.stringify({ image_png_b64: dataUrl }),
     });

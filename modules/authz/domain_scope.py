@@ -42,6 +42,7 @@ _TREASURY_ALLOWED_PREFIXES = (
 _TREASURY_HOTEL_SHIFT_REPORT = re.compile(r"^/admin/hotel/shift/\d+/(report|handoff)(/|$)")
 _TREASURY_POS_SHIFT_REPORT = re.compile(r"^/pos/shift/\d+/(report|export\.csv)(/|$)")
 _TREASURY_GL_LEDGER = re.compile(r"^/admin/gl/accounts/\d+(/|$)")
+_TREASURY_GL_JOURNAL = re.compile(r"^/admin/gl/journal(/|$)")
 _TREASURY_BOOKING_DETAIL = re.compile(r"^/admin/hotel/bookings/\d+(/|$)")
 _TREASURY_BOOKING_BLOCK = (
     "/check-in",
@@ -70,6 +71,7 @@ def treasury_clerk_allowed_path(path: str) -> bool:
         _TREASURY_HOTEL_SHIFT_REPORT.match(path)
         or _TREASURY_POS_SHIFT_REPORT.match(path)
         or _TREASURY_GL_LEDGER.match(path)
+        or _TREASURY_GL_JOURNAL.match(path)
     ):
         return True
     if _TREASURY_BOOKING_DETAIL.match(path):
@@ -80,7 +82,11 @@ def treasury_clerk_allowed_path(path: str) -> bool:
 def hotel_scope_allowed_path(path: str) -> bool:
     if _allowed_prefix(path, _ALWAYS_ALLOWED_PREFIXES):
         return True
-    if path == "/" or path.startswith("/admin/hotel/") or path.startswith("/hotel/"):
+    if path == "/" or path == "/dashboard":
+        return True
+    if path.startswith("/admin/hotel/") or path.startswith("/hotel/"):
+        return True
+    if path.startswith("/laundry"):
         return True
     if path.startswith("/admin/customers"):
         return True
@@ -105,7 +111,7 @@ def hotel_scope_allowed_path(path: str) -> bool:
 def restaurant_scope_allowed_path(path: str) -> bool:
     if _allowed_prefix(path, _ALWAYS_ALLOWED_PREFIXES):
         return True
-    if path == "/" or path == "/pos" or path.startswith("/pos/"):
+    if path == "/" or path == "/dashboard" or path == "/pos" or path.startswith("/pos/"):
         return True
     if path.startswith("/admin/tables") or path.startswith("/admin/kds"):
         return True
@@ -122,9 +128,22 @@ def restaurant_scope_allowed_path(path: str) -> bool:
     return False
 
 
+def is_laundry_scope_user(user) -> bool:
+    if user is None:
+        return False
+    from modules.platform.business_domain import LAUNDRY_STAFF_ROLE_NAME_AR
+
+    for role in list(getattr(user, "roles", None) or []):
+        if (getattr(role, "name_ar", None) or "").strip() == LAUNDRY_STAFF_ROLE_NAME_AR:
+            return True
+    return False
+
+
 def lands_on_hotel_dashboard(user) -> bool:
     """هل يجب تجاوز الصفحة الرئيسية العامة إلى لوحة الشقق؟"""
     if user is None or is_system_admin(user):
+        return False
+    if is_laundry_scope_user(user):
         return False
     if is_hotel_scope_user(user):
         return True
@@ -139,6 +158,8 @@ def default_landing_path(user) -> str:
 
     if is_treasury_clerk_user(user):
         return "/pos/treasury/desk"
+    if is_laundry_scope_user(user):
+        return "/laundry"
     if lands_on_hotel_dashboard(user):
         return "/admin/hotel/dashboard"
     if is_restaurant_scope_user(user):
@@ -158,6 +179,17 @@ def domain_scope_redirect_path(user, path: str) -> str | None:
         if not treasury_clerk_allowed_path(path):
             return "/pos/treasury/desk"
         return None
+    if is_laundry_scope_user(user):
+        if path in ("/", ""):
+            return "/laundry"
+        if path.startswith("/laundry"):
+            return None
+        if path.startswith("/pos/receipt/"):
+            return None
+        if path.startswith("/auth"):
+            return None
+        # لا إدارة أصناف ولا باقي الفندق لموظف المغسلة
+        return "/laundry"
     if lands_on_hotel_dashboard(user):
         # لا نعرض صفحة الروابط السريعة (/) — لوحة الشقق مباشرة
         if path in ("/", "") or not hotel_scope_allowed_path(path):

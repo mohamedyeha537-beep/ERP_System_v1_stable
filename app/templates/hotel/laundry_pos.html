@@ -1,0 +1,1091 @@
+{% extends "base_pos.html" %}
+{% set brand = pos_brand(request) %}
+{% block title %}جلسة المغسلة{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="/static/pos.css?v=8" />
+<style>
+  /* إخفاء بحث شريط POS في صفحة المغسلة */
+  .pos-topbar-search { display: none !important; }
+
+  .lp-app {
+    --lp-cart-pad: 13.5rem;
+    max-width: 720px;
+    margin: 0 auto;
+    min-height: calc(100dvh - var(--pos-topbar-h, 58px) - 3.25rem);
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    position: relative;
+  }
+  @media (min-width: 1100px) {
+    .lp-app { max-width: 980px; }
+  }
+  .lp-banner {
+    margin: 0 0 0.55rem;
+    padding: 0.55rem 0.85rem;
+    border-radius: 10px;
+    font-size: 0.9rem;
+  }
+  .lp-banner--ok { background: #ecfdf5; border: 1px solid #86efac; color: #065f46; }
+  .lp-banner--err { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; }
+  .lp-banner--warn { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
+
+  .lp-tabs {
+    display: flex;
+    gap: 0.4rem;
+    padding: 0.35rem;
+    background: #f1f5f9;
+    border-radius: 14px;
+    margin-bottom: 0.75rem;
+    flex-shrink: 0;
+  }
+  .lp-tabs button {
+    flex: 1;
+    text-align: center;
+    color: #475569;
+    font-weight: 800;
+    font-size: 0.95rem;
+    padding: 0.7rem 0.5rem;
+    border-radius: 11px;
+    border: 2px solid transparent;
+    background: transparent;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .lp-tabs button.is-active {
+    background: #fff;
+    color: #0f766e;
+    border-color: #99f6e4;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+  }
+
+  .lp-panel { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; }
+  .lp-panel.is-active { display: flex; }
+
+  .lp-new-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding-bottom: calc(var(--lp-cart-pad) + env(safe-area-inset-bottom, 0px));
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lp-field { margin-bottom: 0.85rem; }
+  .lp-field > span {
+    display: block;
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 0.35rem;
+  }
+  .lp-field > span .req { color: #dc2626; }
+  .lp-select {
+    width: 100%;
+    box-sizing: border-box;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 0.75rem 0.9rem;
+    font-size: 1rem;
+    background: #fff;
+    color: #0f172a;
+  }
+  .lp-select:focus {
+    outline: none;
+    border-color: #0d9488;
+    box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.15);
+  }
+
+  .lp-items { display: flex; flex-direction: column; gap: 0.75rem; }
+
+  .lp-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 16px;
+    background: #fff;
+    padding: 0.85rem;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  .lp-card__top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.65rem;
+  }
+  .lp-card__name {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 800;
+    color: #0f172a;
+  }
+  .lp-card__icon {
+    width: 64px;
+    height: 64px;
+    object-fit: contain;
+    border-radius: 12px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    flex-shrink: 0;
+  }
+  .lp-card__icon--empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.75rem;
+    color: #94a3b8;
+  }
+  .lp-opts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.4rem;
+    margin-bottom: 0.75rem;
+  }
+  .lp-opts label {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.2rem;
+    text-align: center;
+    cursor: pointer;
+    padding: 0.55rem 0.25rem;
+    border: 1.5px solid #e2e8f0;
+    border-radius: 12px;
+    background: #f8fafc;
+    font-size: 0.78rem;
+    position: relative;
+    min-width: 0;
+  }
+  .lp-opts label input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .lp-opts label:has(input:checked) {
+    border-color: #16a34a;
+    background: #f0fdf4;
+    box-shadow: 0 0 0 1px #16a34a;
+  }
+  .lp-opts label:has(input:checked)::after {
+    content: "✓";
+    position: absolute;
+    top: 0.25rem;
+    inset-inline-start: 0.35rem;
+    width: 1.05rem;
+    height: 1.05rem;
+    border-radius: 999px;
+    background: #16a34a;
+    color: #fff;
+    font-size: 0.7rem;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+  .lp-opts__label { font-weight: 700; color: #334155; }
+  .lp-opts__price {
+    font-weight: 800;
+    color: #0f766e;
+    direction: ltr;
+    unicode-bidi: isolate;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.8rem;
+  }
+  .lp-card__foot {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+  .lp-stepper {
+    display: inline-flex;
+    align-items: stretch;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #fff;
+    flex-shrink: 0;
+  }
+  .lp-stepper button {
+    width: 2.2rem;
+    border: 0;
+    background: #f1f5f9;
+    font-size: 1.15rem;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0.4rem 0;
+    color: #0f172a;
+  }
+  .lp-stepper .qty-input {
+    width: 2.4rem;
+    border: 0;
+    border-inline: 1px solid #cbd5e1;
+    text-align: center;
+    font-weight: 800;
+    font-size: 1rem;
+    -moz-appearance: textfield;
+  }
+  .lp-stepper .qty-input::-webkit-outer-spin-button,
+  .lp-stepper .qty-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .lp-add {
+    flex: 1 1 auto;
+    border: 0;
+    border-radius: 12px;
+    background: #2563eb;
+    color: #fff;
+    font-weight: 800;
+    font-size: 1rem;
+    padding: 0.7rem 0.85rem;
+    cursor: pointer;
+  }
+  .lp-add:active { transform: scale(0.98); }
+
+  .lp-sticky {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 80;
+    padding: 0.55rem 0.75rem calc(0.55rem + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(180deg, rgba(241,245,249,0) 0%, #f1f5f9 28%, #f1f5f9 100%);
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  .lp-sticky__inner {
+    pointer-events: auto;
+    max-width: 720px;
+    margin: 0 auto;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 16px;
+    box-shadow: 0 -8px 28px rgba(15, 23, 42, 0.12);
+    padding: 0.75rem;
+  }
+  @media (min-width: 1100px) {
+    .lp-sticky__inner { max-width: 980px; }
+  }
+  .lp-stats {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+  .lp-stat {
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 0.55rem 0.7rem;
+    background: #f8fafc;
+  }
+  .lp-stat__label {
+    font-size: 0.78rem;
+    color: #64748b;
+    font-weight: 600;
+    margin-bottom: 0.15rem;
+  }
+  .lp-stat__value {
+    font-size: 1.05rem;
+    font-weight: 800;
+    color: #0f172a;
+  }
+  .lp-money {
+    direction: ltr;
+    unicode-bidi: isolate;
+    font-variant-numeric: tabular-nums;
+  }
+  .lp-cart-lines {
+    max-height: 7.5rem;
+    overflow: auto;
+    margin-bottom: 0.55rem;
+    display: none;
+  }
+  .lp-cart-lines.has-items { display: block; }
+  .lp-cart-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding: 0.35rem 0;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 0.84rem;
+  }
+  .lp-cart-line button {
+    border: 0;
+    background: #fee2e2;
+    color: #b91c1c;
+    border-radius: 8px;
+    padding: 0.15rem 0.45rem;
+    font-size: 0.75rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .lp-sticky__actions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  .lp-sticky__actions .input {
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 0.55rem 0.7rem;
+  }
+  .lp-submit {
+    width: 100%;
+    border: 0;
+    border-radius: 12px;
+    background: #15803d;
+    color: #fff;
+    font-weight: 800;
+    font-size: 1.05rem;
+    padding: 0.85rem 1rem;
+    cursor: pointer;
+  }
+  .lp-submit:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .lp-print-row { display: flex; gap: 0.35rem; }
+  .lp-print-row .btn { flex: 1; }
+
+  .lp-status-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.4rem;
+    margin-bottom: 0.85rem;
+    flex-shrink: 0;
+  }
+  .lp-status-bar a {
+    text-decoration: none;
+    text-align: center;
+    white-space: nowrap;
+    padding: 0.65rem 0.35rem;
+    border-radius: 12px;
+    border: 1.5px solid #cbd5e1;
+    background: #fff;
+    color: #334155;
+    font-weight: 800;
+    font-size: 0.78rem;
+    line-height: 1.25;
+  }
+  .lp-status-bar a.is-active {
+    background: #0f766e;
+    border-color: #0f766e;
+    color: #fff;
+    box-shadow: 0 1px 0 rgba(15, 118, 110, 0.25);
+  }
+  .lp-status-bar a .cnt {
+    display: block;
+    margin-top: 0.15rem;
+    opacity: 0.85;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.72rem;
+  }
+  @media (max-width: 520px) {
+    .lp-status-bar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .lp-orders {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding-bottom: 1rem;
+  }
+  .lp-order {
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    background: #fff;
+    padding: 0.85rem;
+  }
+  .lp-order__head {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    align-items: flex-start;
+    margin-bottom: 0.45rem;
+  }
+  .lp-order__title { margin: 0; font-weight: 800; font-size: 0.98rem; }
+  .lp-order__meta { color: #64748b; font-size: 0.8rem; margin-top: 0.2rem; }
+  .lp-order__amt {
+    font-weight: 800;
+    color: #0f766e;
+    white-space: nowrap;
+  }
+  .lp-order__lines {
+    margin: 0.35rem 0 0.65rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.82rem;
+    color: #334155;
+  }
+  .lp-order__lines li { padding: 0.1rem 0; }
+  .lp-order__actions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .lp-order__status-steps {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.3rem;
+  }
+  .lp-order__status-steps button {
+    border: 1.5px solid #cbd5e1;
+    border-radius: 10px;
+    background: #f8fafc;
+    color: #334155;
+    font-weight: 700;
+    font-size: 0.72rem;
+    padding: 0.45rem 0.2rem;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+  .lp-order__status-steps button.is-current {
+    background: #0f766e;
+    border-color: #0f766e;
+    color: #fff;
+    cursor: default;
+  }
+  .lp-order__status-steps button:not(.is-current):hover {
+    border-color: #0f766e;
+    color: #0f766e;
+    background: #f0fdfa;
+  }
+  .lp-order__foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .lp-order__hint {
+    color: #64748b;
+    font-size: 0.75rem;
+  }
+  @media (max-width: 520px) {
+    .lp-order__status-steps {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .lp-empty {
+    text-align: center;
+    color: #64748b;
+    padding: 2rem 1rem;
+    font-size: 0.95rem;
+  }
+
+  @media (min-width: 900px) {
+    .lp-items {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.85rem;
+    }
+    .lp-sticky__inner { padding: 0.9rem 1rem; }
+    .lp-sticky__actions {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      align-items: end;
+      gap: 0.5rem;
+    }
+    .lp-sticky__actions .input { margin: 0; }
+    .lp-submit { width: auto; min-width: 12rem; }
+  }
+</style>
+{% endblock %}
+
+{% block pos_topbar %}
+{% if operator_name %}
+<span class="pos-shift-meta">العامل: {{ operator_name }}</span>
+{% endif %}
+{% if can_manage %}<a class="pos-topbar-btn" href="/admin/hotel/laundry">إدارة الأصناف</a>{% endif %}
+{% if not is_laundry_kiosk %}<a class="pos-topbar-btn" href="/admin/hotel/dashboard">لوحة الفندق</a>{% endif %}
+{% if requires_pin %}
+<form method="post" action="/laundry/pin/logout" style="display:inline;margin:0">
+  {% include "_csrf_field.html" %}
+  <button class="pos-topbar-btn" type="submit">إنهاء جلسة العامل</button>
+</form>
+{% endif %}
+{% if is_laundry_kiosk %}
+<a class="pos-topbar-btn" href="/auth/logout">خروج</a>
+{% elif back_url %}
+<a class="pos-topbar-btn" href="{{ back_url }}">العودة للحجز</a>
+{% endif %}
+{% endblock %}
+
+{% block body %}
+{# لا تعِد تعيين active_tab/orders_status بنفس الاسم — Jinja يفرّغ المتغيّر #}
+{% set lp_tab = active_tab|default('new') %}
+{% set lp_status = orders_status|default('RECEIVED') %}
+{% set lp_status_label = orders_status_label|default('تم الاستلام') %}
+<div class="lp-app" id="lp-app">
+  {% if error %}
+  <div class="lp-banner lp-banner--err">{{ error }}</div>
+  {% endif %}
+  {% if saved %}
+  <div class="lp-banner lp-banner--ok" id="laundry-saved-banner">
+    {% if saved == 'transferred' %}
+    تم نقل الفاتورة إلى الشقة الصحيحة ✓
+    {% elif saved == 'voided' %}
+    تم حذف فاتورة المغسلة من حساب الشقة ✓
+    {% else %}
+    تم استلام طلب المغسلة
+    {% if sale_id %}— فاتورة #{{ sale_id }}{% endif %}
+    {% if sale_id %}
+    · <a href="/pos/receipt/{{ sale_id }}" target="_blank" rel="noopener">طباعة الفاتورة</a>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if not rooms %}
+  <div class="lp-banner lp-banner--warn">لا توجد شقق مسكونة حالياً — لا يمكن إنشاء طلب مغسلة.</div>
+  {% endif %}
+  {% if not items %}
+  <div class="lp-banner lp-banner--warn">لا توجد أصناف مغسلة نشطة{% if can_manage %} — <a href="/admin/hotel/laundry">إدارة المغسلة</a>{% endif %}.</div>
+  {% endif %}
+
+  <nav class="lp-tabs" role="tablist" aria-label="أقسام المغسلة">
+    <button type="button" class="lp-tab{% if lp_tab != 'orders' %} is-active{% endif %}"
+            data-lp-tab="new" role="tab"
+            aria-selected="{{ 'true' if lp_tab != 'orders' else 'false' }}">طلب جديد</button>
+    <button type="button" class="lp-tab{% if lp_tab == 'orders' %} is-active{% endif %}"
+            data-lp-tab="orders" role="tab"
+            aria-selected="{{ 'true' if lp_tab == 'orders' else 'false' }}">طلبات سابقة</button>
+  </nav>
+
+  <section class="lp-panel{% if lp_tab != 'orders' %} is-active{% endif %}" id="lp-panel-new" data-lp-panel="new" aria-label="طلب جديد">
+    <div class="lp-new-scroll" id="lp-new-scroll">
+      <div class="lp-field">
+        <span>اختر الغرفة <span class="req">*</span></span>
+        <select id="room-select" class="lp-select" {% if not rooms %}disabled{% endif %}>
+          <option value="">— اختر الشقة —</option>
+          {% for r in rooms %}
+          <option value="{{ r.id }}"
+                  data-label="#{{ r.number }}{% if r.guest_name or r.pos_guest_name %} — {{ r.guest_name or r.pos_guest_name }}{% endif %}"
+                  {% if selected_room_id and r.id == selected_room_id %}selected{% endif %}>
+            #{{ r.number }} — {{ r.guest_name or r.pos_guest_name or 'نزيل' }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="lp-items" id="laundry-grid" aria-label="أصناف المغسلة">
+        {% for it in items %}
+        <article class="lp-card" data-item-id="{{ it.id }}" data-name="{{ it.name_ar }}">
+          <div class="lp-card__top">
+            <p class="lp-card__name">{{ it.name_ar }}</p>
+            {% if it.icon_url %}
+            <img class="lp-card__icon" src="{{ it.icon_url }}" alt="" />
+            {% else %}
+            <div class="lp-card__icon lp-card__icon--empty" aria-hidden="true">👕</div>
+            {% endif %}
+          </div>
+          <div class="lp-opts" role="radiogroup" aria-label="نوع الخدمة لـ {{ it.name_ar }}">
+            {% for o in it.options %}
+            <label>
+              <input type="radio" class="opt-cb" name="laundry_opt_{{ it.id }}" value="{{ o.key }}"
+                     data-option="{{ o.key }}" data-label="{{ o.label }}" data-price="{{ o.price }}"
+                     data-express-price="{{ o.express_price if o.express_price is not none else '' }}"
+                     data-express-available="{{ '1' if o.express_available else '0' }}"
+                     {% if loop.first %}checked{% endif %} />
+              <span class="lp-opts__label">{{ o.label }}</span>
+              <span class="lp-opts__price lp-money">د.ل {{ o.price }}{% if o.express_available %} · مستعجل {{ o.express_price }}{% endif %}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <div class="lp-card__foot">
+            <div class="lp-stepper" dir="ltr">
+              <button type="button" class="qty-dec" aria-label="تنقيص الكمية">−</button>
+              <input type="number" class="qty-input" min="1" step="1" value="1" inputmode="numeric" />
+              <button type="button" class="qty-inc" aria-label="زيادة الكمية">+</button>
+            </div>
+            <button type="button" class="lp-add btn-add-item">إضافة</button>
+          </div>
+        </article>
+        {% else %}
+        <p class="lp-empty">لا توجد أصناف للعرض.</p>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="lp-sticky" id="lp-sticky">
+      <div class="lp-sticky__inner">
+        <div class="lp-cart-tools" id="cart-tools" style="display:none;margin:0 0 0.35rem;gap:0.4rem;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn" id="btn-express-all" style="font-size:0.82rem;padding:0.25rem 0.55rem">الكل مستعجل</button>
+          <button type="button" class="btn" id="btn-express-none" style="font-size:0.82rem;padding:0.25rem 0.55rem">إلغاء المستعجل</button>
+        </div>
+        <div class="lp-cart-lines" id="cart-lines" aria-live="polite"></div>
+        <div class="lp-stats">
+          <div class="lp-stat">
+            <div class="lp-stat__label">عدد القطع</div>
+            <div class="lp-stat__value"><span id="cart-pieces">0</span> قطع</div>
+          </div>
+          <div class="lp-stat">
+            <div class="lp-stat__label">الإجمالي</div>
+            <div class="lp-stat__value lp-money">د.ل <span id="cart-total-val">0.000</span></div>
+          </div>
+        </div>
+        <form method="post" action="/laundry/charge" id="laundry-charge-form" class="lp-sticky__actions">
+          {% include "_csrf_field.html" %}
+          <input type="hidden" name="room_id" id="form-room-id" value="{% if selected_room_id %}{{ selected_room_id }}{% endif %}" />
+          <input type="hidden" name="cart_json" id="form-cart-json" value="[]" />
+          {% if back_url %}<input type="hidden" name="back" value="{{ back_url }}" />{% endif %}
+          <input name="note" class="input" placeholder="ملاحظة (اختياري)" />
+          <button class="lp-submit" type="submit" id="btn-charge" disabled>✓ استلام الطلب</button>
+          <div class="lp-print-row">
+            <button type="button" class="btn" id="btn-print-draft" disabled>🖨 مسودة</button>
+            {% if sale_id %}
+            <a class="btn btn-primary" id="btn-print-sale" href="/pos/receipt/{{ sale_id }}" target="_blank" rel="noopener">🖨 الفاتورة</a>
+            {% else %}
+            <a class="btn" id="btn-print-sale" href="#" target="_blank" rel="noopener" style="display:none">🖨 الفاتورة</a>
+            {% endif %}
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section class="lp-panel{% if lp_tab == 'orders' %} is-active{% endif %}" id="lp-panel-orders" data-lp-panel="orders" aria-label="طلبات سابقة">
+    <div class="lp-status-bar" role="tablist" aria-label="حالات الطلب">
+      {% for st in laundry_statuses %}
+      <a href="/laundry?tab=orders&status={{ st.key }}"
+         role="tab"
+         aria-selected="{{ 'true' if lp_status == st.key else 'false' }}"
+         class="{% if lp_status == st.key %}is-active{% endif %}">
+        {{ st.label }}
+        <span class="cnt">({{ laundry_status_counts.get(st.key, 0) }})</span>
+      </a>
+      {% endfor %}
+    </div>
+    <div class="lp-orders">
+      {% for o in laundry_orders %}
+      <article class="lp-order">
+        <div class="lp-order__head">
+          <div>
+            <h3 class="lp-order__title">{{ o.title }}</h3>
+            <div class="lp-order__meta">
+              شقة #{{ o.room_number }} · {{ o.guest_name }}
+              · {{ '%.0f'|format(o.pieces) }} قطعة
+              {% if o.created_at %}· {{ pos_format_dt(o.created_at, '%Y-%m-%d %H:%M') }}{% endif %}
+            </div>
+          </div>
+          <div class="lp-order__amt lp-money">د.ل {{ '%.3f'|format(o.amount) }}</div>
+        </div>
+        {% if o.line_labels %}
+        <ul class="lp-order__lines">
+          {% for lab in o.line_labels %}<li>{{ lab }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        <form method="post" action="/laundry/orders/{{ o.service_id }}/status" class="lp-order__actions">
+          {% include "_csrf_field.html" %}
+          <div class="lp-order__status-steps" role="group" aria-label="تغيير حالة الطلب">
+            {% for st in laundry_statuses %}
+            <button type="submit"
+                    name="status"
+                    value="{{ st.key }}"
+                    class="{% if o.status == st.key %}is-current{% endif %}"
+                    {% if o.status == st.key %}aria-current="true" disabled{% endif %}
+                    title="{% if o.status == st.key %}الحالة الحالية{% else %}نقل إلى {{ st.label }}{% endif %}">
+              {{ st.label }}
+            </button>
+            {% endfor %}
+          </div>
+          <div class="lp-order__foot">
+            <span class="lp-order__hint">يمكن الرجوع لأي حالة سابقة إذا تم التغيير بالخطأ</span>
+            {% if o.sale_id %}
+            <a class="btn" href="/pos/receipt/{{ o.sale_id }}" target="_blank" rel="noopener">فاتورة</a>
+            {% endif %}
+          </div>
+        </form>
+        <div class="lp-order__fix" style="display:flex;flex-wrap:wrap;gap:0.45rem;margin-top:0.55rem;padding-top:0.55rem;border-top:1px dashed #e2e8f0">
+          <details style="flex:1 1 14rem">
+            <summary class="btn" style="cursor:pointer;display:inline-block">نقل إلى شقة أخرى</summary>
+            <form method="post" action="/laundry/orders/{{ o.service_id }}/transfer" style="margin-top:0.45rem;display:grid;gap:0.4rem">
+              {% include "_csrf_field.html" %}
+              <input type="hidden" name="status" value="{{ lp_status }}" />
+              <label style="font-size:0.85rem">الشقة الصحيحة
+                <select name="target_room_id" required style="width:100%">
+                  <option value="">— اختر —</option>
+                  {% for r in rooms %}
+                  <option value="{{ r.id }}">شقة {{ r.number }}{% if r.guest_name or r.pos_guest_name %} — {{ r.guest_name or r.pos_guest_name }}{% endif %}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label style="font-size:0.85rem">ملاحظة (اختياري)
+                <input name="reason" placeholder="اختيرت الشقة بالخطأ" style="width:100%" />
+              </label>
+              <button class="btn btn-primary" type="submit"
+                      onclick="return confirm('نقل هذه الفاتورة إلى الشقة المختارة؟');">تأكيد النقل</button>
+            </form>
+          </details>
+          <details style="flex:1 1 12rem">
+            <summary class="btn" style="cursor:pointer;display:inline-block;color:#b91c1c;border-color:#fecaca">حذف الفاتورة</summary>
+            <form method="post" action="/laundry/orders/{{ o.service_id }}/void" style="margin-top:0.45rem;display:grid;gap:0.4rem"
+                  onsubmit="return confirm('حذف فاتورة المغسلة من حساب الشقة نهائياً؟');">
+              {% include "_csrf_field.html" %}
+              <input type="hidden" name="status" value="{{ lp_status }}" />
+              <label style="font-size:0.85rem">سبب الحذف *
+                <input name="reason" required minlength="3" placeholder="شقة خاطئة / طلب ملغى" style="width:100%" />
+              </label>
+              <button class="btn" type="submit" style="color:#b91c1c;border-color:#fca5a5;background:#fef2f2">تأكيد الحذف</button>
+            </form>
+          </details>
+        </div>
+      </article>
+      {% else %}
+      <p class="lp-empty">لا توجد طلبات في حالة «{{ lp_status_label }}».</p>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+
+<iframe id="laundry-print-frame" title="طباعة" style="position:absolute;width:0;height:0;border:0;left:-9999px"></iframe>
+
+<script>
+(function () {
+  var app = document.getElementById('lp-app');
+  var sticky = document.getElementById('lp-sticky');
+  var panelNew = document.getElementById('lp-panel-new');
+
+  function syncCartPad() {
+    if (!app || !sticky || !panelNew || !panelNew.classList.contains('is-active')) {
+      if (app) app.style.setProperty('--lp-cart-pad', '0px');
+      return;
+    }
+    var h = Math.ceil(sticky.getBoundingClientRect().height || 180);
+    app.style.setProperty('--lp-cart-pad', (h + 12) + 'px');
+  }
+
+  function showTab(name) {
+    document.querySelectorAll('[data-lp-tab]').forEach(function (btn) {
+      var on = btn.getAttribute('data-lp-tab') === name;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-lp-panel]').forEach(function (panel) {
+      panel.classList.toggle('is-active', panel.getAttribute('data-lp-panel') === name);
+    });
+    if (sticky) sticky.style.display = name === 'new' ? '' : 'none';
+    syncCartPad();
+    try {
+      var url = new URL(window.location.href);
+      url.searchParams.set('tab', name);
+      if (name !== 'orders') url.searchParams.delete('status');
+      window.history.replaceState({}, '', url.pathname + '?' + url.searchParams.toString());
+    } catch (err) {}
+  }
+
+  document.querySelectorAll('[data-lp-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      showTab(btn.getAttribute('data-lp-tab') || 'new');
+    });
+  });
+
+  if (sticky) sticky.style.display = (panelNew && panelNew.classList.contains('is-active')) ? '' : 'none';
+  window.addEventListener('resize', syncCartPad);
+  syncCartPad();
+  setTimeout(syncCartPad, 50);
+
+  var cart = [];
+  var roomSelect = document.getElementById('room-select');
+  var formRoom = document.getElementById('form-room-id');
+  var formCart = document.getElementById('form-cart-json');
+  var cartLines = document.getElementById('cart-lines');
+  var cartTools = document.getElementById('cart-tools');
+  var cartPieces = document.getElementById('cart-pieces');
+  var cartTotalVal = document.getElementById('cart-total-val');
+  var btnCharge = document.getElementById('btn-charge');
+  var btnPrintDraft = document.getElementById('btn-print-draft');
+  var btnPrintSale = document.getElementById('btn-print-sale');
+  var lastSaleId = {% if sale_id and sale_id|string|trim %}{{ sale_id|int }}{% else %}null{% endif %};
+  var grid = document.getElementById('laundry-grid');
+  if (!grid) return;
+
+  function lineUnitPrice(row) {
+    if (row.express && row.express_price != null && row.express_price !== '') {
+      return Number(row.express_price);
+    }
+    return Number(row.base_price != null ? row.base_price : row.price);
+  }
+  function applyExpress(row, on) {
+    if (on && !(row.express_available)) {
+      alert('لا يوجد سعر مستعجل لهذا الخيار — راجع إدارة أصناف المغسلة.');
+      return false;
+    }
+    row.express = !!on;
+    row.price = lineUnitPrice(row);
+    row.option_label = row.option_base_label + (row.express ? ' · مستعجل' : '');
+    return true;
+  }
+
+  function csrfToken() {
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    return (meta && meta.getAttribute('content')) || '';
+  }
+  function logActivity(payload) {
+    try {
+      var headers = { 'Content-Type': 'application/json' };
+      var tok = csrfToken();
+      if (tok) headers['X-CSRF-Token'] = tok;
+      fetch('/laundry/activity', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(payload || {}),
+        credentials: 'same-origin',
+        keepalive: true
+      }).catch(function () {});
+    } catch (err) {}
+  }
+  function money(n) {
+    return (Math.round(Number(n) * 1000) / 1000).toFixed(3);
+  }
+  function currentRoomId() {
+    return formRoom && formRoom.value ? formRoom.value : null;
+  }
+  function selectedRoomLabel() {
+    if (!roomSelect || !roomSelect.value || !roomSelect.selectedOptions.length) return '—';
+    var opt = roomSelect.selectedOptions[0];
+    return opt.getAttribute('data-label') || opt.textContent || '—';
+  }
+  function syncRoom() {
+    if (roomSelect && formRoom) formRoom.value = roomSelect.value || '';
+    if (btnCharge) btnCharge.disabled = !cart.length || !(formRoom && formRoom.value);
+    if (btnPrintDraft) btnPrintDraft.disabled = !cart.length;
+  }
+  if (roomSelect) roomSelect.addEventListener('change', syncRoom);
+
+  function renderCart() {
+    var total = 0;
+    var pieces = 0;
+    cartLines.innerHTML = '';
+    cart.forEach(function (row, idx) {
+      row.price = lineUnitPrice(row);
+      var line = Number(row.quantity) * Number(row.price);
+      total += line;
+      pieces += Number(row.quantity) || 0;
+      var div = document.createElement('div');
+      div.className = 'lp-cart-line';
+      var expressCtl = row.express_available
+        ? ('<label style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.82rem;margin-inline-start:0.35rem">' +
+           '<input type="checkbox" data-express="' + idx + '"' + (row.express ? ' checked' : '') + ' /> مستعجل</label>')
+        : '';
+      div.innerHTML =
+        '<div><strong>' + row.name + '</strong> · ' + row.option_label +
+        ' · ×' + row.quantity + ' · <span class="lp-money">د.ل ' + money(line) + '</span>' +
+        expressCtl + '</div>' +
+        '<button type="button" data-rm="' + idx + '">حذف</button>';
+      cartLines.appendChild(div);
+    });
+    cartLines.classList.toggle('has-items', cart.length > 0);
+    if (cartTools) {
+      cartTools.style.display = cart.length ? 'flex' : 'none';
+    }
+    cartPieces.textContent = String(pieces);
+    cartTotalVal.textContent = money(total);
+    formCart.value = JSON.stringify(cart.map(function (r) {
+      return {
+        item_id: r.item_id,
+        option: r.option,
+        quantity: r.quantity,
+        express: !!r.express
+      };
+    }));
+    syncRoom();
+    syncCartPad();
+  }
+
+  cartLines.addEventListener('change', function (e) {
+    var box = e.target.closest('[data-express]');
+    if (!box) return;
+    var idx = Number(box.getAttribute('data-express'));
+    var row = cart[idx];
+    if (!row) return;
+    if (!applyExpress(row, box.checked)) {
+      box.checked = false;
+      return;
+    }
+    renderCart();
+  });
+
+  var btnExpressAll = document.getElementById('btn-express-all');
+  var btnExpressNone = document.getElementById('btn-express-none');
+  if (btnExpressAll) {
+    btnExpressAll.addEventListener('click', function () {
+      var skipped = 0;
+      cart.forEach(function (row) {
+        if (!row.express_available) { skipped += 1; return; }
+        applyExpress(row, true);
+      });
+      renderCart();
+      if (skipped && skipped === cart.length) {
+        alert('لا توجد أسعار مستعجلة للأصناف في السلة — راجع إدارة الأصناف.');
+      }
+    });
+  }
+  if (btnExpressNone) {
+    btnExpressNone.addEventListener('click', function () {
+      cart.forEach(function (row) { applyExpress(row, false); });
+      renderCart();
+    });
+  }
+
+  cartLines.addEventListener('click', function (e) {
+    var rm = e.target.closest('[data-rm]');
+    if (!rm) return;
+    var idx = Number(rm.getAttribute('data-rm'));
+    var removed = cart[idx];
+    cart.splice(idx, 1);
+    renderCart();
+    if (removed) {
+      logActivity({
+        action: 'line_remove',
+        item_id: removed.item_id,
+        name: removed.name,
+        option: removed.option,
+        option_label: removed.option_label,
+        quantity: removed.quantity,
+        room_id: currentRoomId()
+      });
+    }
+  });
+
+  grid.addEventListener('click', function (e) {
+    var stepBtn = e.target.closest('.qty-inc, .qty-dec');
+    if (stepBtn) {
+      var stepCard = stepBtn.closest('.lp-card');
+      var stepInp = stepCard && stepCard.querySelector('.qty-input');
+      if (!stepInp) return;
+      var cur = Math.max(1, parseInt(stepInp.value || '1', 10) || 1);
+      if (stepBtn.classList.contains('qty-inc')) cur += 1;
+      else cur = Math.max(1, cur - 1);
+      stepInp.value = String(cur);
+      return;
+    }
+    var btn = e.target.closest('.btn-add-item');
+    if (!btn) return;
+    var card = btn.closest('.lp-card');
+    if (!card) return;
+    if (!formRoom.value) {
+      alert('اختر الشقة من القائمة أولاً.');
+      if (roomSelect) roomSelect.focus();
+      return;
+    }
+    var itemId = Number(card.getAttribute('data-item-id'));
+    var name = card.getAttribute('data-name') || '';
+    var qtyInp = card.querySelector('.qty-input');
+    var qty = Math.max(1, parseInt(qtyInp && qtyInp.value ? qtyInp.value : '1', 10) || 1);
+    var cb = card.querySelector('.opt-cb:checked');
+    if (!cb) {
+      alert('اختر خياراً واحداً: غسيل أو مكوى أو غسيل ومكوى.');
+      return;
+    }
+    var option = cb.getAttribute('data-option');
+    var label = cb.getAttribute('data-label');
+    var price = cb.getAttribute('data-price');
+    var expressPrice = cb.getAttribute('data-express-price') || '';
+    var expressAvailable = cb.getAttribute('data-express-available') === '1';
+    var existing = cart.find(function (r) {
+      return r.item_id === itemId && r.option === option && !r.express;
+    });
+    if (existing) {
+      var prevQty = existing.quantity;
+      existing.quantity += qty;
+      logActivity({
+        action: 'qty_change',
+        item_id: itemId,
+        name: name,
+        option: option,
+        option_label: label,
+        old_quantity: prevQty,
+        quantity: existing.quantity,
+        room_id: currentRoomId()
+      });
+    } else {
+      cart.push({
+        item_id: itemId,
+        name: name,
+        option: option,
+        option_base_label: label,
+        option_label: label,
+        base_price: price,
+        express_price: expressPrice || null,
+        express_available: expressAvailable,
+        express: false,
+        price: price,
+        quantity: qty
+      });
+      logActivity({
+        action: 'line_add',
+        item_id: itemId,
+        name: name,
+        option: option,
+        option_label: label,
+        quantity: qty,
+        room_id: currentRoomId()
+      });
+    }
+    if (qtyInp) qtyInp.value = '1';
+    renderCart();
+  });
+
+  var chargeForm = document.getElementById('laundry-charge-form');
+  if (chargeForm) {
+    chargeForm.addEventListener('submit', function (e) {
+      syncRoom();
+      renderCart();
+      if (!formRoom.value) {
+        e.preventDefault();
+        alert('اختر الشقة أولاً.');
+        return;
+      }
+      if (!cart.length) {
+        e.preventDefault();
+        alert('السلة فارغة.');
+        return;
+      }
+      if (!confirm('تأكيد استلام طلب المغسلة على حساب الشقة «' + selectedRoomLabel() + '»؟')) {
+        e.preventDefault();
+      }
+    });
+  }
+
+  function printDraft() {
+    if (!cart.length) return;
+    var total = 0;
+    var rows = cart.map(function (r) {
+      var line = Number(r.quantity) * Number(r.price);
+      total += line;
+      return '<tr><td>' + r.name + ' <small>(' + r.option_label + ')</small></td><td>' + r.quantity + '</td><td>د.ل ' + money(line) + '</td></tr>';
+    }).join('');
+    var html =
+      '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>' +
+      '<title>مسودة مغسلة</title>' +
+      '<style>body{font-family:Tahoma,sans-serif;padding:12px;font-size:13px}' +
+      'h1{font-size:16px;margin:0 0 8px}table{width:100%;border-collapse:collapse}' +
+      'th,td{border-bottom:1px solid #ddd;padding:4px;text-align:right}' +
+      '.total{font-weight:bold;margin-top:10px;font-size:15px}</style></head><body>' +
+      '<h1>مسودة طلب مغسلة</h1>' +
+      '<p>' + (selectedRoomLabel() || '') + '</p>' +
+      '<table><thead><tr><th>الصنف</th><th>الكمية</th><th>المبلغ</th></tr></thead><tbody>' +
+      rows + '</tbody></table>' +
+      '<p class="total">الإجمالي: د.ل ' + money(total) + '</p>' +
+      '<script>window.onload=function(){window.print();}<\/script></body></html>';
+    var frame = document.getElementById('laundry-print-frame');
+    var doc = frame.contentWindow.document;
+    doc.open();
+    doc.write(html);
+    doc.close();
+  }
+  if (btnPrintDraft) btnPrintDraft.addEventListener('click', printDraft);
+  if (lastSaleId && btnPrintSale) {
+    btnPrintSale.style.display = '';
+    btnPrintSale.href = '/pos/receipt/' + lastSaleId;
+  }
+  syncRoom();
+  renderCart();
+})();
+</script>
+{% endblock %}

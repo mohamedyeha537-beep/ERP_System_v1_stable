@@ -1,5 +1,6 @@
 /**
- * طباعة أمر التجهيز / الفاتورة من نقطة البيع عبر iframe مخفي.
+ * طباعة أمر التجهيز / الفاتورة من نقطة البيع.
+ * المسار المباشر: POST silent-print (نص ESC/POS عبر الوكيل) — بدون iframe/html2canvas.
  */
 (function (global) {
   "use strict";
@@ -27,33 +28,32 @@
   }
 
   function financialDocQuery(docKind) {
-    // invoice = فاتورة نهائية بعد إقفال الفاتورة · receipt = إيصال قبض لأي دفعة
     if (docKind === "invoice" || docKind === "final") return "doc=invoice";
     if (docKind === "receipt" || docKind === "rcp") return "doc=receipt";
     return "";
   }
 
-  function printPath(saleId, autoprint, docKind) {
-    var ap = autoprint !== false ? "1" : "0";
+  function silentPrintUrl(saleId, docKind) {
     var kind = docKind || "prebill";
     if (kind === "prebill" || kind === "kitchen") {
-      return (
-        "/pos/prebill/" +
-        encodeURIComponent(String(saleId)) +
-        "?autoprint=" +
-        ap +
-        "&embed=1"
-      );
+      return "/pos/prebill/" + encodeURIComponent(String(saleId)) + "/silent-print";
     }
-    var q = financialDocQuery(kind);
-    return (
-      "/pos/receipt/" +
-      encodeURIComponent(String(saleId)) +
-      "?autoprint=" +
-      ap +
-      "&embed=1" +
-      (q ? "&" + q : "")
-    );
+    return "/pos/receipt/" + encodeURIComponent(String(saleId)) + "/silent-print";
+  }
+
+  function csrfHeaders() {
+    var headers = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    var token = meta ? (meta.getAttribute("content") || "").trim() : "";
+    if (!token) {
+      var inp = document.querySelector('input[name="csrf_token"]');
+      token = inp ? String(inp.value || "").trim() : "";
+    }
+    if (token) headers["X-CSRF-Token"] = token;
+    return headers;
   }
 
   function previewPath(saleId, autoprint, docKind) {
@@ -77,65 +77,36 @@
     );
   }
 
-  function printViaIframe(path, saleId) {
-    return new Promise(function (resolve) {
-      var done = false;
-      var iframe = document.createElement("iframe");
-      iframe.setAttribute("title", "طباعة");
-      iframe.style.cssText =
-        "position:fixed;width:320px;height:720px;right:0;bottom:0;" +
-        "border:0;opacity:0.01;pointer-events:none;z-index:-1";
-
-      function finish(payload) {
-        if (done) return;
-        done = true;
-        window.removeEventListener("message", onMsg);
-        clearTimeout(timer);
-        setTimeout(function () {
-          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-        }, 400);
-        resolve(payload || { ok: false, error: "تعذّرت الطباعة" });
-      }
-
-      function onMsg(ev) {
-        if (!ev.data || ev.data.type !== "pos-receipt-print") return;
-        if (String(ev.data.saleId) !== String(saleId)) return;
-        finish(ev.data);
-      }
-
-      var timer = setTimeout(function () {
-        finish({ ok: false, error: "انتهت مهلة الطباعة — تحقق من وكيل الطباعة" });
-      }, 50000);
-
-      window.addEventListener("message", onMsg);
-      iframe.src = path;
-      document.body.appendChild(iframe);
-    });
-  }
-
   global.posReceiptPrint = async function (saleId, autoprint, docKind) {
     if (!saleId) return false;
     var kind = docKind || "prebill";
     toast("جاري تجهيز الطباعة…", "ok");
-    var path = printPath(saleId, autoprint, kind);
-    var out = await printViaIframe(path, saleId);
-    if (out.ok) {
-      if (out.message !== "") {
-        toast(out.message || "تم إرسال الطباعة للطابعة", "ok");
+    try {
+      var res = await fetch(silentPrintUrl(saleId, kind), {
+        method: "POST",
+        headers: csrfHeaders(),
+        credentials: "same-origin",
+        body: JSON.stringify({}),
+      });
+      var data = {};
+      try {
+        data = await res.json();
+      } catch (e) {
+        data = {};
       }
-      return true;
+      if (res.ok && data.ok) {
+        toast("تم إرسال الطباعة للطابعة", "ok");
+        return true;
+      }
+      var err =
+        (data && data.error) ||
+        ("تعذّرت الطباعة" + (res.status ? " (" + res.status + ")" : ""));
+      toast(err, "err");
+      return false;
+    } catch (e) {
+      toast((e && e.message) || "تعذّرت الطباعة — تحقق من السيرفر ووكيل الطباعة", "err");
+      return false;
     }
-    if (out.needsBrowserPrint) {
-      toast("الطباعة المباشرة غير مفعّلة — سيتم فتح نافذة الطباعة الآن", "ok");
-      window.open(
-        previewPath(saleId, true, kind),
-        "pos_receipt_print_" + saleId,
-        "noopener,width=480,height=720"
-      );
-      return true;
-    }
-    toast(out.error || "تعذّرت الطباعة", "err");
-    return false;
   };
 
   global.posReceiptPreview = function (saleId, docKind) {
@@ -157,14 +128,21 @@
     }
     toast("جاري إرسال الفاتورة على واتساب…", "ok");
     try {
-      var res = await fetch("/pos/receipt/" + encodeURIComponent(String(saleId)) + "/send-whatsapp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ phone: phone }),
-      });
+      var res = await fetch(
+        "/pos/receipt/" + encodeURIComponent(String(saleId)) + "/send-whatsapp",
+        {
+          method: "POST",
+          headers: csrfHeaders(),
+          credentials: "same-origin",
+          body: JSON.stringify({ phone: phone }),
+        }
+      );
       var data = {};
-      try { data = await res.json(); } catch (e) { data = {}; }
+      try {
+        data = await res.json();
+      } catch (e) {
+        data = {};
+      }
       if (!res.ok || !data.ok) {
         toast((data && data.error) || "تعذّر الإرسال على واتساب", "err");
         return false;

@@ -1,0 +1,28 @@
+{# رابط أو رفع وثيقة هوية — المتغيرات: g, booking (أو b), request #}
+{% set booking = booking|default(b|default(none)) %}
+{% set g = g|default(guest|default(none)) %}
+
+{% if g and g.id and g.id_document_filename and booking %}
+<a href="/admin/hotel/bookings/{{ booking.id }}/guest-document?guest_id={{ g.id }}"
+   class="btn doc-link"
+   style="font-size:0.78rem;padding:0.2rem 0.55rem;display:inline-block;background:#ecfdf5;border-color:#86efac;color:#065f46;font-weight:700"
+   title="مراجعة وثيقة {{ g.full_name }}">🪪 عرض</a>
+{% elif g and g.id and booking and guest_doc_allow_upload|default(false) and can_upload_guest_document|default(false) %}
+<form method="post"
+      action="/admin/hotel/bookings/{{ booking.id }}/guests/{{ g.id }}/id-document"
+      enctype="multipart/form-data"
+      style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;margin:0">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+  <input type="file"
+         name="id_document"
+         class="staying-guest-doc-file"
+         accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+         required
+         style="max-width:10rem;font-size:0.72rem" />
+  <button type="submit" class="btn btn-primary" style="font-size:0.72rem;padding:0.2rem 0.55rem">رفع ثم عرض</button>
+</form>
+{% elif g and g.id %}
+<span class="muted" style="font-size:0.78rem" title="لم تُرفع وثيقة لهذا النزيل">لا وثيقة</span>
+{% else %}
+<span class="muted">—</span>
+{% endif %}

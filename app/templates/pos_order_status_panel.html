@@ -26,6 +26,7 @@
         <div class="pos-order-status-actions">
           {% if kitchen_workflow_enabled and row.can_send %}
           <form method="post" action="/pos/order/{{ row.id }}/send-kitchen" style="margin:0">
+  {% include "_csrf_field.html" %}
             <button type="submit" class="btn btn-primary pos-status-btn">إرسال</button>
           </form>
           {% elif kitchen_workflow_enabled and row.pipeline_key in ('entering', 'sent', 'sent_pending', 'kitchen_working') and not row.can_send %}
@@ -33,6 +34,7 @@
           {% endif %}
           {% if row.can_present %}
           <form method="post" action="/pos/order/{{ row.id }}/mark-served" style="margin:0">
+  {% include "_csrf_field.html" %}
             <input type="hidden" name="return_to" value="pos" />
             <button type="submit" class="btn pos-status-btn" style="background:#059669;border-color:#047857;color:#fff">تقديم</button>
           </form>
@@ -45,6 +47,7 @@
           {% endif %}
           {% if not row.can_send and not row.can_present and not row.can_driver and not row.can_checkout and row.pipeline_key not in ('entering',) %}
           <form method="post" action="/pos/open-order/{{ row.id }}" style="margin:0">
+  {% include "_csrf_field.html" %}
             <button type="submit" class="btn pos-status-btn">فتح</button>
           </form>
           {% endif %}

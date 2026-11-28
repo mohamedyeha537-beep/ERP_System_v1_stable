@@ -11,19 +11,27 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import or_, select
 from starlette.requests import Request
 
-from app.deps import DBSession, require_permission
+from app.deps import DBSession, require_permission, require_any_permission
 from app.jinja_env import templates
 from modules.authz.models import User
-from modules.authz.permissions import CUSTOMERS_MANAGE, CUSTOMERS_VIEW
+from modules.authz.permissions import (
+    CUSTOMERS_MANAGE,
+    CUSTOMERS_VIEW,
+    CUSTOMERS_WALLET_TO_CASH,
+    HOTEL_BOOKING_CREATE,
+    HOTEL_BOOKING_MANAGE,
+)
 from modules.customers.service import (
     CustomersError,
+    DEFAULT_CUSTOMERS_PAGE_SIZE,
+    MAX_CUSTOMERS_PAGE_SIZE,
     adjust_points,
     adjust_wallet,
     archive_customer,
     create_customer,
     delete_customer,
     get_customer,
-    list_customers,
+    list_customers_page,
     list_transactions,
     list_wallet_transactions,
     loyalty_settings,
@@ -38,6 +46,28 @@ from modules.customers.import_handlers import handle_customers_import
 router = APIRouter(prefix="/admin/customers", tags=["customers"])
 _view = require_permission(CUSTOMERS_VIEW)
 _manage = require_permission(CUSTOMERS_MANAGE)
+_wallet_to_cash = require_permission(CUSTOMERS_WALLET_TO_CASH)
+_manage_desk = require_any_permission(
+    CUSTOMERS_MANAGE,
+    HOTEL_BOOKING_CREATE,
+    HOTEL_BOOKING_MANAGE,
+)
+
+
+def _parse_page_params(request: Request) -> tuple[int, int]:
+    try:
+        page = int(request.query_params.get("page") or "1")
+    except ValueError:
+        page = 1
+    try:
+        page_size = int(
+            request.query_params.get("page_size") or str(DEFAULT_CUSTOMERS_PAGE_SIZE)
+        )
+    except ValueError:
+        page_size = DEFAULT_CUSTOMERS_PAGE_SIZE
+    page = max(1, page)
+    page_size = max(1, min(page_size, MAX_CUSTOMERS_PAGE_SIZE))
+    return page, page_size
 
 
 @router.get("", response_class=HTMLResponse)
@@ -46,6 +76,7 @@ def customers_page(
     db: DBSession,
     user: User = Depends(_view),
 ):
+    """قائمة العملاء — قراءة فقط (لا backfill/إصلاح بيانات في GET)."""
     import logging
 
     from modules.customers.service import resolve_customer_list_domain
@@ -56,6 +87,7 @@ def customers_page(
     show_inactive = request.query_params.get("show_inactive") == "1"
     customer_type = (request.query_params.get("type") or "").strip() or None
     domain_raw = (request.query_params.get("domain") or "").strip() or None
+    page, page_size = _parse_page_params(request)
     list_domain = resolve_customer_list_domain(
         user, request.session, explicit=domain_raw if domain_raw != "all" else None
     )
@@ -63,31 +95,37 @@ def customers_page(
     if domain_raw == "all" and is_system_admin(user):
         list_domain = None
     try:
-        # إصلاح ربط حجوزات الفندق ← قائمة العملاء (مجال/شركة)
-        if list_domain is not None and getattr(list_domain, "value", None) == "hotel":
-            from modules.customers.service import backfill_hotel_customers_from_bookings
-
-            try:
-                n = backfill_hotel_customers_from_bookings(db, limit=300)
-                if n:
-                    db.commit()
-            except Exception:  # noqa: BLE001
-                db.rollback()
-                log.exception("hotel customers backfill failed")
-        customers = list_customers(
+        customers, total_count, page, page_size = list_customers_page(
             db,
             search=search or None,
             only_active=not show_inactive,
             customer_type=customer_type,
             business_domain=list_domain,
+            page=page,
+            page_size=page_size,
         )
+        page_count = max(1, (total_count + page_size - 1) // page_size) if total_count else 1
+        if page > page_count:
+            page = page_count
+            customers, total_count, page, page_size = list_customers_page(
+                db,
+                search=search or None,
+                only_active=not show_inactive,
+                customer_type=customer_type,
+                business_domain=list_domain,
+                page=page,
+                page_size=page_size,
+            )
         settings = loyalty_settings(db)
         grand = total_points_grand(
             db,
             business_domain=list_domain,
             only_active=not show_inactive,
         )
-        customer_rows = [(c, customer_stats(db, c)) for c in customers]
+        from modules.customers.stats import customer_stats_map_for_list
+
+        stats_map = customer_stats_map_for_list(db, customers)
+        customer_rows = [(c, stats_map[int(c.id)]) for c in customers]
     except Exception as exc:
         log.exception("customers page failed: %s", exc)
         return templates.TemplateResponse(
@@ -108,6 +146,11 @@ def customers_page(
                     "min_points_to_redeem": Decimal("50"),
                 },
                 "grand_points": Decimal("0"),
+                "total_count": 0,
+                "page": 1,
+                "page_size": DEFAULT_CUSTOMERS_PAGE_SIZE,
+                "page_count": 1,
+                "show_inactive": show_inactive,
                 "saved": request.query_params.get("saved"),
                 "error": (
                     "تعذّر تحميل العملاء. أعد تشغيل التطبيق لترقية قاعدة البيانات "
@@ -129,6 +172,10 @@ def customers_page(
             "loyalty": settings,
             "grand_points": grand,
             "show_inactive": show_inactive,
+            "total_count": total_count,
+            "page": page,
+            "page_size": page_size,
+            "page_count": page_count,
             "saved": request.query_params.get("saved"),
             "error": request.query_params.get("error"),
         },
@@ -139,7 +186,7 @@ def customers_page(
 def customers_add(
     request: Request,
     db: DBSession,
-    user: User = Depends(_manage),
+    user: User = Depends(_manage_desk),
     phone: str = Form(...),
     name: str = Form(""),
     email: str = Form(""),
@@ -336,6 +383,83 @@ def customers_purge(
     return RedirectResponse("/admin/customers?saved=purged", status_code=302)
 
 
+@router.post("/{cid}/merge", response_class=HTMLResponse)
+def customers_merge(
+    cid: int,
+    db: DBSession,
+    _: User = Depends(_manage),
+    other_id: str = Form(...),
+    keep_name_from: str = Form("survivor"),
+):
+    from modules.customers.merge import merge_customers
+
+    try:
+        other = int((other_id or "").strip())
+    except (TypeError, ValueError):
+        return RedirectResponse(
+            f"/admin/customers/{cid}?error=" + quote("اختر العميل المكرر للدمج."),
+            status_code=302,
+        )
+    keep = (keep_name_from or "survivor").strip().lower()
+    if keep not in ("survivor", "loser"):
+        keep = "survivor"
+    try:
+        result = merge_customers(
+            db,
+            survivor_id=int(cid),
+            loser_id=other,
+            keep_name_from=keep,  # type: ignore[arg-type]
+        )
+        db.commit()
+    except CustomersError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/customers/{cid}?error=" + quote(str(e)),
+            status_code=302,
+        )
+    msg = (
+        f"تم الدمج: الاسم الباقي «{result.kept_name}» — "
+        f"حجوزات {result.bookings_moved} · مبيعات {result.sales_moved} · "
+        f"محفظة +{result.wallet_added}"
+    )
+    return RedirectResponse(
+        f"/admin/customers/{cid}?saved=" + quote(msg),
+        status_code=302,
+    )
+
+
+@router.post("/{cid}/attach-company-bookings", response_class=HTMLResponse)
+def customers_attach_company_bookings(
+    cid: int,
+    db: DBSession,
+    _: User = Depends(_manage),
+):
+    from modules.customers.merge import attach_orphan_bookings_to_company
+
+    try:
+        result = attach_orphan_bookings_to_company(db, company_id=int(cid))
+        db.commit()
+    except CustomersError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/customers/{cid}?error=" + quote(str(e)),
+            status_code=302,
+        )
+    if result.bookings_updated <= 0:
+        return RedirectResponse(
+            f"/admin/customers/{cid}?error="
+            + quote("لا توجد حجوزات مسجّلة كضيف فقط لإلحاقها بالشركة."),
+            status_code=302,
+        )
+    msg = (
+        f"أُلحقت {result.bookings_updated} حجزاً بحساب «{result.company_name}»"
+    )
+    return RedirectResponse(
+        f"/admin/customers/{cid}?saved=" + quote(msg),
+        status_code=302,
+    )
+
+
 @router.post("/{cid}/delete", response_class=HTMLResponse)
 def customers_delete(
     cid: int,
@@ -388,6 +512,7 @@ def customer_detail(
         is_company_customer,
         resolve_customer_list_domain,
     )
+    from modules.authz.service import user_has_permission
     from modules.platform.business_domain import is_system_admin
 
     c = get_customer(db, cid)
@@ -493,6 +618,61 @@ def customer_detail(
         except Exception:  # noqa: BLE001
             db.rollback()
             company_agreement = None
+    company_bookings_for_invoice: list = []
+    try:
+        from modules.hotel.company_invoice import party_bookings_ui_rows
+
+        company_bookings_for_invoice = party_bookings_ui_rows(db, c, limit=100)
+    except Exception as exc:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "party invoice booking list failed for customer %s: %s", cid, exc
+        )
+        db.rollback()
+        company_bookings_for_invoice = []
+    from modules.customers.merge import (
+        count_orphan_company_bookings,
+        customer_display_name,
+    )
+
+    merge_candidates = [
+        {
+            "id": int(co.id),
+            "label": customer_display_name(co),
+            "phone": co.phone,
+            "type": co.customer_type.value,
+        }
+        for co in company_accounts
+    ]
+    # أضف أفراداً نشطين أيضاً لقائمة الدمج (غير الشركات فقط)
+    extra_people = list(
+        db.scalars(
+            select(Customer)
+            .where(
+                Customer.is_active.is_(True),
+                Customer.id != int(cid),
+                Customer.customer_type != CustomerType.COMPANY,
+            )
+            .order_by(Customer.name, Customer.phone)
+            .limit(300)
+        ).all()
+    )
+    seen_merge = {row["id"] for row in merge_candidates}
+    for person in extra_people:
+        if int(person.id) in seen_merge:
+            continue
+        merge_candidates.append(
+            {
+                "id": int(person.id),
+                "label": customer_display_name(person),
+                "phone": person.phone,
+                "type": person.customer_type.value,
+            }
+        )
+    orphan_company_bookings = 0
+    if c.customer_type == CustomerType.COMPANY:
+        orphan_company_bookings = count_orphan_company_bookings(db, int(c.id))
     return templates.TemplateResponse(
         "admin_customer_detail.html",
         {
@@ -516,12 +696,94 @@ def customer_detail(
             "messaging_enabled": messaging_enabled(db),
             "company_agreement": company_agreement,
             "service_catalog": service_catalog,
+            "merge_candidates": merge_candidates,
+            "orphan_company_bookings": orphan_company_bookings,
             "agreement_change_pending": agreement_change_pending,
             "agreement_change_history": agreement_change_history,
             "msg_opt_in": bool(msg_profile and msg_profile.opt_in),
             "msg_channel": msg_profile.preferred_channel if msg_profile else "whatsapp",
             "can_pick_domain": is_system_admin(user),
             "company_accounts": company_accounts,
+            "can_wallet_to_cash": user_has_permission(user, CUSTOMERS_WALLET_TO_CASH),
+            "company_bookings_for_invoice": company_bookings_for_invoice,
+        },
+    )
+
+
+@router.get("/{cid:int}/company-invoice", response_class=HTMLResponse)
+@router.get("/{cid:int}/party-invoice", response_class=HTMLResponse)
+def company_consolidated_invoice_print(
+    request: Request,
+    cid: int,
+    db: DBSession,
+    user: User = Depends(_view),
+    date_from: str | None = None,
+    date_to: str | None = None,
+    filter_mode: str | None = None,
+):
+    """فاتورة نهائية مجمّعة لفرد أو شركة — حسب التاريخ أو حسب الحجوزات المحددة."""
+    from datetime import date as date_cls
+
+    from modules.branding.service import get_hotel_branding, hotel_display_name
+    from modules.hotel.company_invoice import build_party_consolidated_invoice
+
+    c = get_customer(db, cid)
+    if c is None:
+        return RedirectResponse(
+            "/admin/customers?error=" + quote("العميل غير موجود."),
+            status_code=302,
+        )
+
+    def _parse_d(raw: str | None) -> date_cls | None:
+        text = (raw or "").strip()
+        if not text:
+            return None
+        try:
+            return date_cls.fromisoformat(text[:10])
+        except ValueError:
+            return None
+
+    ids: list[int] = []
+    for raw in request.query_params.getlist("booking_id"):
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            ids.append(n)
+    ids = sorted(set(ids))
+
+    mode = (filter_mode or request.query_params.get("filter_mode") or "").strip().lower()
+    if mode not in ("date", "booking"):
+        if date_from or date_to:
+            mode = "date"
+        else:
+            mode = "booking"
+
+    kind = getattr(c.customer_type, "value", "INDIVIDUAL")
+    display_name = (
+        (c.company_name or c.name)
+        if str(kind).upper() == "COMPANY"
+        else (c.name or c.company_name)
+    )
+
+    invoice = build_party_consolidated_invoice(
+        db,
+        c,
+        party_name=display_name or f"عميل #{cid}",
+        party_phone=c.phone,
+        date_from=_parse_d(date_from),
+        date_to=_parse_d(date_to),
+        booking_ids=ids or None,
+        filter_mode=mode,
+    )
+    return templates.TemplateResponse(
+        "hotel/company_consolidated_invoice.html",
+        {
+            "request": request,
+            "invoice": invoice,
+            "hotel_branding": get_hotel_branding(db),
+            "hotel_name": hotel_display_name(db),
         },
     )
 
@@ -534,7 +796,11 @@ def customer_wallet_txn_print(
     db: DBSession,
     _: User = Depends(_view),
 ):
+    from modules.branding.service import get_hotel_branding, hotel_display_name
     from modules.customers.models import CustomerWalletTransaction
+    from modules.hotel.checkin_welcome import get_reception_phone
+    from modules.payments.models import PaymentMethod
+    from modules.settings.service import get_setting
 
     c = get_customer(db, cid)
     txn = db.get(CustomerWalletTransaction, tid)
@@ -547,6 +813,14 @@ def customer_wallet_txn_print(
     kind_ar = "إيداع" if amt > 0 else ("صرف" if amt < 0 else "تعديل")
     from modules.customers.service import _staff_label
 
+    # البيان يُعرض كوسيلة الدفع (حسب طلب الاستقبال)
+    payment_label = (txn.note or "").strip()
+    if not payment_label and txn.payment_method_id:
+        pm = db.get(PaymentMethod, int(txn.payment_method_id))
+        if pm is not None:
+            payment_label = (pm.name_ar or "").strip()
+    hotel_brand = get_hotel_branding(db)
+
     return templates.TemplateResponse(
         "admin_customer_wallet_print.html",
         {
@@ -556,6 +830,12 @@ def customer_wallet_txn_print(
             "kind_ar": kind_ar,
             "employee": _staff_label(db, user_id=txn.created_by_id),
             "amount_abs": abs(amt),
+            "payment_label": payment_label or "—",
+            "hotel_brand": hotel_brand,
+            "hotel_name": hotel_display_name(db),
+            "hotel_phone": get_reception_phone(db),
+            "hotel_address": (get_setting(db, "hotel_address", "") or "").strip()
+            or (hotel_brand.get("header_tagline") or ""),
         },
     )
 
@@ -708,11 +988,11 @@ def customer_post_hotel_credits(
     user: User = Depends(_manage),
     booking_id: str = Form(""),
 ):
-    """ترحيل يدوي لأرصدة الحجوزات المغلقة إلى محفظة هذا الحساب."""
+    """ترحيل يدوي لأرصدة الحجوزات (مفتوحة ومغلقة) إلى محفظة هذا الحساب."""
     from modules.customers.account_balance import _customer_booking_match_clauses
-    from modules.hotel.booking_models import BookingStatus, HotelBooking
+    from modules.hotel.booking_models import HotelBooking
     from modules.hotel.booking_service import (
-        consolidate_checked_out_credits_to_wallet,
+        consolidate_customer_booking_credits_to_wallet,
         transfer_booking_overpay_to_customer_wallet,
     )
 
@@ -736,20 +1016,16 @@ def customer_post_hotel_credits(
             )
             if booking is None or int(booking.id) not in ids:
                 raise CustomersError("الحجز لا يخص هذا الحساب.")
-            if booking.booking_status != BookingStatus.CHECKED_OUT:
-                raise CustomersError(
-                    "لا يُرحَّل رصيد حجز مفتوح — يبقى على كشف الحجز حتى المغادرة."
-                )
             moved = transfer_booking_overpay_to_customer_wallet(
                 db,
                 booking,
                 user_id=user.id,
                 wallet_customer_id=int(cid),
-                note=f"ترحيل يدوي لرصيد حجز {booking.reference} إلى محفظة #{cid}",
+                note=f"ترحيل رصيد حجز {booking.reference} إلى محفظة #{cid}",
             )
         else:
-            moved = consolidate_checked_out_credits_to_wallet(
-                db, int(cid), user_id=user.id
+            moved = consolidate_customer_booking_credits_to_wallet(
+                db, int(cid), user_id=user.id, include_open=True
             )
         db.commit()
     except CustomersError as exc:
@@ -766,7 +1042,7 @@ def customer_post_hotel_credits(
         )
     if moved <= 0:
         return RedirectResponse(
-            f"/admin/customers/{cid}?error={quote('لا يوجد رصيد مغلق للترحيل. إن ظهر المبلغ فهو على حجز ما زال مفتوحاً.')}#booking-credits",
+            f"/admin/customers/{cid}?error={quote('لا يوجد فائض على الحجوزات للترحيل إلى المحفظة.')}#booking-credits",
             status_code=302,
         )
     return RedirectResponse(
@@ -841,6 +1117,49 @@ def customer_adjust_wallet(
             f"/admin/customers/{cid}?error={e}", status_code=302
         )
     return RedirectResponse(f"/admin/customers/{cid}?saved=wallet", status_code=302)
+
+
+@router.post("/{cid}/wallet-to-cash", response_class=HTMLResponse)
+def customer_wallet_to_cash(
+    cid: int,
+    db: DBSession,
+    user: User = Depends(_wallet_to_cash),
+    amount: str = Form(...),
+    destination: str = Form(...),
+    method_kind: str = Form("CASH"),
+    note: str = Form(""),
+):
+    """تحويل رصيد محفظة إلى الاستقبال أو الخزينة الرئيسية — حالات خاصة."""
+    from modules.customers.wallet_to_cash import transfer_wallet_to_cash_account
+
+    try:
+        amt = Decimal(amount.strip())
+    except (InvalidOperation, ValueError):
+        return RedirectResponse(
+            f"/admin/customers/{cid}?error={quote('قيمة غير صحيحة.')}",
+            status_code=302,
+        )
+    try:
+        transfer_wallet_to_cash_account(
+            db,
+            customer_id=cid,
+            amount=amt,
+            destination=destination,
+            method_kind=method_kind,
+            user_id=user.id,
+            note=note,
+        )
+        db.commit()
+    except CustomersError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/customers/{cid}?error={quote(str(e))}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/admin/customers/{cid}?saved=wallet_to_cash",
+        status_code=302,
+    )
 
 
 @router.post("/{cid}/send-message", response_class=HTMLResponse)

@@ -61,6 +61,14 @@
         <label>واتساب الصيانة</label>
         <input class="input" name="maintenance_phone" value="{{ default_maintenance_phone }}" dir="ltr" placeholder="0912345678" />
       </div>
+      <div>
+        <label>اسم موظف المغسلة</label>
+        <input class="input" name="laundry_name" value="{{ default_laundry_name|default('') }}" placeholder="مثال: سامي — مغسلة" />
+      </div>
+      <div>
+        <label>واتساب المغسلة</label>
+        <input class="input" name="laundry_phone" value="{{ default_laundry_phone|default('') }}" dir="ltr" placeholder="0912345678" />
+      </div>
       <div><button class="btn btn-primary" type="submit">حفظ</button></div>
     </div>
   </form>

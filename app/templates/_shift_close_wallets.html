@@ -31,8 +31,8 @@
     </div>
     <div class="shift-close-wallet-row__box shift-close-wallet-row__box--expected">
       <span class="shift-close-wallet-row__box-label">المتوقع</span>
-      <span class="shift-close-wallet-row__box-value">
-        {{ pos_money(row.close_expected if row.close_expected is not none else row.sales_total) }} <span class="money-currency">د.ل</span>
+      <span class="shift-close-wallet-row__box-value" data-expected-value="1" title="المتوقع من النظام">
+        {{ pos_money(row.close_expected or 0) }} <span class="money-currency">د.ل</span>
       </span>
     </div>
     <div class="shift-close-wallet-row__box shift-close-wallet-row__box--counted">

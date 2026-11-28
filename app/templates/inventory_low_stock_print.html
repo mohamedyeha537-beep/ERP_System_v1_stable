@@ -14,16 +14,18 @@
   </style>
 </head>
 <body>
-  <div class="no-print" style="margin-bottom:1rem">
+  <div class="no-print" style="margin-bottom:1rem;display:flex;gap:0.5rem;flex-wrap:wrap">
     <button onclick="window.print()">طباعة</button>
+    <a href="/inventory/low-stock/export.xlsx?w={{ warehouse.id }}">تصدير Excel</a>
+    <a href="/inventory/low-stock/export.csv?w={{ warehouse.id }}">تصدير CSV</a>
     <button onclick="navigator.share && navigator.share({title: document.title, text: document.querySelector('table') ? 'قائمة نواقص مخزن' : ''})">مشاركة (إن وُجدت)</button>
   </div>
   <h1>قائمة أصناف منخفضة المخزون</h1>
-  <p class="muted">المخزن: <strong>{{ warehouse.name_ar }}</strong> — {{ pos_format_dt(printed_at, '%Y-%m-%d %H:%M') }}</p>
+  <p class="muted">المخزن: <strong>{{ warehouse.name_ar }}</strong> — {{ pos_format_dt(printed_at, '%Y-%m-%d %H:%M') }} — {{ low_stock|length if low_stock else 0 }} صنف</p>
   <p class="muted">لتسليم مدير المخزن: صرف من الرئيسي أو إصدار أمر شراء.</p>
   {% if low_stock %}
   <table>
-    <thead><tr><th>#</th><th>الصنف</th><th>المتاح</th><th>الحد الأدنى</th><th>الوحدة</th></tr></thead>
+    <thead><tr><th>#</th><th>الصنف</th><th>المتاح</th><th>الحد الأدنى</th><th>الوحدة</th><th>الحالة</th></tr></thead>
     <tbody>
       {% for p, qty in low_stock %}
       <tr>
@@ -32,6 +34,7 @@
         <td style="color:#b91c1c;font-weight:700">{{ pos_qty(qty) }}</td>
         <td>{{ pos_qty(p.reorder_level) }}</td>
         <td>{{ p.unit }}</td>
+        <td>{% if qty < 0 %}سالب{% else %}منخفض{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

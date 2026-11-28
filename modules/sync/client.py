@@ -39,7 +39,12 @@ def _json_default(obj: Any) -> Any:
 _SYNC_USER_AGENT = "POS2-SyncClient/1.0 (+https://baytak.baytak.ly)"
 
 
-def _http_post(url: str, payload: dict[str, Any], api_key: str) -> dict[str, Any] | None:
+def _http_post(
+    url: str,
+    payload: dict[str, Any],
+    api_key: str,
+    timeout: int = 45,
+) -> dict[str, Any] | None:
     data = json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
@@ -54,7 +59,7 @@ def _http_post(url: str, payload: dict[str, Any], api_key: str) -> dict[str, Any
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = resp.read().decode("utf-8")
         if not body:
             return None
@@ -108,49 +113,80 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
             db.rollback()
             return 0, str(exc)
 
-    push = SyncPushIn(
-        events=[
-            {
-                "event_id": ev.event_id,
-                "site_id": ev.site_id,
-                "action": ev.action,
-                "table_name": ev.table_name,
-                "record_id": ev.record_id,
-                "payload_json": ev.payload_json,
-                "source_updated_at": ev.source_updated_at,
-            }
-            for ev in events
-        ]
-    )
+    def _payload_for(batch: list) -> dict:
+        return SyncPushIn(
+            events=[
+                {
+                    "event_id": ev.event_id,
+                    "site_id": ev.site_id,
+                    "action": ev.action,
+                    "table_name": ev.table_name,
+                    "record_id": "" if ev.record_id in (None, "None") else ev.record_id,
+                    "payload_json": ev.payload_json,
+                    "source_updated_at": ev.source_updated_at,
+                }
+                for ev in batch
+            ]
+        ).model_dump(mode="json")
 
-    try:
-        resp = _http_post(
-            f"{base}/api/sync/push",
-            push.model_dump(mode="json"),
-            settings.online_sync_api_key,
-        )
-        acked = []
-        failed = []
+    def _apply_response(resp: dict | None) -> tuple[list[str], list[tuple[str, str]]]:
+        acked_ids: list[str] = []
+        failed_ids: list[tuple[str, str]] = []
         if resp and "results" in resp:
             for result in resp["results"]:
                 eid = result.get("event_id")
                 if result.get("applied"):
-                    acked.append(eid)
+                    acked_ids.append(eid)
                 else:
-                    failed.append((eid, result.get("message", "apply failed")))
+                    failed_ids.append((eid, result.get("message", "apply failed")))
+        return acked_ids, failed_ids
 
-        mark_events_sent(db, acked, acked=True)
-        for eid, msg in failed:
-            mark_events_sent(db, [eid], error=msg[:500])
+    acked_total = 0
+    first_error: str | None = None
+    # دفعة من 100 حجز تتجاوز مهلة الاتصال ولا يُحفظ أي نجاح. أرسل مجموعات صغيرة وثبّت كل مجموعة.
+    chunk_size = 5
+    try:
+        for start in range(0, len(events), chunk_size):
+            chunk = events[start : start + chunk_size]
+            try:
+                resp = _http_post(
+                    f"{base}/api/sync/push",
+                    _payload_for(chunk),
+                    settings.online_sync_api_key,
+                    timeout=90,
+                )
+                acked, failed = _apply_response(resp)
+            except Exception as batch_exc:
+                log.warning("batch push failed (%s); retrying one by one", batch_exc)
+                acked, failed = [], []
+                for ev in chunk:
+                    try:
+                        resp = _http_post(
+                            f"{base}/api/sync/push",
+                            _payload_for([ev]),
+                            settings.online_sync_api_key,
+                            timeout=60,
+                        )
+                        one_acked, one_failed = _apply_response(resp)
+                        acked.extend(one_acked)
+                        failed.extend(one_failed)
+                    except Exception as one_exc:
+                        failed.append((ev.event_id, str(one_exc)[:500]))
 
-        update_sync_state(
-            db,
-            is_online=True,
-            last_push_at=datetime.now(timezone.utc),
-            last_error=None,
-        )
-        db.commit()
-        return len(acked), None
+            mark_events_sent(db, acked, acked=True)
+            for eid, msg in failed:
+                mark_events_sent(db, [eid], error=msg[:500])
+                if first_error is None:
+                    first_error = msg
+            acked_total += len(acked)
+            update_sync_state(
+                db,
+                is_online=True,
+                last_push_at=datetime.now(timezone.utc),
+                last_error=None if acked else (first_error[:500] if first_error else None),
+            )
+            db.commit()
+        return acked_total, None if acked_total or not first_error else first_error
     except Exception as exc:
         update_sync_state(
             db,
@@ -242,15 +278,16 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
             finally:
                 db.info["_sync_processing"] = False
 
-            state = get_or_create_sync_state(db, get_site_id())
-            state.last_event_id = last_event_id_out
-            last_id = last_event_id_out
+            # update_sync_state يعمل expire_all ويمسح last_event_id إن كُتب قبله.
             update_sync_state(
                 db,
                 is_online=True,
                 last_pull_at=datetime.now(timezone.utc),
                 last_error=None,
             )
+            state = get_or_create_sync_state(db, get_site_id())
+            state.last_event_id = last_event_id_out
+            last_id = last_event_id_out
             db.commit()
 
             if not resp.get("has_more"):

@@ -353,3 +353,49 @@ def inventory_export_xlsx(
         ),
         [SheetSpec(name="المخزون", headers=headers, rows=rows)],
     )
+
+
+def _low_stock_export_table(
+    db: Session, warehouse_id: int
+) -> tuple[list[str], list[list]]:
+    from modules.inventory.service import low_stock_products
+
+    items = sorted(
+        low_stock_products(db, warehouse_id),
+        key=lambda row: Decimal(str(row[1] or 0)),
+    )
+    headers = ["#", "الصنف", "المتاح", "حد التنبيه", "الوحدة", "الحالة"]
+    rows: list[list] = []
+    for i, (product, qty) in enumerate(items, start=1):
+        q = Decimal(str(qty or 0))
+        status = "سالب" if q < 0 else "منخفض"
+        rows.append(
+            [
+                i,
+                product.name_ar,
+                format_qty_plain(q),
+                format_qty_plain(product.reorder_level),
+                product.unit or "",
+                status,
+            ]
+        )
+    return headers, rows
+
+
+def low_stock_export_csv(db: Session, warehouse_id: int, warehouse_name: str):
+    from modules.reporting.exports import csv_response
+
+    headers, rows = _low_stock_export_table(db, warehouse_id)
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (warehouse_name or "wh"))
+    return csv_response(f"low-stock-{safe}", headers, rows)
+
+
+def low_stock_export_xlsx(db: Session, warehouse_id: int, warehouse_name: str):
+    from modules.reporting.exports import SheetSpec, xlsx_response
+
+    headers, rows = _low_stock_export_table(db, warehouse_id)
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (warehouse_name or "wh"))
+    return xlsx_response(
+        f"low-stock-{safe}",
+        [SheetSpec(name="تنبيه نفاد", headers=headers, rows=rows)],
+    )

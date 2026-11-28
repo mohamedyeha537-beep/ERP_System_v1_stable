@@ -1,7 +1,7 @@
 ﻿{% extends "base.html" %}
 {% block title %}لوحة الشقق{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="/static/hotel_dashboard.css?v=41" />
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=50" />
 <style>
   .hotel-desk-grid .qlink.qlink--active,
   .hotel-desk-grid .qlink.is-active-view {
@@ -46,6 +46,7 @@
   <div class="apt-page-header__actions">
     <a class="btn btn-primary" href="/admin/hotel/bookings?scope=open">الحجوزات</a>
     <a class="btn" href="/hotel/settle">تسوية حسابات</a>
+    <a class="btn" href="/admin/hotel/pricing-events">أحداث التسعير</a>
     <a class="btn" href="/admin/hotel/rooms">إعداد</a>
   </div>
 </div>
@@ -72,7 +73,7 @@
 
 {% if summary.debt_grand_total > 0 and not dash_view %}
 <div class="fd-alert fd-alert--danger" role="alert">
-  <strong>⚠️ تنبيه ديون:</strong>
+  <strong>⚠️ تنبيه مستحقات:</strong>
   إجمالي غير المدفوع <strong>{{ '%.3f'|format(summary.debt_grand_total) }} د.ل</strong>
   على {{ summary.debt_stay_rooms + summary.debt_laundry_rooms + summary.debt_restaurant_rooms }} شقة/حساب —
   <a href="/admin/hotel/debts">ذمم الحجوزات</a>
@@ -82,27 +83,27 @@
 {% endif %}
 
 <details class="hotel-debt-details"{% if summary.debt_grand_total > 0 or (dash_view and dash_view.startswith('debt_')) %} open{% endif %}>
-  <summary>تفاصيل الديون (إقامة · مغسلة · مطعم)</summary>
-  <section class="quick-grid hotel-debt-grid" aria-label="تتبع الديون — اضغط للتصفية">
+  <summary>تفاصيل المستحقات (إقامة · مغسلة · مطعم)</summary>
+  <section class="quick-grid hotel-debt-grid" aria-label="تتبع المستحقات — اضغط للتصفية">
     <a class="qlink{% if dash_view == 'debt_stay' %} is-active-view{% endif %}{% if summary.debt_stay_total > 0 %} qlink--warn{% endif %}" href="/admin/hotel/dashboard?view=debt_stay#focus-panel" style="--accent:#6366f1">
       <div class="qicon" aria-hidden="true">🛏️</div>
       <div>
         <div class="qtitle">{{ '%.3f'|format(summary.debt_stay_total) }} د.ل</div>
-        <div class="qhint">ديون إقامة · {{ summary.debt_stay_rooms }} شقة</div>
+        <div class="qhint">مستحقات إقامة · {{ summary.debt_stay_rooms }} شقة</div>
       </div>
     </a>
     <a class="qlink{% if dash_view == 'debt_laundry' %} is-active-view{% endif %}{% if summary.debt_laundry_total > 0 %} qlink--warn{% endif %}" href="/admin/hotel/dashboard?view=debt_laundry#focus-panel" style="--accent:#14b8a6">
       <div class="qicon" aria-hidden="true">👕</div>
       <div>
         <div class="qtitle">{{ '%.3f'|format(summary.debt_laundry_total) }} د.ل</div>
-        <div class="qhint">ديون مغسلة · {{ summary.debt_laundry_rooms }} شقة</div>
+        <div class="qhint">مستحقات مغسلة · {{ summary.debt_laundry_rooms }} شقة</div>
       </div>
     </a>
     <a class="qlink{% if dash_view == 'debt_restaurant' %} is-active-view{% endif %}{% if summary.debt_restaurant_total > 0 %} qlink--warn{% endif %}" href="/admin/hotel/dashboard?view=debt_restaurant#focus-panel" style="--accent:#f59e0b">
       <div class="qicon" aria-hidden="true">🍽️</div>
       <div>
         <div class="qtitle">{{ '%.3f'|format(summary.debt_restaurant_total) }} د.ل</div>
-        <div class="qhint">ديون مطعم · {{ summary.debt_restaurant_rooms }} شقة</div>
+        <div class="qhint">مستحقات مطعم · {{ summary.debt_restaurant_rooms }} شقة</div>
       </div>
     </a>
   </section>
@@ -229,8 +230,9 @@
 </div>
 {% if not dash_view %}
 <p class="muted apt-grid-note">
-  🟢 متاحة · 🔴 مشغولة · 🟠 محجوزة · 🟡 صيانة · 🟤 منتهي وقت المغادرة · 🟠 بانتظار السداد · 🔵 تمديد إقامة · 🚪 مغادرة اليوم · ⚠️ دين
+  🟢 متاحة · 🔴 مشغولة · 🟠 محجوزة · 🟡 صيانة · 🟤 منتهي وقت المغادرة · 🟠 بانتظار السداد · 🔵 تمديد إقامة · 🚪 مغادرة اليوم · ⚠️ مستحق
   <br />النص داخل الكرت = <strong>الحالة الحالية</strong> · الزر أسفل الكرت = <strong>إجراء</strong>
+  <br />للشقة المشغولة: اضغط <strong>📅 حجز لاحق</strong> لحجز نزيل بعد تاريخ المغادرة الحالية.
 </p>
 {% endif %}
 {% if can_maintain %}

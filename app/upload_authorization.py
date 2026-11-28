@@ -106,6 +106,19 @@ def _hotel_proof_linked(db: Session, variants: list[str]) -> bool:
     )
 
 
+def _hotel_service_invoice_linked(db: Session, variants: list[str]) -> bool:
+    from modules.hotel.booking_models import HotelBookingService
+
+    return (
+        db.execute(
+            select(HotelBookingService.id)
+            .where(_column_matches(HotelBookingService.invoice_filename, variants))
+            .limit(1)
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
 def _sale_proof_linked(db: Session, variants: list[str]) -> bool:
     from modules.payments.models import SalePayment
 
@@ -193,6 +206,29 @@ def user_may_access_upload(
         ):
             return False
         return _hotel_proof_linked(db, variants)
+
+    if rel.startswith("hotel/service_invoices/"):
+        if not _has_any(
+            db,
+            user,
+            (
+                HOTEL_BOOKING_VIEW,
+                HOTEL_BOOKING_MANAGE,
+                HOTEL_BOOKING_CREATE,
+                HOTEL_DEBTS_VIEW,
+                HOTEL_DEBTS_COLLECT,
+            ),
+        ):
+            return False
+        try:
+            return _hotel_service_invoice_linked(db, variants)
+        except Exception:  # noqa: BLE001
+            # عمود invoice_filename قد لا يكون مرقّعاً بعد
+            return _has_any(
+                db,
+                user,
+                (HOTEL_BOOKING_VIEW, HOTEL_BOOKING_MANAGE, HOTEL_BOOKING_CREATE),
+            )
 
     if rel.startswith("hotel/agreement_requests/"):
         return _has_any(

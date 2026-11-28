@@ -119,7 +119,6 @@ def portal_create_room_order(
 ) -> int:
     """إنشاء Sale ROOM وقيده على الشقة — يُرجع sale_id."""
     from modules.catalog.models import Product
-    from modules.hotel.service import open_room_charge
     from modules.sales.models import SaleContext, SaleSource
     from modules.sales.service import (
         SalesError,
@@ -135,7 +134,7 @@ def portal_create_room_order(
     if booking.booking_status != BookingStatus.CHECKED_IN:
         raise BookingError("الطلب متاح أثناء الإقامة فقط (بعد Check-in).")
     if booking.room_id is None:
-        raise BookingError("لم تُعيَّن غرفة بعد.")
+        raise BookingError("لم تُعيَّن شقة بعد.")
 
     product = db.get(Product, product_id)
     if product is None:
@@ -149,14 +148,13 @@ def portal_create_room_order(
         send_draft_to_kitchen(db, sale.id, user_id, room_session_ok=True)
     except SalesError:
         pass
-    complete_sale(db, sale.id, user_id, pos_shift_id=None)
-    open_room_charge(
+    complete_sale(
         db,
-        sale_id=sale.id,
-        room_id=booking.room_id,
+        sale.id,
+        user_id,
+        pos_shift_id=None,
+        room_id=int(booking.room_id),
         guest_name=booking.guest_name,
         note="طلب بوابة الزبون",
-        user_id=user_id,
-        booking_id=booking.id,
     )
     return sale.id

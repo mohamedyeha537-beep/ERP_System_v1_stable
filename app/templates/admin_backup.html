@@ -31,6 +31,15 @@
     background: #fff; padding: 0.05rem 0.35rem; border-radius: 4px; direction: ltr; display: inline-block;
   }
   .backup-table th, .backup-table td { font-size: 0.92rem; }
+  .backup-bulk-bar {
+    display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center;
+    margin: 0 0 0.75rem; padding: 0.55rem 0.7rem; border-radius: 10px;
+    background: #f8fafc; border: 1px solid #e2e8f0;
+  }
+  .backup-bulk-bar label { display: flex; align-items: center; gap: 0.35rem; margin: 0; cursor: pointer; font-weight: 600; font-size: 0.9rem; }
+  .backup-bulk-bar input[type=checkbox] { width: auto; }
+  .backup-bulk-bar .bulk-count { color: #64748b; font-size: 0.86rem; }
+  .backup-bulk-bar button[disabled] { opacity: 0.45; cursor: not-allowed; }
   .upload-area {
     border: 2px dashed #93c5fd; padding: 1rem; border-radius: 10px;
     background: #f8fafc; text-align: center; margin-top: 0.5rem;
@@ -86,6 +95,65 @@
     {% elif is_postgresql %}
     <a class="btn" href="/admin/backup/download/current">تنزيل نسخة .dump للجهاز</a>
     {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2 style="margin-top: 0">نسخ تلقائي ورفعه إلى جوجل درايف</h2>
+  <p class="muted" style="margin-top: 0">
+    النسخ التلقائي يحفظ ملف القاعدة على القرص في <code>backups/</code> كل {{ auto.hours }} ساعة
+    ويبقي آخر {{ auto.keep }} نسخة.
+    الرفع إلى درايف يبدأ بعد ربط حساب جوجل وتحديد مجلد.
+  </p>
+  <p>
+    {% if auto.enabled %}التلقائي مفعّل.{% else %}التلقائي متوقف.{% endif %}
+    {% if auto.connected %}درايف مربوط.{% else %}درايف غير مربوط.{% endif %}
+    {% if auto.last_name %}آخر ملف: <code>{{ auto.last_name }}</code>.{% endif %}
+    {% if auto.last_error %}<span class="muted">{{ auto.last_error }}</span>{% endif %}
+  </p>
+  <form method="post" action="/admin/backup/auto">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+    <label style="display:block;margin:0.4rem 0">
+      <input type="checkbox" name="enabled" value="1" {% if auto.enabled %}checked{% endif %} />
+      تفعيل النسخ التلقائي
+    </label>
+    <label style="display:block;margin:0.4rem 0">كل كم ساعة
+      <input type="number" name="hours" min="1" max="168" value="{{ auto.hours }}" />
+    </label>
+    <label style="display:block;margin:0.4rem 0">عدد النسخ المحلية المحتفظ بها
+      <input type="number" name="keep" min="1" max="90" value="{{ auto.keep }}" />
+    </label>
+    <label style="display:block;margin:0.4rem 0">معرّف مجلد جوجل درايف
+      <input type="text" name="folder" value="{{ auto.folder_id }}" {% if auto.folder_from_env %}readonly{% endif %} autocomplete="off" />
+    </label>
+    <p class="muted" style="margin:0.2rem 0 0.6rem">من رابط المجلد في درايف، الجزء بعد <code>/folders/</code>.</p>
+    <label style="display:block;margin:0.4rem 0">معرّف عميل جوجل (Client ID)
+      <input type="text" name="client_id" value="" placeholder="{% if auto.client_saved %}محفوظ — اتركه فارغاً للإبقاء عليه{% else %}الصق المعرّف{% endif %}" autocomplete="off" />
+    </label>
+    <label style="display:block;margin:0.4rem 0">سر عميل جوجل (Client secret)
+      <input type="password" name="client_secret" value="" placeholder="{% if auto.client_saved %}محفوظ — اتركه فارغاً للإبقاء عليه{% else %}الصق السر{% endif %}" autocomplete="new-password" />
+    </label>
+    <p class="muted">
+      في Google Cloud أنشئ OAuth Client من نوع Web application، ثم أضف عنوان إعادة التوجيه هذا كما هو:
+      <code>{{ auto.redirect_uri }}</code>
+    </p>
+    {% if '127.0.0.1' in auto.redirect_uri or 'localhost' in auto.redirect_uri %}
+    <p class="muted">
+      العنوان الظاهر محلي. قبل الربط اضبط «الرابط العام للتطبيق» في الإعدادات على عنوان الموقع
+      (مثل https://pos.baytak.ly) ثم أعد فتح هذه الصفحة وانسخ العنوان الجديد إلى جوجل.
+    </p>
+    {% endif %}
+    <button class="btn btn-primary" type="submit">حفظ إعدادات النسخ</button>
+  </form>
+  <div class="row" style="gap: 0.5rem; margin-top: 0.8rem">
+    <form method="post" action="/admin/backup/drive/start">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <button class="btn" type="submit">ربط جوجل درايف</button>
+    </form>
+    <form method="post" action="/admin/backup/auto/run">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+      <button class="btn" type="submit">نسخ الآن ورفعه إن كان درايف مربوطاً</button>
+    </form>
   </div>
 </div>
 
@@ -155,39 +223,128 @@
 <div class="card">
   <h2 style="margin-top: 0">النسخ المحفوظة على القرص</h2>
   {% if backups %}
-  <table class="backup-table">
-    <thead>
-      <tr><th>اسم الملف</th><th>الحجم</th><th>تاريخ الإنشاء</th><th></th></tr>
-    </thead>
-    <tbody>
-      {% for name, size, mtime in backups %}
-      <tr>
-        <td><strong>{{ name }}</strong></td>
-        <td>{{ (size / 1024)|round(1) }} KB</td>
-        <td>{{ pos_format_dt(mtime, '%Y-%m-%d %H:%M') }}</td>
-        <td class="row" style="gap:0.3rem; margin:0">
-          <a class="btn" href="/admin/backup/download/{{ name }}" style="padding:0.25rem 0.6rem; font-size:0.85rem">تنزيل</a>
-          {% if is_sqlite and name.endswith('.db') %}
-          <form method="post" action="/admin/backup/restore-existing/{{ name }}" onsubmit="return confirm('استعادة هذه النسخة؟ سيتم استبدال البيانات الحالية.')" style="display:inline">
-            <button type="submit" class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; background:#3b82f6; color:#fff; border-color:#3b82f6">استعادة</button>
-          </form>
-          {% elif is_mysql and name.endswith('.sql') %}
-          <form method="post" action="/admin/backup/restore-existing/{{ name }}" onsubmit="return confirm('استعادة هذه النسخة؟ سيتم استبدال بيانات MySQL الحالية.')" style="display:inline">
-            <button type="submit" class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; background:#3b82f6; color:#fff; border-color:#3b82f6">استعادة</button>
-          </form>
-          {% elif is_postgresql and name.endswith('.dump') %}
-          <form method="post" action="/admin/backup/restore-existing/{{ name }}" onsubmit="return confirm('استعادة هذه النسخة؟ سيتم استبدال بيانات PostgreSQL الحالية.')" style="display:inline">
-            <button type="submit" class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; background:#3b82f6; color:#fff; border-color:#3b82f6">استعادة</button>
-          </form>
-          {% endif %}
-          <form method="post" action="/admin/backup/delete/{{ name }}" onsubmit="return confirm('حذف هذه النسخة؟')" style="display:inline">
-            <button type="submit" class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; color:#b91c1c; border-color:#fecaca">حذف</button>
-          </form>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <form id="backup-bulk-form" method="post" action="/admin/backup/delete-bulk">
+    <div class="backup-bulk-bar">
+      <label>
+        <input type="checkbox" id="backup-select-all" />
+        تحديد الكل
+      </label>
+      <span class="bulk-count" id="backup-selected-count">لم يُحدد شيء</span>
+      <button type="button" class="btn" id="backup-bulk-delete-btn" disabled
+              style="padding:0.35rem 0.75rem;font-size:0.88rem;color:#fff;background:#dc2626;border-color:#b91c1c">
+        حذف المحدد
+      </button>
+    </div>
+    <table class="backup-table">
+      <thead>
+        <tr>
+          <th style="width:2.4rem"></th>
+          <th>اسم الملف</th>
+          <th>الحجم</th>
+          <th>تاريخ الإنشاء</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for name, size, mtime in backups %}
+        <tr>
+          <td>
+            <input type="checkbox" class="backup-row-cb" name="names" value="{{ name }}" style="width:auto" />
+          </td>
+          <td><strong>{{ name }}</strong></td>
+          <td>{{ (size / 1024)|round(1) }} KB</td>
+          <td>{{ pos_format_dt(mtime, '%Y-%m-%d %H:%M') }}</td>
+          <td class="row" style="gap:0.3rem; margin:0">
+            <a class="btn" href="/admin/backup/download/{{ name }}" style="padding:0.25rem 0.6rem; font-size:0.85rem">تنزيل</a>
+            {% if is_sqlite and name.endswith('.db') %}
+            <button type="submit" formaction="/admin/backup/restore-existing/{{ name }}" formmethod="post"
+                    class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; background:#3b82f6; color:#fff; border-color:#3b82f6"
+                    onclick="return confirm('استعادة هذه النسخة؟ سيتم استبدال البيانات الحالية.')">استعادة</button>
+            {% elif is_mysql and name.endswith('.sql') %}
+            <button type="submit" formaction="/admin/backup/restore-existing/{{ name }}" formmethod="post"
+                    class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; background:#3b82f6; color:#fff; border-color:#3b82f6"
+                    onclick="return confirm('استعادة هذه النسخة؟ سيتم استبدال بيانات MySQL الحالية.')">استعادة</button>
+            {% elif is_postgresql and name.endswith('.dump') %}
+            <button type="submit" formaction="/admin/backup/restore-existing/{{ name }}" formmethod="post"
+                    class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; background:#3b82f6; color:#fff; border-color:#3b82f6"
+                    onclick="return confirm('استعادة هذه النسخة؟ سيتم استبدال بيانات PostgreSQL الحالية.')">استعادة</button>
+            {% endif %}
+            <button type="submit" formaction="/admin/backup/delete/{{ name }}" formmethod="post"
+                    class="btn" style="padding:0.25rem 0.6rem; font-size:0.85rem; color:#b91c1c; border-color:#fecaca"
+                    onclick="return confirm('حذف هذه النسخة؟')">حذف</button>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </form>
+  <script>
+  (function () {
+    var form = document.getElementById('backup-bulk-form');
+    if (!form) return;
+    var selectAll = document.getElementById('backup-select-all');
+    var countEl = document.getElementById('backup-selected-count');
+    var deleteBtn = document.getElementById('backup-bulk-delete-btn');
+    function rowChecks() {
+      return Array.prototype.slice.call(form.querySelectorAll('.backup-row-cb'));
+    }
+    function syncBulkUi() {
+      var boxes = rowChecks();
+      var selected = boxes.filter(function (cb) { return cb.checked; });
+      var n = selected.length;
+      if (countEl) {
+        countEl.textContent = n ? ('محدد: ' + n + ' من ' + boxes.length) : 'لم يُحدد شيء';
+      }
+      if (deleteBtn) deleteBtn.disabled = n === 0;
+      if (selectAll) {
+        selectAll.checked = boxes.length > 0 && n === boxes.length;
+        selectAll.indeterminate = n > 0 && n < boxes.length;
+      }
+    }
+    if (selectAll) {
+      selectAll.addEventListener('change', function () {
+        rowChecks().forEach(function (cb) { cb.checked = selectAll.checked; });
+        syncBulkUi();
+      });
+    }
+    form.addEventListener('change', function (e) {
+      if (e.target && e.target.classList && e.target.classList.contains('backup-row-cb')) {
+        syncBulkUi();
+      }
+    });
+    function runBulkDelete() {
+      var selected = rowChecks().filter(function (cb) { return cb.checked; });
+      if (!selected.length) {
+        alert('اختر نسخة واحدة على الأقل.');
+        return;
+      }
+      if (!confirm('حذف ' + selected.length + ' نسخة احتياطية؟ لا يمكن التراجع.')) {
+        return;
+      }
+      if (deleteBtn) deleteBtn.disabled = true;
+      var chain = Promise.resolve();
+      selected.forEach(function (cb) {
+        chain = chain.then(function () {
+          return fetch('/admin/backup/delete/' + encodeURIComponent(cb.value), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Accept': 'text/html,application/json' }
+          });
+        });
+      });
+      chain.then(function () {
+        window.location.href = '/admin/backup?notice=' + encodeURIComponent('تم حذف ' + selected.length + ' نسخة احتياطية.');
+      }).catch(function () {
+        if (deleteBtn) deleteBtn.disabled = false;
+        alert('تعذّر الحذف. أعد تحميل الصفحة ثم حاول مرة أخرى.');
+      });
+    }
+    if (deleteBtn) {
+      deleteBtn.addEventListener('click', runBulkDelete);
+    }
+    syncBulkUi();
+  })();
+  </script>
   {% else %}
   <p class="muted">لا توجد نسخ محفوظة بعد. اضغط «إنشاء نسخة الآن».</p>
   {% endif %}
@@ -261,6 +418,89 @@
     <form method="post" action="/admin/backup/clear-notifications" onsubmit="return confirm('متأكد من تصفير الإشعارات؟')">
       <input type="text" name="confirm" placeholder="اكتب: تصفير الإشعارات" required />
       <button type="submit">تصفير الإشعارات</button>
+    </form>
+  </div>
+
+  <div class="danger-action">
+    <h3>٠٫٥. تصفير التسوية فقط (وجبات الشقق 🏨)</h3>
+    <p>
+      يفرّغ قائمة <strong>تسوية الغرف</strong> من فواتير المطعم المفتوحة على الشقق:
+      يلغي الفواتير غير المدفوعة، ويُخرج المدفوعة جزئياً من قائمة التسوية.
+      <br>
+      <strong>على الإنتاج:</strong> اترك «إرجاع المخزون» <em>بدون تحديد</em> حتى لا يعلق الطلب
+      (التصفير الجماعي بدون مخزون ثوانٍ؛ مع المخزون قد يستغرق دقائق طويلة أو ينقطع عند مهلة nginx).
+      <br>
+      <strong>لا يمسح:</strong> الحجوزات، العملاء، المبيعات العادية، أو إعدادات النظام.
+    </p>
+    <form method="post" action="/admin/backup/clear-settlements" onsubmit="return confirm('متأكد من تصفير كل فواتير التسوية المفتوحة على الشقق؟')">
+      <label style="display:flex;align-items:center;gap:0.45rem;margin:0 0 0.65rem;font-size:0.92rem;cursor:pointer;user-select:none">
+        <input type="checkbox" name="restore_inventory" value="1" style="width:auto" />
+        إرجاع الكميات إلى المخزون عند الإلغاء (بطيء على الإنتاج — اختياري)
+      </label>
+      <input type="text" name="confirm" placeholder="اكتب: تصفير التسوية" required />
+      <button type="submit">تصفير التسوية</button>
+    </form>
+  </div>
+
+  <div class="danger-action" id="restaurant-reset-levels" style="border-color:#f97316;background:linear-gradient(180deg,#fff7ed 0%,#fff 55%)">
+    <h3 style="margin-top:0;color:#9a3412">بداية جديدة للمطعم — 3 مستويات</h3>
+    <p style="margin:0 0 0.85rem;line-height:1.55;font-size:0.9rem">
+      حل مشكلة «رصيد غير كافٍ» عند حذف فاتورة شراء: لا تحذف فاتورة بفاتورة —
+      استخدم المستوى المناسب أدناه. <strong>لا يمس حجوزات الفندق</strong>.
+      يُنشأ نسخة احتياطية تلقائياً قبل التنفيذ.
+    </p>
+
+    <div style="margin:0 0 1rem;padding:0.75rem;border:1px solid #fed7aa;border-radius:10px;background:#fff">
+      <h4 style="margin:0 0 0.35rem">١) المخزون فقط</h4>
+      <p class="muted" style="margin:0 0 0.55rem;font-size:0.85rem;line-height:1.45">
+        يصفر الأرصدة وحركات المخزون إلى صفر.
+        <strong>لا يحذف</strong> فواتير الشراء ولا المبيعات ولا الجلسات.
+      </p>
+      <form method="post" action="/admin/backup/clear-inventory" onsubmit="return confirm('تصفير أرصدة المخزون فقط؟')">
+        <input type="text" name="confirm" placeholder="اكتب: تصفير المخزون" required />
+        <button type="submit">تنفيذ المستوى ١</button>
+      </form>
+    </div>
+
+    <div style="margin:0 0 1rem;padding:0.75rem;border:1px solid #fdba74;border-radius:10px;background:#fff">
+      <h4 style="margin:0 0 0.35rem">٢) المخزون + المشتريات</h4>
+      <p class="muted" style="margin:0 0 0.55rem;font-size:0.85rem;line-height:1.45">
+        يحذف فواتير شراء البضائع والمصروفات ومدفوعاتها + يصفر المخزون.
+        <strong>يبقي</strong> المبيعات وجلسات الكاشير والأصناف.
+      </p>
+      <form method="post" action="/admin/backup/clear-inventory-purchases" onsubmit="return confirm('حذف كل فواتير الشراء/المصروف وتصفير المخزون؟')">
+        <input type="text" name="confirm" placeholder="اكتب: تصفير المخزون والمشتريات" required />
+        <button type="submit">تنفيذ المستوى ٢</button>
+      </form>
+    </div>
+
+    <div style="margin:0;padding:0.75rem;border:1px solid #ea580c;border-radius:10px;background:#fff7ed">
+      <h4 style="margin:0 0 0.35rem">٣) المخزون + المشتريات + المبيعات + الجلسات</h4>
+      <p class="muted" style="margin:0 0 0.55rem;font-size:0.85rem;line-height:1.45">
+        بداية نظيفة لعمليات المطعم: مبيعات، مرتجعات، مطبخ، توصيل، جلسات كاشير، مشتريات، مخزون.
+        <strong>لا يمسح</strong> حجوزات الفندق ولا قائمة الأصناف ولا العملاء.
+      </p>
+      <form method="post" action="/admin/backup/clear-restaurant-ops" onsubmit="return confirm('تصفير عمليات المطعم بالكامل (مبيعات+جلسات+مشتريات+مخزون)؟')">
+        <input type="text" name="confirm" placeholder="اكتب: تصفير المطعم" required />
+        <button type="submit" style="background:#c2410c;border-color:#9a3412">تنفيذ المستوى ٣</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="danger-action">
+    <h3>٠٫٦. تصفير المخزون فقط (اختصار للمستوى ١ أعلاه 📦)</h3>
+    <p>
+      يصفر <strong>كل أرصدة المخزون</strong> إلى صفر (الأرصدة، كمية الصنف، دفعات الصلاحية)
+      ويحذف سجل حركات المخزون.
+      <br>
+      <strong>لا يمسح:</strong> الأصناف والأسعار، المبيعات، الحجوزات، العملاء، أو فواتير الشراء.
+      <br>
+      <strong>الاستخدام:</strong> عند الرغبة في بدء جرد من الصفر دون مسح باقي النظام.
+      نفس «المستوى ١» في قسم بداية المطعم أعلاه.
+    </p>
+    <form method="post" action="/admin/backup/clear-inventory" onsubmit="return confirm('متأكد من تصفير كل أرصدة المخزون إلى صفر؟')">
+      <input type="text" name="confirm" placeholder="اكتب: تصفير المخزون" required />
+      <button type="submit">تصفير المخزون</button>
     </form>
   </div>
 

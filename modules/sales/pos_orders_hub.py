@@ -20,7 +20,7 @@ from modules.refunds.service import (
     sale_outstanding_total,
     sale_remaining_total,
 )
-from modules.sales.models import Sale, SaleSource, SaleStatus
+from modules.sales.models import Sale, SaleLine, SaleSource, SaleStatus
 from modules.sales.order_pipeline import (
     build_pipeline_view,
     ensure_sale_shift,
@@ -55,6 +55,9 @@ class PosOrderHubRow:
     can_print: bool
     can_edit_invoice: bool
     is_active: bool
+    items_summary: str = ""
+    room_charge_id: int | None = None
+    can_fix_room_invoice: bool = False
 
 
 @dataclass
@@ -118,6 +121,17 @@ def list_pos_hub_shift_options(
     return rows
 
 
+def _room_charge_apt_label(room_charge) -> str:
+    """رقم الشقة من قيد الحساب — للعرض في قوائم الطلبات."""
+    if room_charge is None:
+        return ""
+    room = getattr(room_charge, "room", None)
+    num = (getattr(room, "number", None) or "").strip() if room is not None else ""
+    if not num and getattr(room_charge, "room_id", None):
+        num = str(room_charge.room_id)
+    return f" #{num}" if num else ""
+
+
 def _pay_status(db: Session, sale: Sale) -> tuple[str, str]:
     if sale.status != SaleStatus.COMPLETED:
         return "—", "na"
@@ -128,7 +142,9 @@ def _pay_status(db: Session, sale: Sale) -> tuple[str, str]:
     paid = sum_sale_payments(db, sale.id)
     room = get_open_room_charge(db, sale.id)
     if room is not None and paid <= 0:
-        return "على حساب شقة", "room"
+        # مختصر حتى لا ينكسر الشارة على سطرين في قائمة الطلبات
+        apt = _room_charge_apt_label(room)
+        return (f"شقة{apt}" if apt else "شقة"), "room"
     if outstanding <= 0 and paid > 0:
         return "مدفوع", "paid"
     if paid > 0 and outstanding > 0:
@@ -158,8 +174,9 @@ def _payment_method_label(db: Session, sale: Sale) -> str | None:
             ltxt = f"نقاط ولاء ({loyalty.quantize(Decimal('0.001'))} د.ل)"
             label = f"{label} + {ltxt}" if label else ltxt
     if not label:
-        if get_open_room_charge(db, sale.id):
-            return "حساب شقة"
+        room = get_open_room_charge(db, sale.id)
+        if room is not None:
+            return f"حساب شقة{_room_charge_apt_label(room)}"
         return None
     return label
 
@@ -200,6 +217,7 @@ def list_pos_shift_orders_hub(
         .options(
             selectinload(Sale.table),
             selectinload(Sale.customer),
+            selectinload(Sale.lines).selectinload(SaleLine.product),
         )
         .order_by(Sale.id.desc())
         .limit(limit)
@@ -228,6 +246,12 @@ def list_pos_shift_orders_hub(
     )
 
     rows: list[PosOrderHubRow] = []
+    from modules.messaging.chat_order_service import (
+        is_online_guest_sale,
+        is_web_store_sale,
+        sale_items_summary,
+    )
+
     for s in sales:
         pipe = build_pipeline_view(
             db, s, kitchen_agg=kmap.get(s.id), handoff=handoffs.get(s.id)
@@ -273,13 +297,31 @@ def list_pos_shift_orders_hub(
             s.status == SaleStatus.COMPLETED
             and user_has_permission(user, SALES_EDIT_INVOICE)
         )
+        from modules.hotel.room_charge_admin import user_can_fix_room_invoice
+
+        room_ch = get_open_room_charge(db, s.id)
+        room_charge_id = (
+            int(room_ch.id)
+            if room_ch is not None and not bool(getattr(room_ch, "is_settled", False))
+            else None
+        )
+        can_fix_room = bool(
+            s.status == SaleStatus.COMPLETED
+            and room_charge_id is not None
+            and pay_key == "room"
+            and user_can_fix_room_invoice(user)
+        )
         pm_name = _payment_method_label(db, s)
         pm_id = sale_primary_payment_method_id(db, s.id)
         label = sale_pos_order_label(s)
-        from modules.messaging.chat_order_service import is_online_guest_sale
-
+        apt = _room_charge_apt_label(room_ch)
+        if apt and label in ("شقة", "طلب"):
+            label = f"شقة{apt}"
+        items_summary = ""
         if is_online_guest_sale(s):
-            label = f"💬 شات · {label}"
+            items_summary = sale_items_summary(s)
+            prefix = "أونلاين" if is_web_store_sale(s) else "💬 شات"
+            label = f"{prefix} · {label}"
         rows.append(
             PosOrderHubRow(
                 id=s.id,
@@ -303,6 +345,9 @@ def list_pos_shift_orders_hub(
                 can_print=can_print,
                 can_edit_invoice=can_edit_invoice,
                 is_active=current_sale_id is not None and s.id == current_sale_id,
+                items_summary=items_summary,
+                room_charge_id=room_charge_id,
+                can_fix_room_invoice=can_fix_room,
             )
         )
     return rows

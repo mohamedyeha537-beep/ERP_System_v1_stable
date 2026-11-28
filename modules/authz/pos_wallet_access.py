@@ -236,10 +236,10 @@ def default_clerk_send_method_ids(db) -> set[int]:
 
 
 def default_clerk_receive_method_ids(db, *, domain: str | None = None) -> set[int]:
-    """وجهات الاستقبال الافتراضية = خزائن المجال المقابل (رئيسية كاش + مصرف).
+    """وجهات الاستقبال الافتراضية = خزائن نفس المجال فقط.
 
-    وضع فندق → خزينة المطعم الرئيسية.
-    وضع مطعم → خزينة الفندق الرئيسية.
+    تسوية الإفطار/الوجبات تتم من شاشات تسوية الغرف (جسر فندق→مطعم)،
+    وليس عبر قائمة التحويل العامة لأمين الخزينة.
     """
     from modules.payments.service import ensure_hotel_treasury_payment_methods
     from modules.payments.shift_handoff_service import (
@@ -248,10 +248,10 @@ def default_clerk_receive_method_ids(db, *, domain: str | None = None) -> set[in
 
     mode = _normalize_mode_domain(domain)
     if mode == "hotel":
-        mains = ensure_main_treasury_payment_methods(db)
-        return {int(mains["CASH"].id), int(mains["BANK"].id)}
-    hotels = ensure_hotel_treasury_payment_methods(db)
-    return {int(hotels["CASH"].id), int(hotels["BANK"].id)}
+        hotels = ensure_hotel_treasury_payment_methods(db)
+        return {int(hotels["CASH"].id), int(hotels["BANK"].id)}
+    mains = ensure_main_treasury_payment_methods(db)
+    return {int(mains["CASH"].id), int(mains["BANK"].id)}
 
 
 def apply_custom_transfer_filter(

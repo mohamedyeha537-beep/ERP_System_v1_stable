@@ -114,7 +114,7 @@
     font-size: 0.92rem;
   }
 </style>
-<script src="/static/kds_alert_sound.js"></script>
+<script src="/static/kds_alert_sound.js?v=3"></script>
 {% set kds_op = order_policy %}
 <script>
 (function () {
@@ -123,6 +123,8 @@
   var repeatSec = {{ kds_op.kds_sound_repeat_sec if kds_op else 30 }};
   var soundProfile = {{ (kds_op.kds_sound_profile if kds_op else 'beep')|tojson }};
   var soundVolume = {{ kds_op.kds_sound_volume if kds_op else 80 }};
+  var soundCustomUrl = {{ (kds_sound_custom_url if kds_sound_custom_url is defined else '')|tojson }};
+  window.__KDS_CUSTOM_SOUND_URL = soundCustomUrl || "";
   var lastBeepAt = 0;
   var reloadTimer = null;
   var reloadPending = false;
@@ -138,7 +140,7 @@
 
   function playAlert() {
     if (!window.KdsAlertSound) return;
-    KdsAlertSound.play(soundProfile, soundVolume).catch(function () {});
+    KdsAlertSound.play(soundProfile, soundVolume, soundCustomUrl).catch(function () {});
   }
 
   function showKdsAlertPopup(alert) {
@@ -185,6 +187,10 @@
     if (data.sound_repeat_sec !== undefined) repeatSec = data.sound_repeat_sec;
     if (data.sound_profile) soundProfile = data.sound_profile;
     if (data.sound_volume !== undefined) soundVolume = data.sound_volume;
+    if (data.sound_custom_url !== undefined) {
+      soundCustomUrl = data.sound_custom_url || "";
+      window.__KDS_CUSTOM_SOUND_URL = soundCustomUrl;
+    }
 
     var maxId = data.pending_max_id || 0;
     var prev = storedMaxId();
@@ -266,7 +272,7 @@
       KdsAlertSound.unlock().then(function () {
         var banner = document.getElementById("kds-audio-unlock-banner");
         if (banner) banner.style.display = "none";
-        return KdsAlertSound.play(soundProfile, soundVolume);
+        return KdsAlertSound.play(soundProfile, soundVolume, soundCustomUrl);
       });
     });
   }
@@ -374,9 +380,48 @@
   <span style="color:#b45309">التنبيه الصوتي معطّل من <a href="/admin/settings#order-policy-section">إعدادات مسار الطلب</a>.</span>
   {% endif %}
 </div>
+<div class="card" style="border-color:#c4b5fd;background:#f5f3ff;margin:0.5rem 0;padding:0.65rem 0.9rem;font-size:0.9rem">
+  <strong>وضع المشرف:</strong>
+  زر «رفض» يظهر فقط بعد دخول المشرف بكود PIN (مشرف نقطة البيع).
+  {% if kds_supervisor_unlocked %}
+  <span style="color:#5b21b6;font-weight:700">نشط الآن — {{ kds_supervisor_name or 'مشرف' }}</span>
+  <form method="post" action="/admin/kds/supervisor-lock?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline;margin-inline-start:0.5rem">
+    <button type="submit" class="btn" style="font-size:0.82rem">إنهاء وضع المشرف</button>
+  </form>
+  {% else %}
+  <form method="post" action="/admin/kds/supervisor-unlock?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline-flex;gap:0.35rem;align-items:center;flex-wrap:wrap;margin-top:0.35rem">
+    <input name="supervisor_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="كود المشرف 4 أرقام" dir="ltr" required style="width:9rem;padding:0.35rem 0.5rem" />
+    <button type="submit" class="btn btn-primary" style="font-size:0.85rem">دخول مشرف</button>
+  </form>
+  {% endif %}
+</div>
+{% if supervisor_err %}
+<div class="card" style="border-color:#fecaca;background:#fef2f2;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#991b1b">
+  ✕ {{ supervisor_err }}
+</div>
+{% endif %}
+{% if supervisor_ok %}
+<div class="card" style="border-color:#86efac;background:#f0fdf4;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#166534">
+  ✓ تم تفعيل وضع المشرف — يمكنك رفض التذاكر عند الحاجة.
+</div>
+{% endif %}
 <p class="muted">
   كل قسم تجهيز (شواء، معجنات…) له شاشة وتذكرة منفصلة. استخدم <strong>ورقة التجميع</strong> لجمع كل الأصناف للطاولة.
 </p>
+<div class="card" style="border-color:#93c5fd;background:#eff6ff;margin:0.5rem 0;padding:0.65rem 0.9rem;font-size:0.9rem;line-height:1.55">
+  <strong>طباعة عادية:</strong> زر «طباعة عادية» يرسل التذكرة لوكيل الكمبيوتر (USB/ويندوز) حسب قسم الطابعة.
+  فاتورة الزبون تُطبع من كمبيوتر الكاشير بعد التحصيل.
+</div>
+{% if request.query_params.get('agent_print') == 'ok' %}
+<div class="card" style="border-color:#86efac;background:#f0fdf4;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#166534">
+  ✓ تم إرسال التذكرة #{{ request.query_params.get('tid', '') }} للطباعة عبر الوكيل.
+</div>
+{% endif %}
+{% if request.query_params.get('agent_print_err') %}
+<div class="card" style="border-color:#fecaca;background:#fef2f2;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#991b1b">
+  ✕ {{ request.query_params.get('agent_print_err') }}
+</div>
+{% endif %}
 
 {% if not limited_kds_worker %}
 {% if archive_saved %}
@@ -508,19 +553,21 @@
           {% if st == 'PENDING' %}استلام الطلب / تنفيذ{% elif st == 'IN_PROGRESS' %}جاهز{% else %}إنهاء{% endif %}
         </button>
       </form>
+      {% if kds_supervisor_unlocked %}
       <form method="post" action="/admin/kds/{{ t.id }}/reject?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline" class="kds-reject-form">
         <input type="hidden" name="reason" value="">
         <button class="btn" type="submit" style="border-color:#fecaca;color:#b91c1c;background:#fff1f2">رفض</button>
       </form>
       {% endif %}
+      {% endif %}
+      <form method="post" action="/admin/kds/{{ t.id }}/agent-print?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline">
+        <button class="btn btn-primary" type="submit" style="font-weight:800;background:#0f766e;border-color:#0f766e">🖨 طباعة عادية</button>
+      </form>
       {% if not limited_kds_worker %}
       <form method="post" action="/admin/kds/{{ t.id }}/reset?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% endif %}" style="display:inline">
         <button class="btn" type="submit">إعادة</button>
       </form>
       <a class="btn" href="/admin/kds/print-sale/{{ t.sale_id }}?autoprint=0" target="_blank">تجميع</a>
-      {% if t.routing_mode == 'PRINT' %}
-      <a class="btn" href="/admin/kds/print/{{ t.id }}?autoprint=1" target="_blank">طباعة القسم</a>
-      {% endif %}
       {% endif %}
     </div>
   </div>

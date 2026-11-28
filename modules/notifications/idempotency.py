@@ -84,6 +84,15 @@ def build_idempotency_key(
                 str(pay_id),
                 str(payload.get("payment_amount") or ""),
             ]
+        elif event_key == "hotel.laundry_status":
+            # كل انتقال حالة رسالة مستقلة (يشمل الرجوع للحالة السابقة)
+            parts = [
+                event_key,
+                str(source_id or payload.get("service_id") or 0),
+                str(payload.get("laundry_status") or ""),
+                str(payload.get("status_nonce") or ""),
+                recipient_type,
+            ]
         else:
             parts = [event_key, str(source_id or payload.get("booking_id") or 0)]
     elif event_key == REFERRAL_PRODUCT_SHARED:

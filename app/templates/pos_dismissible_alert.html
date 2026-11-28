@@ -24,11 +24,13 @@
     {% endif %}
     {% if alert_cancel_url %}
     <form method="post" action="{{ alert_cancel_url }}" style="margin:0;display:inline">
+      {% include "_csrf_field.html" %}
       <button type="submit" class="btn pos-dismissible-alert__cancel">إلغاء الطلب</button>
     </form>
     {% endif %}
     {% if alert_open_url %}
     <form method="post" action="{{ alert_open_url }}" style="margin:0;display:inline">
+      {% include "_csrf_field.html" %}
       <button type="submit" class="btn pos-dismissible-alert__ok">موافق</button>
     </form>
     {% else %}

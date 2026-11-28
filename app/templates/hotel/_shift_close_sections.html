@@ -26,9 +26,10 @@
     </div>
     <div class="shift-close-wallet-row__box shift-close-wallet-row__box--expected">
       <span class="shift-close-wallet-row__box-label">المتوقع</span>
-      <span class="shift-close-wallet-row__box-value hotel-close-expected">
-        {% if row.is_count %}{{ row.expected }}{% else %}{{ '%.3f'|format(row.sales_total) }} د.ل{% endif %}
-      </span>
+      <span class="shift-close-wallet-row__box-value hotel-close-expected shift-expected-blind"
+        data-blind-expected="1"
+        data-blind-display="{% if row.is_count %}{{ row.expected }}{% else %}{{ '%.3f'|format(row.sales_total) }} د.ل{% endif %}"
+        title="يظهر بعد إدخال المعدود">•••</span>
     </div>
     <div class="shift-close-wallet-row__box shift-close-wallet-row__box--counted">
       <span class="shift-close-wallet-row__box-label">المعدود *</span>

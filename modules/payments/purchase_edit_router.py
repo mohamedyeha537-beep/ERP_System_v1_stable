@@ -240,7 +240,7 @@ async def purchase_edit_save(
 
     created_at = _parse_datetime_local(purchase_date_raw)
     try:
-        edit_inventory_purchase(
+        _purchase, sync = edit_inventory_purchase(
             db,
             purchase_id=pid,
             payment_method_id=pm_id,
@@ -271,6 +271,6 @@ async def purchase_edit_save(
         _unlink_static_relative(_STATIC, old_invoice_image)
 
     return RedirectResponse(
-        f"/admin/purchases/{pid}?saved_edit=1",
+        f"/admin/purchases/{pid}?saved_edit=1&sync_msg={quote(sync.message_ar)}",
         status_code=302,
     )

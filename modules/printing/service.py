@@ -78,11 +78,15 @@ def resolve_kitchen_section_id(db: Session, product: Product) -> int | None:
             cat = cat.parent
     from modules.kds.section_rules import suggest_section_code, section_id_by_code
 
-    code = suggest_section_code(product.name_ar or "")
-    if code:
-        sid = section_id_by_code(db, code)
-        if sid is not None:
-            return sid
+    for name in (
+        product.name_ar or "",
+        getattr(product.category, "name_ar", None) or "",
+    ):
+        code = suggest_section_code(name)
+        if code:
+            sid = section_id_by_code(db, code)
+            if sid is not None:
+                return sid
     return None
 
 
@@ -90,6 +94,8 @@ def group_lines_by_kitchen_section(db: Session, sale: Sale) -> dict[int, list[Sa
     out: dict[int, list[SaleLine]] = defaultdict(list)
     for line in sale.lines:
         if line.product is None:
+            continue
+        if (line.quantity or 0) <= 0:
             continue
         sec_id = resolve_kitchen_section_id(db, line.product)
         if sec_id is None:
@@ -113,6 +119,14 @@ def lines_for_section_ticket(
     return rows
 
 
+def _format_kitchen_qty(qty: Decimal | int | float | str) -> str:
+    """كمية مختصرة للطباعة: x1 بدل x1.0000."""
+    q = Decimal(str(qty))
+    if q == q.to_integral_value():
+        return str(int(q))
+    return format(q.normalize(), "f")
+
+
 def build_kitchen_ticket_text(
     sale: Sale,
     section_name: str,
@@ -122,7 +136,7 @@ def build_kitchen_ticket_text(
     line_qty_overrides: dict[int, Decimal] | None = None,
     complimentary_label: str | None = None,
 ) -> str:
-    width = 32
+    width = 28
     sep = "=" * width
     head = f"تكميل — {section_name}" if is_supplement else f"طلب مطبخ — {section_name}"
     meta: list[str] = []
@@ -141,19 +155,19 @@ def build_kitchen_ticket_text(
             if line_qty_overrides
             else ln.quantity
         )
-        row = f"{ln.product.name_ar}  x{qty}"
+        row = f"{ln.product.name_ar}  x{_format_kitchen_qty(qty)}"
         note = (getattr(ln, "line_note", None) or "").strip()
         if note:
-            row = f"{row}\n  ↳ {note}"
+            row = f"{row}\n↳ {note}"
         body.append(row)
     if complimentary_label:
         body.append(
             f"{complimentary_label}  x1\n"
-            "  ↳ ضيافة للطاولة فقط — تخصم من المخزون ولا تظهر في فاتورة الزبون"
+            "↳ ضيافة للطاولة فقط — تخصم من المخزون ولا تظهر في فاتورة الزبون"
         )
     if not body:
         body.append("(لا بنود)")
-    return "\n".join([sep, head, sep, *meta, "-", *body, sep, ""])
+    return "\n".join([sep, head, sep, *meta, "-" * width, *body, sep, ""])
 
 
 def _table_complimentary_label(
@@ -233,12 +247,7 @@ def build_job_payload_for_printer(
     return PayloadFormat.TEXT.value, text
 
 
-def get_receipt_printer(db: Session, domain=None) -> Printer | None:
-    from modules.settings.service import get_receipt_printer_id
-
-    pid = get_receipt_printer_id(db, domain)
-    if pid <= 0 and domain is not None:
-        pid = get_receipt_printer_id(db, None)
+def _active_agent_or_tcp_printer(db: Session, pid: int) -> Printer | None:
     if pid <= 0:
         return None
     printer = db.get(Printer, pid)
@@ -252,8 +261,27 @@ def get_receipt_printer(db: Session, domain=None) -> Printer | None:
     return printer
 
 
-def receipt_silent_print_available(db: Session) -> bool:
-    p = get_receipt_printer(db)
+def get_receipt_printer(db: Session, domain=None) -> Printer | None:
+    from modules.settings.service import get_receipt_printer_id
+
+    pid = get_receipt_printer_id(db, domain)
+    if pid <= 0 and domain is not None:
+        pid = get_receipt_printer_id(db, None)
+    return _active_agent_or_tcp_printer(db, pid)
+
+
+def get_prep_printer(db: Session) -> Printer | None:
+    """طابعة أمر التجهيز — إن لم تُضبط تُستخدم طابعة الكاشير."""
+    from modules.settings.service import get_prep_printer_id
+
+    printer = _active_agent_or_tcp_printer(db, get_prep_printer_id(db))
+    if printer is not None:
+        return printer
+    return get_receipt_printer(db)
+
+
+def receipt_silent_print_available(db: Session, *, for_prep: bool = False) -> bool:
+    p = get_prep_printer(db) if for_prep else get_receipt_printer(db)
     if p is None:
         return False
     if p.connection_type == PrinterConnectionType.LOCAL_AGENT.value:
@@ -268,18 +296,20 @@ def enqueue_receipt_print(
     text: str = "",
     logo_url: str | None = None,
     image_b64: str | None = None,
+    for_prep: bool = False,
+    printer: Printer | None = None,
 ) -> PrintJob:
-    printer = get_receipt_printer(db)
-    if printer is None:
+    chosen = printer or (get_prep_printer(db) if for_prep else get_receipt_printer(db))
+    if chosen is None:
         raise ValueError(
-            "لم تُعيَّن طابعة كاشير للطباعة المباشرة. "
-            "من الإعدادات → طابعة الفاتورة، أو /admin/printing."
+            "لم تُعيَّن طابعة للطباعة المباشرة. "
+            "من الإعدادات → طابعة الكاشير / طابعة أمر التجهيز، أو /admin/printing."
         )
     if not image_b64 and not (text or "").strip():
         raise ValueError("لا يوجد محتوى للطباعة.")
     job = create_print_job(
         db,
-        printer=printer,
+        printer=chosen,
         job_type=PrintJobType.RECEIPT,
         text=text,
         logo_url=logo_url,
@@ -302,11 +332,23 @@ def enqueue_completed_sale_receipt(
     if not receipt_silent_print_available(db):
         return None
     from modules.authz.models import User
+    from modules.branding.service import (
+        hotel_display_name,
+        restaurant_display_name,
+        sale_uses_hotel_receipt_branding,
+        resolve_active_branding,
+        get_branding,
+    )
     from modules.customers.service import build_receipt_loyalty_context
     from modules.payments.service import get_sale_payment, list_sale_payments
-    from modules.settings.service import get_setting
+    from modules.platform.business_domain import BusinessDomain
 
-    store_name = get_setting(db, "store_name", "نقطة البيع")
+    if sale_uses_hotel_receipt_branding(db, sale):
+        store_name = hotel_display_name(db)
+        brand = resolve_active_branding(db, domain=BusinessDomain.HOTEL)
+    else:
+        store_name = restaurant_display_name(db)
+        brand = get_branding(db)
     sp = get_sale_payment(db, sale.id)
     sale_payments = list_sale_payments(db, sale.id)
     from modules.gl.wallet_labels import label_from_info_map, wallet_gl_info_map
@@ -362,9 +404,6 @@ def enqueue_completed_sale_receipt(
         ),
         paper_width=paper_w,
     )
-    from modules.branding.service import get_branding
-
-    brand = get_branding(db)
     logo_url = (brand.get("print_logo_url") or brand.get("logo_url") or "").strip()
     return enqueue_receipt_print(db, sale=sale, text=text, logo_url=logo_url or None)
 
@@ -443,12 +482,110 @@ def create_print_job(
 def resolve_kitchen_section_printer(
     db: Session, section: KitchenSection
 ) -> Printer | None:
-    """طابعة القسم، أو طابعة الكاشier كاحتياط عند الإرسال للتجهيز."""
+    """طابعة القسم، ثم طابعة أمر التجهيز، ثم طابعة الكاشير كاحتياط."""
     if section.printer_id:
         printer = db.get(Printer, section.printer_id)
         if printer is not None and printer.is_active:
             return printer
+    prep = get_prep_printer(db)
+    if prep is not None:
+        return prep
     return get_receipt_printer(db)
+
+
+def _is_drinks_section(section: KitchenSection) -> bool:
+    """قسم المشروبات — أمر تنفيذ للبار على طابعة جهاز نقطة البيع."""
+    return (getattr(section, "code", None) or "").strip().upper() == "DRINKS"
+
+
+def resolve_drinks_printer(db: Session, section: KitchenSection | None = None) -> Printer | None:
+    """طابعة المشروبات: طابعة القسم إن وُجدت، وإلا طابعة فاتورة الكاشير (ليس مطبخ KDS)."""
+    if section is not None and section.printer_id:
+        printer = db.get(Printer, section.printer_id)
+        if printer is not None and printer.is_active:
+            return printer
+    return get_receipt_printer(db)
+
+
+def enqueue_prep_section_prints(db: Session, sale: Sale) -> list[PrintJob]:
+    """طباعة أوامر التجهيز مقسّمة حسب القسم الموجود في الطلب فقط.
+
+    كل تذكرة: اسم الصنف + الكمية فقط (بلا أسعار أو إجمالي).
+    مشويات / معجنات على طابعات أقسام المطبخ (جهاز KDS).
+    المشروبات → تذكرة تنفيذ على طابعة جهاز نقطة البيع.
+    """
+    from modules.kds.section_rules import suggest_section_code
+    from modules.kds.sections_seed import ensure_default_kitchen_sections
+
+    ensure_default_kitchen_sections(db)
+    groups = group_lines_by_kitchen_section(db, sale)
+    jobs: list[PrintJob] = []
+    for sec_id, lines in groups.items():
+        section = db.get(KitchenSection, sec_id)
+        if section is None or not section.is_active:
+            continue
+        active = [ln for ln in lines if ln.product is not None and (ln.quantity or 0) > 0]
+        if not active:
+            continue
+        if _is_drinks_section(section):
+            printer = resolve_drinks_printer(db, section)
+        else:
+            printer = resolve_kitchen_section_printer(db, section)
+        if printer is None:
+            continue
+        text = build_kitchen_ticket_text(sale, section.name, active)
+        job = create_print_job(
+            db,
+            printer=printer,
+            job_type=PrintJobType.KITCHEN_TICKET,
+            text=text,
+        )
+        if job is not None:
+            jobs.append(job)
+
+    unsectioned_kitchen: list[SaleLine] = []
+    unsectioned_drinks: list[SaleLine] = []
+    for ln in sale.lines:
+        if ln.product is None or not (ln.quantity or 0) > 0:
+            continue
+        if resolve_kitchen_section_id(db, ln.product) is not None:
+            continue
+        if suggest_section_code(ln.product.name_ar or "") == "DRINKS":
+            unsectioned_drinks.append(ln)
+        else:
+            unsectioned_kitchen.append(ln)
+
+    if unsectioned_drinks:
+        printer = resolve_drinks_printer(db, None)
+        if printer is not None:
+            text = build_kitchen_ticket_text(sale, "مشروبات", unsectioned_drinks)
+            job = create_print_job(
+                db,
+                printer=printer,
+                job_type=PrintJobType.KITCHEN_TICKET,
+                text=text,
+            )
+            if job is not None:
+                jobs.append(job)
+
+    if unsectioned_kitchen:
+        printer = get_prep_printer(db) or get_receipt_printer(db)
+        if printer is not None:
+            text = build_kitchen_ticket_text(sale, "مطبخ", unsectioned_kitchen)
+            job = create_print_job(
+                db,
+                printer=printer,
+                job_type=PrintJobType.KITCHEN_TICKET,
+                text=text,
+            )
+            if job is not None:
+                jobs.append(job)
+
+    if not jobs:
+        raise ValueError(
+            "تعذّرت طباعة أمر التجهيز: لا أصناف للطباعة أو لم تُعيَّن طابعة أقسام/كاشير."
+        )
+    return jobs
 
 
 def enqueue_kitchen_ticket_print(
@@ -457,7 +594,10 @@ def enqueue_kitchen_ticket_print(
     sale: Sale,
     section: KitchenSection,
 ) -> PrintJob | None:
-    printer = resolve_kitchen_section_printer(db, section)
+    if _is_drinks_section(section):
+        printer = resolve_drinks_printer(db, section)
+    else:
+        printer = resolve_kitchen_section_printer(db, section)
     if printer is None:
         return None
     lines = lines_for_section_ticket(db, ticket, sale)
@@ -514,7 +654,10 @@ def enqueue_supplement_kitchen_ticket_print(
     section: KitchenSection,
     items: list[tuple[SaleLine, Decimal]],
 ) -> PrintJob | None:
-    printer = resolve_kitchen_section_printer(db, section)
+    if _is_drinks_section(section):
+        printer = resolve_drinks_printer(db, section)
+    else:
+        printer = resolve_kitchen_section_printer(db, section)
     if printer is None:
         return None
     filtered = [(ln, delta) for ln, delta in items if delta > 0]
@@ -558,10 +701,22 @@ def create_test_print_job(db: Session, printer_id: int) -> PrintJob:
     printer = db.get(Printer, printer_id)
     if printer is None:
         raise ValueError("الطابعة غير موجودة.")
-    text = build_kitchen_ticket_text(
-        _FakeSale(),
-        f"اختبار — {printer.name}",
-        [],
+    width = 32
+    sep = "=" * width
+    key = (printer.local_printer_key or printer.code or "").strip()
+    text = "\n".join(
+        [
+            sep,
+            f"اختبار طباعة — {printer.name}",
+            sep,
+            f"مفتاح الوكيل: {key or '—'}",
+            now_local().strftime("%Y-%m-%d %H:%M"),
+            "-",
+            "✓ الطابعة تعمل",
+            "هذه ورقة اختبار وليست طلباً حقيقياً",
+            sep,
+            "",
+        ]
     )
     job = create_print_job(
         db,
@@ -572,11 +727,6 @@ def create_test_print_job(db: Session, printer_id: int) -> PrintJob:
     if job is None:
         raise ValueError("نوع اتصال الطابعة لا يدعم مهام الوكيل.")
     return job
-
-
-class _FakeSale:
-    id = 0
-    table = None
 
 
 def retry_print_job(db: Session, job_id: int) -> PrintJob:

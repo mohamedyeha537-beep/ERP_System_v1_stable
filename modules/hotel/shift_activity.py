@@ -39,9 +39,13 @@ class HotelShiftActivitySummary:
     booking_payments_bank: Decimal = field(default_factory=lambda: Decimal("0"))
     booking_payment_count: int = 0
     settle_payment_count: int = 0
+    wallet_topups_cash: Decimal = field(default_factory=lambda: Decimal("0"))
+    wallet_topups_bank: Decimal = field(default_factory=lambda: Decimal("0"))
+    wallet_topup_count: int = 0
 
     @property
     def expected_cash(self) -> Decimal:
+        # قبض الحجوزات + الوجبات فقط؛ شحن المحفظة يُضاف في طبقة الإقفال.
         return (self.booking_payments_cash + self.meals_settled_cash).quantize(
             Decimal("0.001")
         )
@@ -73,6 +77,9 @@ class HotelShiftActivitySummary:
             "booking_payments_bank": str(self.booking_payments_bank),
             "booking_payment_count": self.booking_payment_count,
             "settle_payment_count": self.settle_payment_count,
+            "wallet_topups_cash": str(self.wallet_topups_cash),
+            "wallet_topups_bank": str(self.wallet_topups_bank),
+            "wallet_topup_count": self.wallet_topup_count,
         }
 
 
@@ -84,6 +91,64 @@ def _is_cash_method(name: str | None) -> bool:
 def _is_bank_method(name: str | None) -> bool:
     low = (name or "").lower()
     return "مصرف" in (name or "") or "bank" in low
+
+
+def sum_hotel_wallet_topups_in_window(
+    db: Session, start: datetime, end: datetime
+) -> tuple[Decimal, Decimal, int]:
+    """شحن محفظة عبر إيصال استقبال داخل نافذة الوردية (كاش، مصرف، عدد).
+
+    يعتمد على PaymentTransfer OWNER_CAPITAL إلى وسيلة استقبال، مرتبطاً
+    بـ CustomerWalletTransaction.transfer_id — لا يشمل خصم المحفظة على الحجوزات.
+    """
+    from modules.customers.models import CustomerWalletTransaction
+    from modules.payments.models import PaymentMethod, PaymentTransfer, PaymentTransferType
+    from modules.payments.service import (
+        TRANSFER_STATUS_POSTED,
+        list_hotel_reception_collection_methods,
+    )
+
+    recv_methods = list_hotel_reception_collection_methods(db, only_active=False)
+    recv_ids = [int(m.id) for m in recv_methods]
+    if not recv_ids:
+        return Decimal("0.000"), Decimal("0.000"), 0
+
+    rows = list(
+        db.execute(
+            select(PaymentTransfer.amount, PaymentMethod.name_ar)
+            .join(
+                CustomerWalletTransaction,
+                CustomerWalletTransaction.transfer_id == PaymentTransfer.id,
+            )
+            .join(
+                PaymentMethod,
+                PaymentMethod.id == PaymentTransfer.to_payment_method_id,
+            )
+            .where(
+                PaymentTransfer.transfer_type == PaymentTransferType.OWNER_CAPITAL,
+                PaymentTransfer.status == TRANSFER_STATUS_POSTED,
+                PaymentTransfer.to_payment_method_id.in_(recv_ids),
+                PaymentTransfer.created_at >= start,
+                PaymentTransfer.created_at < end,
+            )
+        ).all()
+    )
+
+    cash = Decimal("0")
+    bank = Decimal("0")
+    for amount, pm_name in rows:
+        val = Decimal(str(amount or 0))
+        if val <= 0:
+            continue
+        if _is_bank_method(pm_name):
+            bank += val
+        else:
+            cash += val
+    return (
+        cash.quantize(Decimal("0.001")),
+        bank.quantize(Decimal("0.001")),
+        len(rows),
+    )
 
 
 @dataclass
@@ -113,7 +178,7 @@ class ShiftLaundryOrderRow:
 def list_shift_restaurant_orders(
     db: Session, start: datetime, end: datetime
 ) -> list[ShiftRestaurantOrderRow]:
-    """وجبات الغرف المُسوّاة خلال نافذة الجلسة."""
+    """وجبات الشقق المُسوّاة خلال نافذة الجلسة."""
     from modules.hotel.models import HotelRoom
 
     settled_charges = list(
@@ -308,5 +373,10 @@ def compute_hotel_shift_activity(
     summary.booking_payments_bank = summary.booking_payments_bank.quantize(
         Decimal("0.001")
     )
+
+    w_cash, w_bank, w_n = sum_hotel_wallet_topups_in_window(db, start, end)
+    summary.wallet_topups_cash = w_cash
+    summary.wallet_topups_bank = w_bank
+    summary.wallet_topup_count = w_n
 
     return summary

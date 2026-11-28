@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}انحرافات المخزون{% endblock %}
+{% block body %}
+<div style="display:flex;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;align-items:center;margin-bottom:0.75rem">
+  <h1 style="margin:0">انحرافات المخزون — {{ summary.day }}</h1>
+  <a class="btn" href="/inventory">← المخزون</a>
+</div>
+<p class="muted" style="margin-top:0">ملخص يومي للهدر وزيادات الجرد والعجز والتحويلات المعلّقة.</p>
+
+<div class="card">
+  <table>
+    <thead>
+      <tr><th>البند</th><th>عدد الحركات</th><th>الكمية</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>هدر / هالك</td>
+        <td>{{ summary.waste_count }}</td>
+        <td>{{ pos_qty(summary.waste_qty) }}</td>
+      </tr>
+      <tr>
+        <td>زيادات جرد</td>
+        <td>{{ summary.count_gain_count }}</td>
+        <td>{{ pos_qty(summary.count_gain_qty) }}</td>
+      </tr>
+      <tr>
+        <td>عجز جرد</td>
+        <td>{{ summary.shortage_count }}</td>
+        <td>{{ pos_qty(summary.shortage_qty) }}</td>
+      </tr>
+      <tr>
+        <td>تحويلات معلّقة (كل النظام)</td>
+        <td colspan="2">{{ summary.pending_transfers }}</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+{% endblock %}

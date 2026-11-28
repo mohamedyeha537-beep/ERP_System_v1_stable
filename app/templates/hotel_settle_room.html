@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}تسوية الغرفة #{{ room.number }}{% endblock %}
+{% block title %}تسوية الشقة #{{ room.number }}{% endblock %}
 {% block body %}
 <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; margin-bottom:0.4rem">
-  <h1 style="margin:0">🏨 تسوية الغرفة #{{ room.number }}</h1>
+  <h1 style="margin:0">🏨 تسوية الشقة #{{ room.number }}</h1>
   <div style="display:flex;gap:0.4rem;flex-wrap:wrap">
     {% if linked_booking %}
     <a class="btn btn-primary" href="/admin/hotel/bookings/{{ linked_booking.id }}">فتح الحجز {{ linked_booking.reference }}</a>
@@ -22,10 +22,18 @@
 {% endif %}
 {% if settle_view_only|default(false) %}
 <div class="card" style="border-color:#93c5fd;background:#eff6ff">
-  <p style="margin:0;color:#1e3a8a;line-height:1.55">
-    وضع المطعم <strong>للعرض فقط</strong>: هذا هو الدين المطلوب من الفندق.
-    التحويل إلى خزينة المطعم يتم من <strong>وضع الفندق</strong> فقط.
+  <p style="margin:0 0 0.65rem;color:#1e3a8a;line-height:1.55">
+    وضع المطعم <strong>للعرض فقط</strong>: هذا هو المستحق المطلوب من الفندق.
+    أزرار التسوية واختيار الفواتير تظهر من <strong>وضع الفندق</strong> فقط.
   </p>
+  {% if pos_can_switch_view_mode(request) %}
+  <form method="post" action="/admin/view-mode" style="display:inline">
+    {% include "_csrf_field.html" %}
+    <input type="hidden" name="mode" value="hotel" />
+    <input type="hidden" name="next" value="/hotel/settle/room/{{ room.id }}?tab={{ settle_tab|default('guest') }}" />
+    <button class="btn btn-primary" type="submit">التبديل لوضع الفندق وإظهار أزرار التسوية</button>
+  </form>
+  {% endif %}
 </div>
 {% endif %}
 {% if not linked_booking and open_charges %}
@@ -58,9 +66,9 @@
   {% endif %}
 </div>
 <div class="card" style="border-color:#fca5a5;background:#fef2f2">
-  <h2 style="margin-top:0;color:#991b1b">أو: اربط بحجز على هذه الشقة (دين على النزيل)</h2>
+  <h2 style="margin-top:0;color:#991b1b">أو: اربط بحجز على هذه الشقة (مستحق على النزيل)</h2>
   <p style="margin:0 0 0.75rem;color:#7f1d1d;font-size:0.92rem;line-height:1.55">
-    إذا كان الطلب فعلاً على نزيل مقيم — اربطه بحجز مؤكد/مقيم ثم سوِّ كدين على الحساب.
+    إذا كان الطلب فعلاً على نزيل مقيم — اربطه بحجز مؤكد/مقيم ثم سوِّ كمستحق على الحساب.
   </p>
   {% if linkable_bookings %}
   <form method="post" action="/hotel/settle/room/{{ room.id }}/link-booking"
@@ -84,13 +92,17 @@
 {% endif %}
 {% endif %}
 {% if paid_msg == 'partial' %}
-<div class="card" style="border-color:#93c5fd; background:#eff6ff"><p style="margin:0;color:#1e40af">تم تسجيل الدفعة. ما زال هناك رصيد مفتوح على الغرفة — يمكنك دفع الباقي لاحقاً.</p></div>
+<div class="card" style="border-color:#93c5fd; background:#eff6ff"><p style="margin:0;color:#1e40af">تم تسجيل الدفعة. ما زال هناك رصيد مفتوح على الشقة — يمكنك دفع الباقي لاحقاً.</p></div>
 {% elif paid_msg == 'full' or paid_msg == 'settled' %}
 <div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0;color:#065f46">تمت التسوية: حُوِّل المبلغ للمطعم وسُجِّل على حساب الحجز ليُحصَّل من النزيل ✓</p></div>
 {% elif paid_msg == 'breakfast_settled' %}
 <div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0;color:#065f46">تمت تسوية الإفطار: حُوِّل المبلغ للمطعم وسُجِّل <strong>كتكلفة فندق</strong> دون إضافته على حساب النزيل ✓</p></div>
 {% elif paid_msg == 'recorded' %}
 <div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0;color:#065f46">تم تسجيل العملية.</p></div>
+{% elif paid_msg == 'voided' %}
+<div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0;color:#065f46">تم إلغاء الفاتورة وإزالة تأثيرها من الشقة ✓</p></div>
+{% elif paid_msg == 'transferred' %}
+<div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0;color:#065f46">تم نقل الفاتورة إلى الشقة الصحيحة ✓</p></div>
 {% endif %}
 
 {% set ns = namespace(guests=[]) %}
@@ -104,7 +116,7 @@
   <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem">
     <div>
       <div style="color:#92400e; font-size:0.9rem">
-        {% if ns.guests|length > 1 %}النزلاء على هذه الغرفة{% else %}النزيل{% endif %}
+        {% if ns.guests|length > 1 %}النزلاء على هذه الشقة{% else %}النزيل{% endif %}
       </div>
       <div style="font-size:1.3rem; font-weight:700; color:#78350f; line-height:1.5">
         {% if ns.guests %}
@@ -119,12 +131,27 @@
       </div>
     </div>
     <div style="text-align:end">
-      <div style="color:#92400e; font-size:0.9rem">إجمالي الرصيد المفتوح</div>
+      <div style="color:#92400e; font-size:0.9rem">
+        {% if settle_tab == 'breakfast' %}تكلفة الإفطار المعلّقة{% else %}الوجبات المستحقة على النزيل{% endif %}
+      </div>
       <div style="font-size:2rem; font-weight:800; color:#7c2d12">{{ '%.3f' % open_total }} د.ل</div>
+      {% if breakfast_included_enabled %}
+      <div style="font-size:0.78rem;color:#9a3412;margin-top:0.2rem">
+        إفطار {{ '%.3f' % breakfast_open_total }} · مستحق نزيل {{ '%.3f' % guest_open_total }}
+      </div>
+      {% endif %}
     </div>
   </div>
 </div>
-{% if can_settle_transfer and breakfast_included_enabled and linked_booking %}
+{% set settle_tab = settle_tab|default('guest') %}
+{% set guest_tab_href = "/hotel/settle/room/" ~ room.id ~ "?tab=guest" %}
+{% set breakfast_tab_href = "/hotel/settle/room/" ~ room.id ~ "?tab=breakfast" %}
+{% set guest_tab_count = guest_open_count|default(0) %}
+{% set guest_tab_total = guest_open_total|default(0) %}
+{% set breakfast_tab_count = breakfast_open_count|default(0) %}
+{% set breakfast_tab_total = breakfast_open_total|default(0) %}
+{% include "hotel/_settle_kind_tabs.html" %}
+{% if can_settle_transfer and breakfast_included_enabled and linked_booking and settle_tab == 'breakfast' and breakfast_open_count %}
 {% set ns_bf = namespace(n=0) %}
 {% for c in open_charges %}
   {% if charge_is_breakfast.get(c.id, false) %}{% set ns_bf.n = ns_bf.n + 1 %}{% endif %}
@@ -141,9 +168,20 @@
 {% endif %}
 
 <div class="card">
-  <h2 style="margin-top:0">الفواتير المفتوحة</h2>
-  {% if not open_charges %}
-  <p class="muted">لا توجد فواتير مفتوحة على هذه الغرفة. ✅</p>
+  <h2 style="margin-top:0">
+    {% if settle_tab == 'breakfast' %}فواتير الإفطار المعلّقة{% else %}الفواتير المستحقة السداد{% endif %}
+  </h2>
+  {% if user_is_system_admin|default(false) and open_charges %}
+  <p class="muted" style="margin:0 0 0.65rem;font-size:0.84rem;line-height:1.55;background:#f8fafc;padding:0.55rem 0.65rem;border-radius:8px;border:1px solid #e2e8f0">
+    <strong>مدير النظام:</strong> «إلغاء الفاتورة» يمحو الطلب كأن لم يكن (مخزون + حساب). استخدمه للفواتير القديمة أو الخاطئة على الشقة.
+  </p>
+  {% endif %}
+  {% if settle_tab == 'breakfast' and not breakfast_open_count %}
+  <p class="muted">لا توجد وجبات إفطار معلّقة على هذه الشقة. انتقل لتبويب الوجبات المستحقة إن وُجدت فواتير أخرى.</p>
+  {% elif settle_tab != 'breakfast' and not guest_open_count and open_charges %}
+  <p class="muted">لا توجد وجبات مستحقة على النزيل هنا. وجبات الإفطار تُسوَّى من التبويب الآخر كتكلفة فندق.</p>
+  {% elif not open_charges %}
+  <p class="muted">لا توجد فواتير مفتوحة على هذه الشقة. ✅</p>
   {% if methods %}
   <p class="muted">يمكنك عرض السجل بالأسفل.</p>
   {% endif %}
@@ -153,9 +191,11 @@
     <table class="no-sticky-head">
       <thead>
         <tr>
+          {% if settle_tab != 'breakfast' %}
           <th style="width:40px">
             <input type="checkbox" id="check-all" checked />
           </th>
+          {% endif %}
           <th>#الفاتورة</th>
           <th>التاريخ</th>
           <th>اسم العميل (وقت الطلب)</th>
@@ -163,6 +203,7 @@
           <th>ملاحظة</th>
           <th>مدفوع</th>
           <th>متبقي</th>
+          {% if can_fix_room_invoice|default(false) %}<th>نقل / حذف</th>{% endif %}
         </tr>
       </thead>
       <tbody>
@@ -170,11 +211,15 @@
         {% set due = charge_totals.get(c.id, c.sale.total) %}
         {% set paid = charge_paid.get(c.id, 0) %}
         {% set is_bf = charge_is_breakfast.get(c.id, false) %}
+        {% if breakfast_included_enabled and ((settle_tab == 'breakfast' and not is_bf) or (settle_tab != 'breakfast' and is_bf)) %}
+        {% else %}
         <tr{% if is_bf %} style="background:#fff7ed"{% endif %}>
+          {% if settle_tab != 'breakfast' %}
           <td><input type="checkbox" name="charge_ids" value="{{ c.id }}" class="charge-check" checked data-due="{{ due }}" data-breakfast="{{ '1' if is_bf else '0' }}" /></td>
+          {% endif %}
           <td>
             #{{ c.sale_id }}
-            {% if is_bf and breakfast_included_enabled %}<div style="font-size:0.72rem;color:#c2410c;font-weight:700;margin-top:0.15rem">إفطار مشمول</div>{% endif %}
+            {% if is_bf and breakfast_included_enabled %}<div style="font-size:0.72rem;color:#c2410c;font-weight:700;margin-top:0.15rem">إفطار مشمول — تكلفة فندق</div>{% endif %}
           </td>
           <td style="font-size:0.88rem">{{ pos_format_dt(c.created_at, '%Y-%m-%d %H:%M') }}</td>
           <td>{{ c.guest_name_snapshot or '—' }}</td>
@@ -188,20 +233,66 @@
           <td style="max-width:160px; font-size:0.85rem">{{ c.note or '' }}</td>
           <td style="font-size:0.88rem;color:#16a34a">{% if paid > 0 %}{{ '%.3f' % paid }}{% else %}—{% endif %}</td>
           <td style="font-weight:700; color:#7c2d12">{{ '%.3f' % due }} د.ل</td>
+          {% if can_fix_room_invoice|default(false) %}
+          <td style="min-width:10rem">
+            {% if not is_bf %}
+            <details style="margin-bottom:0.35rem">
+              <summary class="btn btn-sm" style="cursor:pointer;font-size:0.72rem;width:100%">نقل إلى شقة</summary>
+              <form method="post" action="/hotel/settle/room/{{ room.id }}/charges/{{ c.id }}/transfer"
+                    style="margin-top:0.35rem;display:grid;gap:0.25rem"
+                    onsubmit="return confirm('نقل الفاتورة #{{ c.sale_id }} إلى الشقة المختارة؟');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+                <select name="target_room_id" required style="font-size:0.72rem;padding:0.2rem">
+                  <option value="">— اختر الشقة —</option>
+                  {% for r in occupied_rooms_for_transfer|default([]) %}
+                  {% if r.id != room.id %}
+                  <option value="{{ r.id }}">شقة {{ r.number }}{% if r.guest_name or r.pos_guest_name %} — {{ r.guest_name or r.pos_guest_name }}{% endif %}</option>
+                  {% endif %}
+                  {% endfor %}
+                </select>
+                <input name="reason" placeholder="ملاحظة (اختياري)" style="font-size:0.72rem;padding:0.2rem 0.35rem" />
+                <button type="submit" class="btn btn-sm btn-primary" style="font-size:0.72rem">تأكيد النقل</button>
+              </form>
+            </details>
+            <details>
+              <summary class="btn btn-sm" style="cursor:pointer;font-size:0.72rem;width:100%;color:#b91c1c;border-color:#fecaca">حذف الفاتورة</summary>
+              <form method="post" action="/hotel/settle/room/{{ room.id }}/charges/{{ c.id }}/void"
+                    style="margin-top:0.35rem;display:grid;gap:0.25rem"
+                    onsubmit="return confirm('إلغاء فاتورة #{{ c.sale_id }} نهائياً؟ يُعاد المخزون.');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+                <input name="reason" required minlength="3" placeholder="سبب الحذف *" style="font-size:0.72rem;padding:0.2rem 0.35rem" />
+                <button type="submit" class="btn btn-sm btn-danger" style="font-size:0.72rem">تأكيد الحذف</button>
+              </form>
+            </details>
+            {% else %}
+            <span class="muted" style="font-size:0.75rem">إفطار</span>
+            {% endif %}
+          </td>
+          {% endif %}
         </tr>
+        {% endif %}
         {% endfor %}
       </tbody>
       <tfoot>
         <tr>
-          <td colspan="7" style="text-align:end; font-weight:700">المستحق (المختار):</td>
+          <td colspan="{% if settle_tab == 'breakfast' %}6{% else %}7{% endif %}" style="text-align:end; font-weight:700">
+            {% if settle_tab == 'breakfast' %}تكلفة الإفطار{% else %}المستحق (المختار){% endif %}:
+          </td>
           <td style="font-weight:800; color:#7c2d12; font-size:1.1rem" id="selected-total">
             {{ '%.3f' % open_total }} د.ل
           </td>
+          {% if can_fix_room_invoice|default(false) %}<td></td>{% endif %}
         </tr>
       </tfoot>
     </table>
     </div>
 
+    {% if settle_tab == 'breakfast' %}
+    </form>
+    <p class="muted" style="margin:0.75rem 0 0;font-size:0.9rem;line-height:1.55">
+      سوِّ كل فواتير الإفطار من الزر أعلى القائمة. التكلفة على الفندق وليست على النزيل.
+    </p>
+    {% else %}
     {% if linked_booking %}
     <div style="margin-top:0.75rem;padding:0.65rem 0.85rem;background:#ecfdf5;border:1px solid #86efac;border-radius:8px;font-size:0.92rem">
       الحجز المرتبط: <strong>{{ linked_booking.reference }}</strong>
@@ -231,7 +322,7 @@
       <p class="muted" style="margin:0 0 0.75rem;font-size:0.85rem;line-height:1.55">
         نفّذ التحويل أولاً في <strong>حساب توا / المصرف</strong> ثم أدخل <strong>رقم المرجع</strong> هنا.
         المصدر الافتراضي: خزينة الفندق المصرفية (توا). التحويل يسدّد المطعم فقط —
-        <strong>يبقى المبلغ ديناً على النزيل</strong>.
+        <strong>يبقى المبلغ مستحقاً على النزيل</strong>.
       </p>
       {% if methods and to_methods %}
       <div style="margin:0 0 0.75rem;padding:0.65rem 0.85rem;background:#f8fafc;border-radius:8px;font-size:0.92rem">
@@ -261,14 +352,14 @@
           <td>
             <select name="xfer_from_id" class="input xfer-from" required style="width:100%;min-width:10rem">
               {% for m in methods %}
-              <option value="{{ m.id }}" {% if loop.first %}selected{% endif %} data-needs-ref="1">{{ pos_wallet_label(m) }} ({{ {'CASH': 'كاش', 'BANK': 'مصرف', 'OTHER': 'أخرى'}.get(m.kind.value, '') }})</option>
+              <option value="{{ m.id }}" {% if loop.first %}selected{% endif %} data-needs-ref="1">{{ pos_wallet_label(m) }} ({{ {'CASH': 'كاش', 'BANK': 'مصرف', 'OTHER': 'أخرى'}.get(m.kind.value, '') }}) — رصيد {{ '%.3f'|format((wallet_balances or {}).get(m.id, 0)) }} د.ل</option>
               {% endfor %}
             </select>
           </td>
           <td>
             <select name="xfer_to_id" class="input xfer-to" required style="width:100%;min-width:10rem">
               {% for m in to_methods %}
-              <option value="{{ m.id }}" {% if loop.first %}selected{% endif %} data-needs-ref="1">{{ pos_wallet_label(m) }} ({{ {'CASH': 'كاش', 'BANK': 'مصرف', 'OTHER': 'أخرى'}.get(m.kind.value, '') }})</option>
+              <option value="{{ m.id }}" {% if loop.first %}selected{% endif %} data-needs-ref="1">{{ pos_wallet_label(m) }} ({{ {'CASH': 'كاش', 'BANK': 'مصرف', 'OTHER': 'أخرى'}.get(m.kind.value, '') }}) — رصيد {{ '%.3f'|format((wallet_balances or {}).get(m.id, 0)) }} د.ل</option>
               {% endfor %}
             </select>
           </td>
@@ -286,16 +377,9 @@
       <div style="margin-top:0.5rem; display:flex; gap:0.5rem;flex-wrap:wrap">
         <button class="btn btn-primary" type="submit" name="settle_mode" value="transfer" id="submit-settle-btn"
                 {% if not linked_booking %}disabled title="يلزم نزيل مقيم (Check-in) على هذه الشقة"{% endif %}>
-          ✅ تسوية (دين على النزيل)
+          ✅ تسوية (مستحق على النزيل)
         </button>
-        {% if breakfast_included_enabled %}
-        <button class="btn" type="submit" name="settle_mode" value="breakfast" id="submit-breakfast-btn"
-                style="background:#ea580c;color:#fff;border-color:#c2410c"
-                {% if not linked_booking %}disabled title="يلزم نزيل مقيم (Check-in) على هذه الشقة"{% endif %}>
-          🥐 تسوية كل وجبات الإفطار
-        </button>
-        {% endif %}
-        <a class="btn" href="/hotel/settle">رجوع</a>
+        <a class="btn" href="/hotel/settle?tab=guest">رجوع</a>
       </div>
       {% else %}
       <div class="alert">
@@ -306,7 +390,9 @@
       {% endif %}
     </div>
   </form>
+    {% endif %}
 
+  {% if settle_tab != 'breakfast' %}
   <script>
     (function () {
       function num(v) {
@@ -457,18 +543,8 @@
             ? String(e.submitter.value || '')
             : 'transfer';
           if (mode === 'breakfast' || mode === 'hotel_cost') {
-            var bf = document.querySelectorAll('.charge-check[data-breakfast="1"]');
-            if (!bf.length) {
-              e.preventDefault();
-              alert('لا توجد وجبات إفطار معلّقة على هذه الشقة.');
-              return;
-            }
-            document.querySelectorAll('.charge-check').forEach(function (cb) {
-              cb.checked = cb.getAttribute('data-breakfast') === '1';
-            });
-            if (!confirm('تسوية كل وجبات الإفطار على هذه الشقة كتكلفة فندق؟\n' + bf.length + ' فاتورة')) {
-              e.preventDefault();
-            }
+            e.preventDefault();
+            alert('تسوية الإفطار تتم من تبويب الإفطار فقط.');
             return;
           }
           var due = selectedDue();
@@ -501,11 +577,12 @@
     })();
   </script>
   {% endif %}
+  {% endif %}
 </div>
 
 {% if history %}
 <div class="card">
-  <h2 style="margin-top:0">سجل آخر التسويات على هذه الغرفة</h2>
+  <h2 style="margin-top:0">سجل آخر التسويات على هذه الشقة</h2>
   <div class="table-x-scroll">
   <table class="no-sticky-head">
     <thead>

@@ -31,7 +31,9 @@ _NON_KIOSK_PERMISSIONS = frozenset(
 
 
 def user_permission_codes(user: User) -> set[str]:
-    return {p.code for r in user.roles for p in r.permissions}
+    from modules.authz.service import user_permission_codes as _codes
+
+    return _codes(user)
 
 
 def requires_pos_pin(user: User | None) -> bool:
@@ -43,10 +45,58 @@ def is_cashier_kiosk_user(user: User | None) -> bool:
     """مستخدم كاشير: لديه بيع ولا يملك صلاحيات إدارية أخرى."""
     if user is None:
         return False
+    from modules.platform.business_domain import is_system_admin
+
+    if is_system_admin(user):
+        return False
     codes = user_permission_codes(user)
     if "sales:create" not in codes:
         return False
-    return not bool(codes & _NON_KIOSK_PERMISSIONS)
+    # أي صلاحية إدارة/تشغيل واسعة → ليس كيوسك
+    if codes & _NON_KIOSK_PERMISSIONS:
+        return False
+    if "admin:users" in codes or "admin:roles" in codes:
+        return False
+    return True
+
+
+_LAUNDRY_KIOSK_ALLOWED = frozenset({"laundry:pos", "customers:view"})
+
+
+def is_laundry_kiosk_user(user: User | None) -> bool:
+    """موظف مغسلة فقط — بدون إدارة أصناف أو استقبال/أدمن."""
+    if user is None:
+        return False
+    from modules.platform.business_domain import is_system_admin
+
+    if is_system_admin(user):
+        return False
+    codes = user_permission_codes(user)
+    if "laundry:pos" not in codes:
+        return False
+    if "laundry:manage" in codes:
+        return False
+    # أي صلاحية خارج المغسلة/عرض العملاء → ليس كيوسك مغسلة
+    if codes - _LAUNDRY_KIOSK_ALLOWED:
+        return False
+    return True
+
+
+def requires_laundry_pin(user: User | None) -> bool:
+    """هل يجب إدخال الرقم السري قبل جلسة المغسلة؟"""
+    return is_laundry_kiosk_user(user)
+
+
+def laundry_kiosk_allowed_path(path: str) -> bool:
+    if path.startswith("/static") or path.startswith("/uploads"):
+        return True
+    if path.startswith("/auth"):
+        return True
+    if path.startswith("/laundry"):
+        return True
+    if path.startswith("/pos/receipt/"):
+        return True
+    return False
 
 
 _HOTEL_SHIFT_ADMIN_PERMISSIONS = frozenset(
@@ -78,10 +128,15 @@ def requires_hotel_shift_pin(user: User | None) -> bool:
 def kiosk_allowed_path(path: str) -> bool:
     if path.startswith("/static"):
         return True
+    if path.startswith("/uploads"):
+        return True
     if path.startswith("/auth"):
         return True
     if path.startswith("/pos/treasury"):
         return False
+    # لوحة التحكم الرئيسية (روابط سريعة) — بدون صفحات الإدارة
+    if path in ("/", "", "/dashboard"):
+        return True
     if path == "/pos" or path.startswith("/pos/"):
         return True
     return False

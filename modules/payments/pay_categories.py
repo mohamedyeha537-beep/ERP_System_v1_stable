@@ -26,6 +26,7 @@ DEFAULT_CATEGORIES: list[dict] = [
     {"key": "maint", "label": "صيانة", "active": True, "kind": KIND_OPERATING, "gl_code": "5240"},
     {"key": "transport", "label": "نقل وتوصيل", "active": True, "kind": KIND_OPERATING, "gl_code": "5230"},
     {"key": "supplies", "label": "مستلزمات", "active": True, "kind": KIND_OPERATING, "gl_code": "5250"},
+    {"key": "laundry", "label": "مشتريات مغسلة", "active": True, "kind": KIND_OPERATING, "gl_code": "5526"},
     {"key": "ops-other", "label": "أخرى تشغيلية", "active": True, "kind": KIND_OPERATING, "gl_code": "5200"},
     {"key": "electric", "label": "كهرباء", "active": True, "kind": KIND_UTILITY, "gl_code": "5220"},
     {"key": "water", "label": "ماء", "active": True, "kind": KIND_UTILITY, "gl_code": "5220"},

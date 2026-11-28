@@ -600,26 +600,37 @@
       @media (max-width: 900px) {
         body.admin-layout .admin-sidebar {
           position: fixed;
-          inset-inline-end: 0;
+          inset-inline-start: 0;
+          inset-inline-end: auto;
           top: var(--header-h);
-          height: calc(100vh - var(--header-h));
-          transform: translateX(0);
+          width: min(17.5rem, calc(100vw - 3.5rem));
+          max-width: 86vw;
+          height: calc(100dvh - var(--header-h));
           transition: transform 0.22s ease;
-          box-shadow: -8px 0 28px rgba(15, 23, 42, 0.35);
+          box-shadow: 0 12px 32px rgba(15, 23, 42, 0.35);
+          pointer-events: none;
         }
         html[dir="rtl"] body.admin-layout .admin-sidebar {
-          transform: translateX(100%);
+          transform: translateX(110%);
         }
         html[dir="ltr"] body.admin-layout .admin-sidebar {
-          transform: translateX(-100%);
+          transform: translateX(-110%);
         }
         body.admin-layout.admin-sidebar-open .admin-sidebar {
           transform: translateX(0) !important;
+          pointer-events: auto;
         }
         body.admin-layout.admin-sidebar-open .admin-sidebar-backdrop {
           display: block;
         }
-        body.admin-layout.admin-sidebar-open .admin-sidebar-close { display: block; }
+        body.admin-layout.admin-sidebar-open .admin-sidebar-close {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          min-width: 2.25rem;
+          min-height: 2.25rem;
+        }
+        body.admin-layout.admin-sidebar-open { overflow: hidden; }
       }
     </style>
     <link rel="stylesheet" href="/static/app.css?v=32" />
@@ -716,13 +727,23 @@
           </details>
           {% elif nav_hotel and (p('purchases:manage') or p('purchases:invoices')) %}
           <details class="nav-group">
-            <summary>مستهلكات الفندق</summary>
+            <summary>مشتريات ومستلزمات</summary>
             <div class="nav-dropdown">
-              {% if p('purchases:manage') %}<a href="/admin/consumables">مستهلكات الفندق</a>{% endif %}
+              {% if p('purchases:manage') %}<a href="/admin/consumables">مستهلكات (مناديل / تنظيف)</a>{% endif %}
               {% if p('purchases:manage') %}<a href="/admin/consumable-categories">تصنيفات المستهلكات</a>{% endif %}
-              {% if p('purchases:manage') or p('purchases:invoices') %}<a href="/admin/purchases">المشتريات</a>{% endif %}
+              {% if p('purchases:manage') or p('purchases:invoices') %}<a href="/admin/purchases">فواتير المشتريات</a>{% endif %}
             </div>
           </details>
+          {% if p('purchases:manage') %}
+          <details class="nav-group">
+            <summary>المصروفات</summary>
+            <div class="nav-dropdown">
+              <a href="/admin/expenses">تسجيل مصروف (صيانة / خدمات)</a>
+              <a href="/admin/hotel/shift#hotel-shift-expense">مصروف من جلسة الاستقبال</a>
+              <a href="/admin/shift-expense-categories">بنود مصروف الجلسة</a>
+            </div>
+          </details>
+          {% endif %}
           {% endif %}
 
           {% if p('hr:view') %}<a href="/admin/employees">الموظفون</a>{% endif %}
@@ -745,8 +766,10 @@
           </span>
           {% endif %}
           {% if pos_can_switch_view_mode(request) %}
-          <form method="post" action="/admin/view-mode" class="view-mode-form">
-            <select name="mode" onchange="this.form.submit()" aria-label="وضع العمل">
+          <form method="post" action="/admin/view-mode" class="view-mode-form" id="view-mode-form">
+            {% include "_csrf_field.html" %}
+            <select name="mode" aria-label="وضع العمل"
+                    onchange="var f=this.form; if(window.posEnsureCsrf){window.posEnsureCsrf(f);} if(f.requestSubmit){f.requestSubmit();} else {f.submit();}">
               <option value="restaurant"{% if pos_view_mode(request) == 'restaurant' %} selected{% endif %}>مطعم</option>
               <option value="hotel"{% if pos_view_mode(request) == 'hotel' %} selected{% endif %}>فندق</option>
               {% if pos_is_admin(request) and pos_view_mode(request) == 'general' %}
@@ -894,23 +917,47 @@
       function openSidebar() {
         document.body.classList.add("admin-sidebar-open");
         if (backdrop) backdrop.hidden = false;
+        setExpanded(true);
       }
       function closeSidebar() {
         document.body.classList.remove("admin-sidebar-open");
         if (backdrop) backdrop.hidden = true;
+        setExpanded(false);
       }
-      openBtn.addEventListener("click", openSidebar);
+      function narrowScreen() {
+        return window.matchMedia("(max-width: 900px)").matches;
+      }
+      function setExpanded(open) {
+        openBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+      setExpanded(false);
+      openBtn.addEventListener("click", function () {
+        if (!narrowScreen()) return;
+        if (document.body.classList.contains("admin-sidebar-open")) closeSidebar();
+        else openSidebar();
+      });
       if (closeBtn) closeBtn.addEventListener("click", closeSidebar);
       if (backdrop) backdrop.addEventListener("click", closeSidebar);
-      document.querySelectorAll(".admin-sidebar-link").forEach(function (a) {
-        a.addEventListener("click", function () {
-          if (window.matchMedia("(max-width: 900px)").matches) closeSidebar();
-        });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") closeSidebar();
       });
+      document.addEventListener("click", function (e) {
+        if (!narrowScreen()) return;
+        var link = e.target && e.target.closest && e.target.closest("#adminSidebar a");
+        if (link) closeSidebar();
+      }, true);
     })();
     (function () {
       var bell = document.getElementById("header-activity-bell");
       if (!bell) return;
+      if (window._baytakActivityBellBound) return;
+      window._baytakActivityBellBound = true;
+      var timer = null;
+      var inFlight = false;
+      var abortCtrl = null;
+      var backoffMs = 45000;
+      var BASE_MS = 45000;
+      var MAX_MS = 180000;
       function renderBadge(n) {
         var el = document.getElementById("header-activity-badge");
         if (!n || n < 1) {
@@ -926,19 +973,66 @@
         }
         el.textContent = text;
       }
+      function clearTimer() {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      }
+      function schedule(ms) {
+        clearTimer();
+        timer = setTimeout(poll, ms);
+      }
       function poll() {
-        fetch("/admin/activity/api/count", { credentials: "same-origin" })
-          .then(function (r) { return r.ok ? r.json() : null; })
+        if (document.visibilityState !== "visible") {
+          clearTimer();
+          return;
+        }
+        if (inFlight) {
+          schedule(backoffMs);
+          return;
+        }
+        inFlight = true;
+        if (abortCtrl) {
+          try { abortCtrl.abort(); } catch (e) {}
+        }
+        abortCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+        var opts = { credentials: "same-origin", cache: "no-store" };
+        if (abortCtrl) opts.signal = abortCtrl.signal;
+        fetch("/admin/activity/api/count", opts)
+          .then(function (r) {
+            if (!r.ok) throw new Error("bad status");
+            return r.json();
+          })
           .then(function (data) {
             if (data && typeof data.count === "number") renderBadge(data.count);
+            backoffMs = BASE_MS;
+            schedule(backoffMs);
           })
-          .catch(function () {});
+          .catch(function (err) {
+            if (err && err.name === "AbortError") return;
+            backoffMs = Math.min(MAX_MS, Math.floor(backoffMs * 1.5));
+            schedule(backoffMs);
+          })
+          .finally(function () {
+            inFlight = false;
+          });
       }
       // بعد اكتمال التحميل — لا ينافس فتح الصفحة
-      setTimeout(poll, 5000);
-      setInterval(poll, 180000);
+      setTimeout(function () {
+        if (document.visibilityState === "visible") poll();
+      }, 5000);
       document.addEventListener("visibilitychange", function () {
-        if (!document.hidden) poll();
+        if (document.visibilityState === "visible") {
+          backoffMs = BASE_MS;
+          poll();
+        } else {
+          clearTimer();
+          if (abortCtrl) {
+            try { abortCtrl.abort(); } catch (e) {}
+          }
+          inFlight = false;
+        }
       });
     })();
     (function () {
@@ -1008,6 +1102,7 @@
     })();
     </script>
     <script src="/static/pos_guides.js?v=2"></script>
-    <script src="/static/csrf_forms.js?v=1"></script>
+    <script src="/static/csrf_forms.js?v=4"></script>
+    <script src="/static/same_tab_nav.js?v=2"></script>
   </body>
 </html>

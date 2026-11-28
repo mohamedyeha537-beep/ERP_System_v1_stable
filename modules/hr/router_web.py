@@ -330,10 +330,13 @@ async def employee_save(
     department_id = int(dept_raw) if dept_raw.isdigit() else None
     create_pos_user = form.get("create_pos_user") == "on"
     create_treasury_user = form.get("create_treasury_user") == "on"
+    create_laundry_user = form.get("create_laundry_user") == "on"
     pos_username = (form.get("pos_username") or "").strip()
     pos_password = (form.get("pos_password") or "").strip()
     treasury_username = (form.get("treasury_username") or "").strip()
     treasury_password = (form.get("treasury_password") or "").strip()
+    laundry_username = (form.get("laundry_username") or "").strip()
+    laundry_password = (form.get("laundry_password") or "").strip()
     from modules.platform.business_domain import (
         is_system_admin,
         resolve_finance_domain,
@@ -348,6 +351,7 @@ async def employee_save(
     try:
         is_pos_cashier = form.get("is_pos_cashier") == "on"
         is_hotel_front = form.get("is_hotel_front") == "on"
+        is_laundry_staff = form.get("is_laundry_staff") == "on"
         is_pos_supervisor = form.get("is_pos_supervisor") == "on"
         phone_raw = (form.get("phone") or "").strip()
         if is_pos_supervisor:
@@ -362,6 +366,8 @@ async def employee_save(
                 raise hr.HRError(str(otp_err)) from otp_err
         if create_pos_user and create_treasury_user:
             raise hr.HRError("اختر نوع حساب واحد: كاشير أو أمين خزينة.")
+        if sum(1 for x in (create_pos_user, create_treasury_user, create_laundry_user) if x) > 1:
+            raise hr.HRError("اختر نوع حساب واحد فقط: كاشير أو أمين خزينة أو موظف مغسلة.")
         if create_pos_user:
             if not is_pos_cashier:
                 raise hr.HRError("لإنشاء حساب دخول يجب تفعيل «كاشير نقطة بيع».")
@@ -380,6 +386,16 @@ async def employee_save(
             user_id = new_user.id
             if not dom_raw or dom_raw == "restaurant":
                 dom_raw = "shared"
+        if create_laundry_user:
+            if not is_laundry_staff:
+                raise hr.HRError("لإنشاء حساب مغسلة يجب تفعيل «موظف مغسلة».")
+            if user_id is not None:
+                raise hr.HRError("لا يمكن إنشاء حساب جديد مع اختيار حساب مرتبط من القائمة.")
+            new_user = hr.create_laundry_staff_user(
+                db, username=laundry_username, password=laundry_password
+            )
+            user_id = new_user.id
+            dom_raw = "hotel"
         emp = hr.upsert_employee(
             db,
             emp_id=emp_id,
@@ -402,6 +418,7 @@ async def employee_save(
             notes=form.get("notes"),
             is_pos_cashier=is_pos_cashier,
             is_hotel_front=is_hotel_front,
+            is_laundry_staff=is_laundry_staff,
             is_pos_supervisor=is_pos_supervisor,
             work_shift_id=work_shift_id,
             department_id=department_id,
@@ -425,6 +442,8 @@ async def employee_save(
                 raise hr.HRError("يجب تعيين رقم سري من 4 أرقام لكاشير نقطة البيع.")
             if is_hotel_front and not emp.pos_pin_hash:
                 raise hr.HRError("يجب تعيين رقم سري من 4 أرقام لموظف استقبال الفندق.")
+            if is_laundry_staff and not emp.pos_pin_hash:
+                raise hr.HRError("يجب تعيين رقم سري من 4 أرقام لموظف المغسلة.")
         except hr.HRError as pin_err:
             db.rollback()
             if emp_id:

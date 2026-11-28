@@ -21,7 +21,7 @@
     <div class="stat-card warn"><div class="label">مسكّن حالياً</div><div class="value">{{ summary.checked_in_count }} · {{ summary.checked_in_balance }} د.ل</div></div>
     <div class="stat-card bad"><div class="label">متأخر (بعد موعد الخروج)</div><div class="value">{{ summary.overdue_count }} · {{ summary.overdue_balance }} د.ل</div></div>
     {% if open_debts_count is defined %}
-    <div class="stat-card warn"><div class="label">ديون مفتوحة (حساب الديون)</div><div class="value">{{ open_debts_count }} · {{ open_debts_total }} د.ل</div></div>
+    <div class="stat-card warn"><div class="label">مستحقات مفتوحة (حساب المستحقات)</div><div class="value">{{ open_debts_count }} · {{ open_debts_total }} د.ل</div></div>
     {% endif %}
   </div>
   {% if pos_perm(request)('hotel:debts:view') %}
@@ -33,8 +33,8 @@
 
 {% if open_debts is defined and open_debts %}
 <div class="card" style="border-color:#fdba74;background:#fff7ed">
-  <h2 style="margin-top:0">ديون مُرحّلة (حساب الديون)</h2>
-  <p class="muted" style="margin-top:0">بعد المغادرة مع ترحيل دين — التحصيل والملاحظات من قائمة الذمم.</p>
+  <h2 style="margin-top:0">مستحقات مُرحّلة (حساب المستحقات)</h2>
+  <p class="muted" style="margin-top:0">بعد المغادرة مع ترحيل مستحق — التحصيل والملاحظات من قائمة الذمم.</p>
   <table>
     <thead>
       <tr><th>الحجز</th><th>النزيل</th><th>المبلغ</th><th>تذكير</th><th></th></tr>

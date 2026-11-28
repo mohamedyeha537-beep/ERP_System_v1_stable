@@ -21,7 +21,10 @@ from modules.payments.models import (
     HOTEL_RECEPTION_CASH_PM_NAME,
     MAIN_TREASURY_BANK_PM_NAME,
     MAIN_TREASURY_CASH_PM_NAME,
-    OWNER_EQUITY_PM_NAME,
+    OWNER_EQUITY_BANK_PM_NAME,
+    OWNER_EQUITY_CASH_PM_NAME,
+    OWNER_EQUITY_GL_BANK_CODE,
+    OWNER_EQUITY_GL_CASH_CODE,
     PaymentMethod,
     SUPPLIER_CREDIT_PM_NAME,
 )
@@ -50,7 +53,8 @@ DEFAULT_ACCOUNTS: tuple[tuple[str, str, GlAccountType, bool], ...] = (
     ("2100", "ذمم دائنة — موردين", GlAccountType.LIABILITY, True),
     ("2200", "رواتب مستحقة", GlAccountType.LIABILITY, True),
     ("3000", "حقوق الملكية", GlAccountType.EQUITY, True),
-    ("3100", "حساب المالك", GlAccountType.EQUITY, True),
+    ("3100", "المالك كاش", GlAccountType.EQUITY, True),
+    ("3120", "مالك مصرف", GlAccountType.EQUITY, True),
     ("3500", "ملخص الدخل", GlAccountType.EQUITY, True),
     ("3600", "الأرباح المحتجزة", GlAccountType.EQUITY, True),
     ("4000", "الإيرادات", GlAccountType.REVENUE, True),
@@ -89,6 +93,7 @@ CHART_PARENT_LINKS: tuple[tuple[str, str], ...] = (
     ("2100", "2000"),
     ("2200", "2000"),
     ("3100", "3000"),
+    ("3120", "3000"),
     ("3500", "3000"),
     ("3600", "3000"),
     ("4100", "4000"),
@@ -115,22 +120,27 @@ DEFAULT_EXPENSE_CATEGORY_MAPS: tuple[tuple[str, str], ...] = (
     ("صيانة", "5240"),
     ("مشتريات", "5250"),
     ("مستلزمات", "5250"),
-    ("تشغيل", "5200"),
-    ("أخرى", "5200"),
-    ("أخرى تشغيلية", "5200"),
+    ("تشغيل", "5250"),
+    ("أخرى", "5250"),
+    ("أخرى تشغيلية", "5250"),
     ("إنترنت واتصالات", "5220"),
     ("غاز", "5220"),
     ("أخرى خدمات", "5220"),
     ("راتب موظف", "5300"),
     ("مكافأة موظف", "5300"),
     ("صرف موظف", "5300"),
+    ("مغسلة", "5526"),
+    ("مشتريات مغسلة", "5526"),
+    ("تشغيل مغسلة", "5526"),
+    ("رواتب مغسلة", "5531"),
 )
 
 _WALLET_MAP: tuple[tuple[str, str], ...] = (
     (MAIN_TREASURY_CASH_PM_NAME, "1110"),
     (MAIN_TREASURY_BANK_PM_NAME, "1120"),
     (SUPPLIER_CREDIT_PM_NAME, "2100"),
-    (OWNER_EQUITY_PM_NAME, "3100"),
+    (OWNER_EQUITY_CASH_PM_NAME, "3100"),
+    (OWNER_EQUITY_BANK_PM_NAME, "3120"),
 )
 
 _ACCOUNT_TYPE_LABELS: dict[GlAccountType, str] = {
@@ -167,6 +177,7 @@ def ensure_default_chart_of_accounts(db: Session) -> None:
         from modules.gl.purchase_custody_wallets import ensure_purchase_custody_wallets
 
         ensure_purchase_custody_wallets(db)
+        ensure_owner_equity_gl_accounts(db)
         ensure_chart_hierarchy(db)
         ensure_gl_account_domains(db)
         ensure_gl_dashboard_defaults(db)
@@ -196,6 +207,7 @@ def ensure_default_chart_of_accounts(db: Session) -> None:
     from modules.gl.purchase_custody_wallets import ensure_purchase_custody_wallets
 
     ensure_purchase_custody_wallets(db)
+    ensure_owner_equity_gl_accounts(db)
     ensure_chart_hierarchy(db)
     ensure_gl_account_domains(db)
     ensure_gl_dashboard_defaults(db)
@@ -371,6 +383,93 @@ def ensure_hotel_wallet_gl_maps(db: Session) -> None:
                     parent_cash.id if code.startswith("111") else parent_bank.id
                 )
 
+        pm = db.scalar(select(PaymentMethod).where(PaymentMethod.name_ar == pm_name))
+        if pm is None:
+            continue
+        existing = db.scalar(
+            select(GlPaymentMethodMap).where(
+                GlPaymentMethodMap.payment_method_id == pm.id
+            )
+        )
+        if existing is None:
+            db.add(
+                GlPaymentMethodMap(
+                    payment_method_id=pm.id,
+                    gl_account_id=acc.id,
+                )
+            )
+        else:
+            existing.gl_account_id = acc.id
+    db.flush()
+
+
+_OWNER_GL_LEGACY_NAMES = frozenset(
+    {
+        "حساب المالك",
+        "حساب المالك — حقوق الملكية",
+    }
+)
+
+
+def ensure_owner_equity_gl_accounts(db: Session) -> None:
+    """حسابا حقوق الملكية للمالك — كاش ومصرف."""
+    parent = db.scalar(select(GlAccount).where(GlAccount.code == "3000"))
+    parent_id = int(parent.id) if parent is not None else None
+    specs = (
+        (OWNER_EQUITY_GL_CASH_CODE, "المالك كاش", 305),
+        (OWNER_EQUITY_GL_BANK_CODE, "مالك مصرف", 306),
+    )
+    for code, label, sort_order in specs:
+        acc = db.scalar(select(GlAccount).where(GlAccount.code == code))
+        if acc is None:
+            db.add(
+                GlAccount(
+                    code=code,
+                    name_ar=label,
+                    account_type=GlAccountType.EQUITY,
+                    parent_id=parent_id,
+                    is_system=True,
+                    is_active=True,
+                    show_on_dashboard=False,
+                    sort_order=sort_order,
+                    business_domain=account_domain_for_code(code),
+                )
+            )
+            db.flush()
+            continue
+        acc.account_type = GlAccountType.EQUITY
+        acc.is_active = True
+        acc.is_system = True
+        # لا بطاقة في لوحة الخزينة — التحويل إليه يبقى من قوائم التحويل
+        acc.show_on_dashboard = False
+        acc.business_domain = account_domain_for_code(code)
+        if parent_id is not None and acc.parent_id is None:
+            acc.parent_id = parent_id
+        current = (acc.name_ar or "").strip()
+        if code == OWNER_EQUITY_GL_CASH_CODE and current in _OWNER_GL_LEGACY_NAMES:
+            acc.name_ar = label
+        elif code == OWNER_EQUITY_GL_BANK_CODE:
+            acc.name_ar = label
+    db.flush()
+
+    code_to_acc = {
+        row.code: row
+        for row in db.scalars(
+            select(GlAccount).where(
+                GlAccount.code.in_(
+                    (OWNER_EQUITY_GL_CASH_CODE, OWNER_EQUITY_GL_BANK_CODE)
+                )
+            )
+        ).all()
+    }
+    pm_map = (
+        (OWNER_EQUITY_CASH_PM_NAME, OWNER_EQUITY_GL_CASH_CODE),
+        (OWNER_EQUITY_BANK_PM_NAME, OWNER_EQUITY_GL_BANK_CODE),
+    )
+    for pm_name, gl_code in pm_map:
+        acc = code_to_acc.get(gl_code)
+        if acc is None:
+            continue
         pm = db.scalar(select(PaymentMethod).where(PaymentMethod.name_ar == pm_name))
         if pm is None:
             continue

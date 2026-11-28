@@ -20,8 +20,10 @@ from modules.platform.business_domain import BusinessDomain, parse_employee_doma
 log = logging.getLogger("security.supervisor_otp")
 
 PURPOSE_POS_REFUND = "pos_refund"
+PURPOSE_POS_VOID = "pos_void"
 PURPOSE_HOTEL_REFUND = "hotel_refund"
 PURPOSE_HOTEL_CANCEL = "hotel_cancel"
+PURPOSE_HOTEL_PRICE_OVERRIDE = "hotel_price_override"
 
 # مفتاح الإعداد → (افتراضي مفعّل؟, تسمية عربية)
 OTP_POLICY: dict[str, tuple[str, bool, str]] = {
@@ -35,16 +37,53 @@ OTP_POLICY: dict[str, tuple[str, bool, str]] = {
         True,
         "ترجيع وجبات المطعم (كاشير / مرتجعات)",
     ),
+    PURPOSE_POS_VOID: (
+        "otp_require_pos_void",
+        True,
+        "إلغاء فاتورة مطبخ كاملة أو مسح فوق عتبة المبلغ",
+    ),
     PURPOSE_HOTEL_CANCEL: (
         "otp_require_hotel_cancel",
         True,
         "إلغاء حجز شقة أو No Show",
     ),
+    PURPOSE_HOTEL_PRICE_OVERRIDE: (
+        "otp_require_hotel_price_override",
+        True,
+        "تغيير سعر/إعفاء عند الحجز أو تصحيح خصم أدمن على حجز قائم",
+    ),
 }
+
+VOID_OTP_AMOUNT_THRESHOLD_KEY = "void_otp_min_amount"
+VOID_OTP_AMOUNT_THRESHOLD_DEFAULT = "50"
 
 OTP_TTL_SECONDS = 5 * 60
 OTP_MAX_ATTEMPTS = 5
 OTP_LENGTH = 6
+
+
+def parse_checkbox_form(raw: str | None) -> bool:
+    """قيمة checkbox من POST — فارغ/0 = معطّل، 1/on = مفعّل."""
+    val = (raw or "").strip().lower()
+    if not val or val in ("0", "off", "false", "no"):
+        return False
+    return val in ("1", "on", "true", "yes")
+
+
+def form_checkbox_checked(form, key: str) -> bool:
+    """يقرأ checkbox من form — يدعم getlist (hidden+checkbox) ويأخذ آخر قيمة."""
+    getlist = getattr(form, "getlist", None)
+    if callable(getlist):
+        vals = getlist(key)
+    else:
+        raw = form.get(key) if hasattr(form, "get") else None
+        vals = [raw] if raw is not None else []
+    if not vals:
+        return False
+    for raw in reversed(vals):
+        if parse_checkbox_form(str(raw)):
+            return True
+    return parse_checkbox_form(str(vals[-1]))
 
 SESSION_POS_EXP = "pos_refund_auth_exp"
 SESSION_POS_SALE = "pos_refund_auth_sale_id"
@@ -197,9 +236,13 @@ def request_refund_otp(
     dom = parse_employee_domain(
         domain.value if isinstance(domain, BusinessDomain) else str(domain)
     )
-    if purpose == PURPOSE_POS_REFUND and dom != BusinessDomain.RESTAURANT:
-        raise SupervisorOtpError("استرداد المطعم يُرسل لمشرفي المطعم فقط.")
-    if purpose in (PURPOSE_HOTEL_REFUND, PURPOSE_HOTEL_CANCEL) and dom != BusinessDomain.HOTEL:
+    if purpose in (PURPOSE_POS_REFUND, PURPOSE_POS_VOID) and dom != BusinessDomain.RESTAURANT:
+        raise SupervisorOtpError("رمز المطعم يُرسل لمشرفي المطعم فقط.")
+    if purpose in (
+        PURPOSE_HOTEL_REFUND,
+        PURPOSE_HOTEL_CANCEL,
+        PURPOSE_HOTEL_PRICE_OVERRIDE,
+    ) and dom != BusinessDomain.HOTEL:
         raise SupervisorOtpError("رمز الفندق يُرسل لمشرفي الفندق فقط.")
     if not otp_purpose_required(db, purpose):
         raise SupervisorOtpError(
@@ -327,6 +370,9 @@ def save_otp_policy(
     hotel_refund: bool,
     pos_refund: bool,
     hotel_cancel: bool,
+    hotel_price_override: bool = True,
+    pos_void: bool = True,
+    void_otp_min_amount: str | None = None,
 ) -> None:
     """يحفظ مفاتيح OTP. ترجيع مبلغ النزيل لا يُطلب له رمز أبداً."""
     from modules.settings.service import invalidate_settings_cache, set_setting
@@ -334,7 +380,26 @@ def save_otp_policy(
     del hotel_refund  # مغادرة / إيصال صرف للنزيل: بدون OTP
     set_setting(db, "otp_require_hotel_refund", "0")
     set_setting(db, "otp_require_pos_refund", "1" if pos_refund else "0")
+    set_setting(db, "otp_require_pos_void", "1" if pos_void else "0")
     set_setting(db, "otp_require_hotel_cancel", "1" if hotel_cancel else "0")
+    set_setting(
+        db,
+        "otp_require_hotel_price_override",
+        "1" if hotel_price_override else "0",
+    )
+    if void_otp_min_amount is not None:
+        raw = (void_otp_min_amount or "").strip().replace(",", ".")
+        try:
+            from decimal import Decimal, InvalidOperation
+
+            amt = Decimal(raw or VOID_OTP_AMOUNT_THRESHOLD_DEFAULT)
+            if amt < 0:
+                amt = Decimal(VOID_OTP_AMOUNT_THRESHOLD_DEFAULT)
+            set_setting(db, VOID_OTP_AMOUNT_THRESHOLD_KEY, f"{amt.quantize(Decimal('0.001'))}")
+        except (InvalidOperation, ValueError):
+            set_setting(
+                db, VOID_OTP_AMOUNT_THRESHOLD_KEY, VOID_OTP_AMOUNT_THRESHOLD_DEFAULT
+            )
     invalidate_settings_cache()
 
 
@@ -361,24 +426,65 @@ def otp_purpose_required(db: Session, purpose: str) -> bool:
     return get_bool(db, key, default_on)
 
 
+def void_otp_min_amount(db: Session):
+    """عتبة المبلغ (د.ل) التي تفرض OTP عند مسح بند بعد المطبخ."""
+    from decimal import Decimal, InvalidOperation
+
+    from modules.settings.service import get_setting
+
+    raw = (
+        get_setting(db, VOID_OTP_AMOUNT_THRESHOLD_KEY, VOID_OTP_AMOUNT_THRESHOLD_DEFAULT)
+        or VOID_OTP_AMOUNT_THRESHOLD_DEFAULT
+    )
+    try:
+        return Decimal(str(raw).strip().replace(",", ".")).quantize(Decimal("0.001"))
+    except (InvalidOperation, ValueError):
+        return Decimal(VOID_OTP_AMOUNT_THRESHOLD_DEFAULT)
+
+
+def void_otp_required_for(
+    db: Session, *, is_full_sale: bool, amount
+) -> bool:
+    """OTP لإلغاء فاتورة كاملة أو مسح بند ≥ العتبة (إن كانت السياسة مفعّلة)."""
+    from decimal import Decimal
+
+    if not otp_purpose_required(db, PURPOSE_POS_VOID):
+        return False
+    if is_full_sale:
+        return True
+    try:
+        amt = Decimal(str(amount or 0))
+    except Exception:  # noqa: BLE001
+        amt = Decimal("0")
+    return amt >= void_otp_min_amount(db)
+
+
 def otp_policy_context(db: Session) -> dict[str, bool | str]:
     """قيم الواجهة للإعدادات + اختصارات القوالب."""
     from modules.settings.service import get_bool
 
-    ctx: dict[str, bool | str] = {}
+    pos_on = get_bool(db, "otp_require_pos_refund", True)
+    void_on = get_bool(db, "otp_require_pos_void", True)
+    cancel_on = get_bool(db, "otp_require_hotel_cancel", True)
+    price_on = get_bool(db, "otp_require_hotel_price_override", True)
+    threshold = void_otp_min_amount(db)
+    ctx: dict[str, bool | str] = {
+        "otp_require_hotel_refund": False,
+        "hotel_refund_otp_required": False,
+        "otp_require_pos_refund": pos_on,
+        "pos_refund_otp_required": pos_on,
+        "otp_require_pos_void": void_on,
+        "pos_void_otp_required": void_on,
+        "void_otp_min_amount": str(threshold),
+        "otp_require_hotel_cancel": cancel_on,
+        "hotel_cancel_otp_required": cancel_on,
+        "otp_require_hotel_price_override": price_on,
+        "hotel_price_override_otp_required": price_on,
+    }
     for purpose, (key, default_on, label) in OTP_POLICY.items():
         enabled = get_bool(db, key, default_on)
         ctx[key] = enabled
         ctx[f"{key}_label"] = label
-        if purpose == PURPOSE_HOTEL_REFUND:
-            ctx["otp_require_hotel_refund"] = False
-            ctx["hotel_refund_otp_required"] = False
-        elif purpose == PURPOSE_POS_REFUND:
-            ctx["otp_require_pos_refund"] = enabled
-            ctx["pos_refund_otp_required"] = enabled
-        elif purpose == PURPOSE_HOTEL_CANCEL:
-            ctx["otp_require_hotel_cancel"] = enabled
-            ctx["hotel_cancel_otp_required"] = enabled
     return ctx
 
 
@@ -442,3 +548,89 @@ def hotel_refund_session_ok(session: dict, booking_id: int | None = None) -> boo
         except (TypeError, ValueError):
             return False
     return True
+
+
+SESSION_PRICE_OVERRIDE = "hotel_price_override_pending"
+
+
+def stash_price_override_pending(
+    session: dict,
+    *,
+    room_id: int,
+    new_rate: str,
+    catalog_rate: str,
+    check_in: str,
+    check_out: str,
+    mode: str = "special",
+    apply_nights: str | int = 1,
+) -> None:
+    import time
+
+    session[SESSION_PRICE_OVERRIDE] = {
+        "room_id": int(room_id),
+        "new_rate": str(new_rate),
+        "catalog_rate": str(catalog_rate),
+        "check_in": str(check_in),
+        "check_out": str(check_out),
+        "mode": str(mode or "special"),
+        "apply_nights": str(apply_nights),
+        "exp": time.time() + SESSION_AUTH_TTL_SEC,
+    }
+
+
+def peek_price_override_pending(session: dict) -> dict | None:
+    import time
+
+    raw = session.get(SESSION_PRICE_OVERRIDE)
+    if not isinstance(raw, dict):
+        return None
+    try:
+        exp = float(raw.get("exp") or 0)
+    except (TypeError, ValueError):
+        return None
+    if exp <= time.time():
+        session.pop(SESSION_PRICE_OVERRIDE, None)
+        return None
+    return raw
+
+
+def clear_price_override_pending(session: dict) -> None:
+    session.pop(SESSION_PRICE_OVERRIDE, None)
+
+
+SESSION_ADJUST_DISCOUNT = "hotel_adjust_discount_pending"
+
+
+def stash_adjust_discount_pending(
+    session: dict,
+    *,
+    booking_id: int,
+    new_discount: str,
+) -> None:
+    import time
+
+    session[SESSION_ADJUST_DISCOUNT] = {
+        "booking_id": int(booking_id),
+        "new_discount": str(new_discount),
+        "exp": time.time() + SESSION_AUTH_TTL_SEC,
+    }
+
+
+def peek_adjust_discount_pending(session: dict) -> dict | None:
+    import time
+
+    raw = session.get(SESSION_ADJUST_DISCOUNT)
+    if not isinstance(raw, dict):
+        return None
+    try:
+        exp = float(raw.get("exp") or 0)
+    except (TypeError, ValueError):
+        return None
+    if exp <= time.time():
+        session.pop(SESSION_ADJUST_DISCOUNT, None)
+        return None
+    return raw
+
+
+def clear_adjust_discount_pending(session: dict) -> None:
+    session.pop(SESSION_ADJUST_DISCOUNT, None)

@@ -254,8 +254,13 @@ def get_public_web_config(
     page_path: str | None = None,
     page_title: str | None = None,
     default_title: str | None = None,
+    entity_type: str | None = None,
+    entity_id: int | None = None,
 ) -> dict[str, Any]:
-    """إعدادات العرض العام — meta + أكواد التتبع."""
+    """إعدادات العرض العام — meta + أكواد التتبع.
+
+    entity_type/entity_id اختياريان: يطبّقان seo_* غير الفارغة فقط (opt-in).
+    """
     if surface not in SURFACES:
         raise ValueError("surface unknown")
     cfg = get_surface_admin_config(db, surface)
@@ -281,17 +286,26 @@ def get_public_web_config(
     gsv = (cfg.get("google_site_verification") or "").strip()
     tracking_head = _build_tracking_head(cfg)
     tracking_body = _build_tracking_body(cfg)
+
+    from modules.seo.entity_meta import apply_entity_overrides, resolve_entity_seo_overrides
+
+    overrides = resolve_entity_seo_overrides(
+        db, entity_type=entity_type, entity_id=entity_id
+    )
+
     from modules.web_marketing.seo_public import build_json_ld
 
+    entity_schema = overrides.get("entity_schema_json")
     json_ld = build_json_ld(
         db,
         surface,
         page_path=path,
-        page_title=title,
-        page_description=desc,
+        page_title=str(overrides.get("page_title") or title),
+        page_description=str(overrides.get("meta_description") or desc),
+        entity_schema_json=entity_schema if isinstance(entity_schema, str) else None,
     )
 
-    return {
+    result = {
         "surface": surface,
         "label_ar": meta["label_ar"],
         "page_title": title,
@@ -321,3 +335,4 @@ def get_public_web_config(
             "track_external": (cfg.get("enabled") or "1") == "1",
         },
     }
+    return apply_entity_overrides(result, overrides)

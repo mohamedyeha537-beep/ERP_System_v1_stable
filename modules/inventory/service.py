@@ -419,6 +419,19 @@ def transfer_to_branch(
     )
 
 
+def _movement_sums_for_warehouse(db: Session, warehouse_id: int) -> dict[int, Decimal]:
+    """رصيد كل صنف في مخزن واحد — استعلام GROUP BY واحد بدل N+1."""
+    rows = db.execute(
+        select(
+            StockMovement.product_id,
+            func.coalesce(func.sum(StockMovement.quantity), 0),
+        )
+        .where(StockMovement.warehouse_id == int(warehouse_id))
+        .group_by(StockMovement.product_id)
+    ).all()
+    return {int(pid): Decimal(str(qty or 0)) for pid, qty in rows}
+
+
 def low_stock_products(db: Session, warehouse_id: int | None = None):
     """تنبيهات نفاد المخزون — الأصناف ذات الرصيد المباشر في مخزن محدد."""
     from modules.catalog.models import Product, ProductKind
@@ -441,9 +454,10 @@ def low_stock_products(db: Session, warehouse_id: int | None = None):
         )
     )
     rows = db.execute(stmt).all()
+    balances = _movement_sums_for_warehouse(db, wid)
     out = []
     for p, _qty in rows:
-        q = get_balance(db, p.id, wid)
+        q = balances.get(int(p.id), Decimal("0"))
         if is_low_stock(q, p.reorder_level):
             out.append((p, q))
     return out

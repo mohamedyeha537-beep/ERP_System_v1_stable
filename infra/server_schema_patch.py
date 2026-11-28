@@ -98,6 +98,7 @@ def patch_server_schema(engine: Engine) -> None:
             ("direct_purchase_enabled", bool_f),
             ("kitchen_section_id", "INTEGER"),
             ("kitchen_department_id", "INTEGER"),
+            ("prep_minutes", "INTEGER"),
             ("image_filename", "VARCHAR(255)"),
         ]
         if _table_columns(conn, "products"):
@@ -121,6 +122,8 @@ def patch_server_schema(engine: Engine) -> None:
             ("color_hex", "VARCHAR(7) NOT NULL DEFAULT '#3b82f6'"),
             ("show_in_pos", bool_t),
             ("show_in_shop", bool_t),
+            ("show_in_table_menu", bool_t),
+            ("show_in_room_menu", bool_t),
             ("kitchen_section_id", "INTEGER"),
             ("delete_protected", bool_f),
             ("routing_mode", "VARCHAR(20) NOT NULL DEFAULT 'NONE'"),
@@ -131,6 +134,13 @@ def patch_server_schema(engine: Engine) -> None:
                 if _add_column(conn, "product_categories", col, ddl):
                     added.append(f"product_categories.{col}")
 
+        if _table_columns(conn, "dining_tables"):
+            if _add_column(conn, "dining_tables", "qr_token", "VARCHAR(48) NULL"):
+                added.append("dining_tables.qr_token")
+        if _table_columns(conn, "hotel_rooms"):
+            if _add_column(conn, "hotel_rooms", "qr_token", "VARCHAR(48) NULL"):
+                added.append("hotel_rooms.qr_token")
+
         if _table_columns(conn, "purchases"):
             purchase_cols: list[tuple[str, str]] = [
                 ("kind", "VARCHAR(20) NOT NULL DEFAULT 'EXPENSE'"),
@@ -140,6 +150,7 @@ def patch_server_schema(engine: Engine) -> None:
                 ("payment_proof_image_filename", "VARCHAR(255)"),
                 ("supplier_phone", "VARCHAR(40)"),
                 ("receipt_batch_no", "VARCHAR(32)"),
+                ("po_id", "INT NULL"),
             ]
             for col, ddl in purchase_cols:
                 if _add_column(conn, "purchases", col, ddl):
@@ -928,7 +939,7 @@ def patch_server_schema(engine: Engine) -> None:
                     text(
                         "UPDATE gl_accounts SET business_domain = 'shared' "
                         "WHERE business_domain IS NULL OR business_domain = '' "
-                        "OR code IN ('1000','1100','2000','3000','4000','5000','3100')"
+                        "OR code IN ('1000','1100','2000','3000','4000','5000','3100','3120')"
                     )
                 )
                 conn.execute(
@@ -941,7 +952,7 @@ def patch_server_schema(engine: Engine) -> None:
                     text(
                         "UPDATE gl_accounts SET business_domain = 'restaurant' "
                         "WHERE business_domain IS NULL OR business_domain = 'shared' "
-                        "AND code NOT IN ('1000','1100','2000','3000','4000','5000','3100','1115','1125')"
+                        "AND code NOT IN ('1000','1100','2000','3000','4000','5000','3100','3120','1115','1125')"
                     )
                 )
                 added.append("gl_accounts.business_domain_normalize")
@@ -1689,9 +1700,20 @@ def patch_server_schema(engine: Engine) -> None:
         if _table_columns(conn, "hr_employees"):
             if _add_column(conn, "hr_employees", "is_hotel_front", "TINYINT(1) NOT NULL DEFAULT 0"):
                 added.append("hr_employees.is_hotel_front")
+            if _add_column(conn, "hr_employees", "is_laundry_staff", "TINYINT(1) NOT NULL DEFAULT 0"):
+                added.append("hr_employees.is_laundry_staff")
         if _table_columns(conn, "purchases"):
             if _add_column(conn, "purchases", "hotel_shift_id", "INT NULL"):
                 added.append("purchases.hotel_shift_id")
+
+        if _table_columns(conn, "wallet_refund_requests"):
+            if _add_column(
+                conn,
+                "wallet_refund_requests",
+                "amount_paid",
+                "DECIMAL(14,3) NOT NULL DEFAULT 0",
+            ):
+                added.append("wallet_refund_requests.amount_paid")
 
         if _table_columns(conn, "customers"):
             if _add_column(conn, "customers", "customer_type", "VARCHAR(20) NOT NULL DEFAULT 'INDIVIDUAL'"):
@@ -1723,6 +1745,25 @@ def patch_server_schema(engine: Engine) -> None:
                 conn, "customers", "allow_company_credit", "TINYINT(1) NOT NULL DEFAULT 0"
             ):
                 added.append("customers.allow_company_credit")
+            # شركة بلا ائتمان مضبوط: فعّل الحد الافتراضي 5000 حتى لا يتوقف الطلب.
+            if "allow_company_credit" in _table_columns(
+                conn, "customers"
+            ) and "company_credit_limit" in _table_columns(conn, "customers"):
+                try:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE customers
+                            SET allow_company_credit = 1,
+                                company_credit_limit = 5000
+                            WHERE UPPER(CAST(customer_type AS CHAR)) = 'COMPANY'
+                              AND COALESCE(allow_company_credit, 0) = 0
+                              AND COALESCE(company_credit_limit, 0) = 0
+                            """
+                        )
+                    )
+                except Exception:
+                    pass
             if _add_column(
                 conn,
                 "customers",
@@ -1756,6 +1797,8 @@ def patch_server_schema(engine: Engine) -> None:
                 added.append("hotel_bookings.stay_payer")
             if _add_column(conn, "hotel_bookings", "extras_payer", "VARCHAR(20) NULL"):
                 added.append("hotel_bookings.extras_payer")
+            if _add_column(conn, "hotel_bookings", "company_covered_codes", "TEXT NULL"):
+                added.append("hotel_bookings.company_covered_codes")
             if _add_column(conn, "hotel_bookings", "notify_to", "VARCHAR(16) NULL"):
                 added.append("hotel_bookings.notify_to")
             if _add_column(
@@ -1867,6 +1910,15 @@ def patch_server_schema(engine: Engine) -> None:
                 "customer_wallet_transactions",
             )
 
+        if _table_columns(conn, "customer_wallet_transactions"):
+            for col, ddl in (
+                ("payment_method_id", "INT NULL"),
+                ("proof_filename", "VARCHAR(255) NULL"),
+                ("transfer_id", "INT NULL"),
+            ):
+                if _add_column(conn, "customer_wallet_transactions", col, ddl):
+                    added.append(f"customer_wallet_transactions.{col}")
+
         if _table_columns(conn, "hotel_booking_guests"):
             for col, ddl in (
                 ("id_type", "VARCHAR(80) NULL"),
@@ -1970,6 +2022,9 @@ def patch_server_schema(engine: Engine) -> None:
                 ("claim_wa_until_paid", bool_fu),
                 ("planned_check_in", "DATE NULL"),
                 ("first_chargeable_night", "DATE NULL"),
+                ("check_in_time", "VARCHAR(5) NULL"),
+                ("check_out_time", "VARCHAR(5) NULL"),
+                ("stay_rate_slices", "TEXT NULL"),
             ):
                 if _add_column(conn, "hotel_bookings", col, ddl):
                     added.append(f"hotel_bookings.{col}")
@@ -1992,6 +2047,10 @@ def patch_server_schema(engine: Engine) -> None:
                 conn, "hotel_booking_payments", "received_by_employee_id", "INT NULL"
             ):
                 added.append("hotel_booking_payments.received_by_employee_id")
+            if _add_column(
+                conn, "hotel_booking_payments", "proof_filename", "VARCHAR(255) NULL"
+            ):
+                added.append("hotel_booking_payments.proof_filename")
         if _table_columns(conn, "hotel_booking_payment_refunds"):
             if _add_column(
                 conn, "hotel_booking_payment_refunds", "hotel_shift_id", "INT NULL"
@@ -2005,6 +2064,14 @@ def patch_server_schema(engine: Engine) -> None:
             for col, ddl in (
                 ("receipt_number", "VARCHAR(32) NULL"),
                 ("final_invoice_number", "VARCHAR(32) NULL"),
+                (
+                    "kitchen_prep_snapshot_json",
+                    "TEXT NULL" if dialect == "mysql" else "TEXT",
+                ),
+                (
+                    "kitchen_prep_snapshot_at",
+                    "DATETIME NULL" if dialect == "mysql" else "TIMESTAMPTZ NULL",
+                ),
             ):
                 if _add_column(conn, "sales", col, ddl):
                     added.append(f"sales.{col}")
@@ -2070,9 +2137,20 @@ def patch_server_schema(engine: Engine) -> None:
                 ("folio_side", "VARCHAR(16) NULL"),
                 ("company_amount", "DECIMAL(14,3) NULL"),
                 ("guest_amount", "DECIMAL(14,3) NULL"),
+                ("laundry_status", "VARCHAR(24) NULL"),
+                ("invoice_filename", "VARCHAR(255) NULL"),
             ):
                 if _add_column(conn, "hotel_booking_services", col, ddl):
                     added.append(f"hotel_booking_services.{col}")
+            try:
+                conn.execute(
+                    text(
+                        "CREATE INDEX ix_hotel_booking_services_laundry_status "
+                        "ON hotel_booking_services (laundry_status)"
+                    )
+                )
+            except Exception:
+                pass
         if _table_columns(conn, "products"):
             if _add_column(conn, "products", "is_hotel_breakfast", bool_false):
                 added.append("products.is_hotel_breakfast")
@@ -2472,6 +2550,8 @@ def patch_server_schema(engine: Engine) -> None:
                       payment_method_id INT NOT NULL,
                       can_send TINYINT(1) NOT NULL DEFAULT 0,
                       can_receive TINYINT(1) NOT NULL DEFAULT 0,
+                      can_receive_hotel TINYINT(1) NOT NULL DEFAULT 0,
+                      can_receive_restaurant TINYINT(1) NOT NULL DEFAULT 0,
                       PRIMARY KEY (user_id, payment_method_id),
                       CONSTRAINT fk_uwa_user FOREIGN KEY (user_id)
                           REFERENCES users(id) ON DELETE CASCADE,
@@ -2491,12 +2571,225 @@ def patch_server_schema(engine: Engine) -> None:
                       payment_method_id INTEGER NOT NULL,
                       can_send BOOLEAN NOT NULL DEFAULT FALSE,
                       can_receive BOOLEAN NOT NULL DEFAULT FALSE,
+                      can_receive_hotel BOOLEAN NOT NULL DEFAULT FALSE,
+                      can_receive_restaurant BOOLEAN NOT NULL DEFAULT FALSE,
                       PRIMARY KEY (user_id, payment_method_id)
                     )
                     """,
                     added,
                     "user_wallet_access",
                 )
+        if "user_wallet_access" in set(inspect(conn).get_table_names()):
+            if dialect == "mysql":
+                if _add_column(
+                    conn,
+                    "user_wallet_access",
+                    "can_receive_hotel",
+                    "TINYINT(1) NOT NULL DEFAULT 0",
+                ):
+                    _safe_exec(
+                        conn,
+                        "UPDATE user_wallet_access SET can_receive_hotel = 1 "
+                        "WHERE can_receive = 1",
+                        added,
+                        "user_wallet_access.can_receive_hotel_backfill",
+                    )
+                if _add_column(
+                    conn,
+                    "user_wallet_access",
+                    "can_receive_restaurant",
+                    "TINYINT(1) NOT NULL DEFAULT 0",
+                ):
+                    _safe_exec(
+                        conn,
+                        "UPDATE user_wallet_access SET can_receive_restaurant = 1 "
+                        "WHERE can_receive = 1",
+                        added,
+                        "user_wallet_access.can_receive_restaurant_backfill",
+                    )
+            else:
+                if _add_column(
+                    conn,
+                    "user_wallet_access",
+                    "can_receive_hotel",
+                    "BOOLEAN NOT NULL DEFAULT FALSE",
+                ):
+                    _safe_exec(
+                        conn,
+                        "UPDATE user_wallet_access SET can_receive_hotel = TRUE "
+                        "WHERE can_receive = TRUE",
+                        added,
+                        "user_wallet_access.can_receive_hotel_backfill",
+                    )
+                if _add_column(
+                    conn,
+                    "user_wallet_access",
+                    "can_receive_restaurant",
+                    "BOOLEAN NOT NULL DEFAULT FALSE",
+                ):
+                    _safe_exec(
+                        conn,
+                        "UPDATE user_wallet_access SET can_receive_restaurant = TRUE "
+                        "WHERE can_receive = TRUE",
+                        added,
+                        "user_wallet_access.can_receive_restaurant_backfill",
+                    )
+
+        tables = set(inspect(conn).get_table_names())
+        if "hotel_laundry_items" not in tables:
+            if dialect == "mysql":
+                _safe_exec(
+                    conn,
+                    """
+                    CREATE TABLE hotel_laundry_items (
+                      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                      name_ar VARCHAR(160) NOT NULL,
+                      price_wash DECIMAL(14,3) NULL,
+                      price_press DECIMAL(14,3) NULL,
+                      price_wash_press DECIMAL(14,3) NULL,
+                      price_wash_express DECIMAL(14,3) NULL,
+                      price_press_express DECIMAL(14,3) NULL,
+                      price_wash_press_express DECIMAL(14,3) NULL,
+                      icon_filename VARCHAR(255) NULL,
+                      product_id INT NULL,
+                      sort_order INT NOT NULL DEFAULT 0,
+                      is_active TINYINT(1) NOT NULL DEFAULT 1,
+                      created_at DATETIME(6) NOT NULL,
+                      INDEX ix_hotel_laundry_items_name_ar (name_ar),
+                      INDEX ix_hotel_laundry_items_is_active (is_active),
+                      INDEX ix_hotel_laundry_items_product_id (product_id),
+                      CONSTRAINT fk_hli_product FOREIGN KEY (product_id)
+                          REFERENCES products(id) ON DELETE SET NULL
+                    )
+                    """,
+                    added,
+                    "hotel_laundry_items",
+                )
+            else:
+                _safe_exec(
+                    conn,
+                    """
+                    CREATE TABLE hotel_laundry_items (
+                      id SERIAL PRIMARY KEY,
+                      name_ar VARCHAR(160) NOT NULL,
+                      price_wash NUMERIC(14,3),
+                      price_press NUMERIC(14,3),
+                      price_wash_press NUMERIC(14,3),
+                      price_wash_express NUMERIC(14,3),
+                      price_press_express NUMERIC(14,3),
+                      price_wash_press_express NUMERIC(14,3),
+                      icon_filename VARCHAR(255),
+                      product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+                      sort_order INTEGER NOT NULL DEFAULT 0,
+                      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """,
+                    added,
+                    "hotel_laundry_items",
+                )
+
+        if "hotel_laundry_items" in set(inspect(conn).get_table_names()):
+            for col in (
+                "price_wash_express",
+                "price_press_express",
+                "price_wash_press_express",
+            ):
+                if _add_column(conn, "hotel_laundry_items", col, "DECIMAL(14,3) NULL"):
+                    added.append(f"hotel_laundry_items.{col}")
+
+        tables = set(inspect(conn).get_table_names())
+        if "session_activity_events" not in tables:
+            if dialect == "mysql":
+                _safe_exec(
+                    conn,
+                    """
+                    CREATE TABLE session_activity_events (
+                      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                      `domain` VARCHAR(24) NOT NULL,
+                      shift_id INT NULL,
+                      actor_user_id INT NULL,
+                      actor_employee_id INT NULL,
+                      actor_name VARCHAR(160) NULL,
+                      action VARCHAR(40) NOT NULL,
+                      entity_type VARCHAR(40) NULL,
+                      entity_id INT NULL,
+                      summary_ar VARCHAR(400) NOT NULL,
+                      before_json TEXT NULL,
+                      after_json TEXT NULL,
+                      meta_json TEXT NULL,
+                      created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                      INDEX ix_session_activity_domain (`domain`),
+                      INDEX ix_session_activity_shift_id (shift_id),
+                      INDEX ix_session_activity_created_at (created_at),
+                      INDEX ix_session_activity_action (action),
+                      INDEX ix_session_activity_domain_shift_created (`domain`, shift_id, created_at),
+                      INDEX ix_session_activity_domain_created (`domain`, created_at),
+                      INDEX ix_session_activity_actor_emp_created (actor_employee_id, created_at)
+                    )
+                    """,
+                    added,
+                    "session_activity_events",
+                )
+            else:
+                _safe_exec(
+                    conn,
+                    """
+                    CREATE TABLE session_activity_events (
+                      id SERIAL PRIMARY KEY,
+                      domain VARCHAR(24) NOT NULL,
+                      shift_id INTEGER,
+                      actor_user_id INTEGER,
+                      actor_employee_id INTEGER,
+                      actor_name VARCHAR(160),
+                      action VARCHAR(40) NOT NULL,
+                      entity_type VARCHAR(40),
+                      entity_id INTEGER,
+                      summary_ar VARCHAR(400) NOT NULL,
+                      before_json TEXT,
+                      after_json TEXT,
+                      meta_json TEXT,
+                      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """,
+                    added,
+                    "session_activity_events",
+                )
+                _safe_exec(
+                    conn,
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_domain "
+                    "ON session_activity_events (domain)",
+                    added,
+                    "ix_session_activity_domain",
+                )
+                _safe_exec(
+                    conn,
+                    "CREATE INDEX IF NOT EXISTS ix_session_activity_domain_shift_created "
+                    "ON session_activity_events (domain, shift_id, created_at)",
+                    added,
+                    "ix_session_activity_domain_shift_created",
+                )
+
+        if _table_columns(conn, "payment_transfers"):
+            if _add_column(
+                conn,
+                "payment_transfers",
+                "status",
+                "VARCHAR(20) NOT NULL DEFAULT 'POSTED'",
+            ):
+                added.append("payment_transfers.status")
+            if _add_column(
+                conn, "payment_transfers", "replaces_transfer_id", "INT NULL"
+            ):
+                added.append("payment_transfers.replaces_transfer_id")
+            if dialect == "mysql":
+                voided_ddl = "DATETIME(6) NULL"
+            else:
+                voided_ddl = "TIMESTAMPTZ NULL"
+            if _add_column(conn, "payment_transfers", "voided_at", voided_ddl):
+                added.append("payment_transfers.voided_at")
+            if _add_column(conn, "payment_transfers", "voided_by_id", "INT NULL"):
+                added.append("payment_transfers.voided_by_id")
 
     if added:
         log.info("server schema patch applied: %s", ", ".join(added))

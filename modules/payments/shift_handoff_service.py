@@ -116,6 +116,34 @@ def ensure_main_treasury_payment_methods(db: Session) -> dict[str, PaymentMethod
     }
 
 
+def is_pos_cashier_collection_wallet(pm: PaymentMethod) -> bool:
+    """محفظة قبض كاشير المطعم (مثل «كاش» / «توا») — ليست الخزينة الرئيسية بعد الاعتماد."""
+    from modules.payments.models import (
+        HOTEL_RECEPTION_BANK_PM_NAME,
+        HOTEL_RECEPTION_CASH_PM_NAME,
+    )
+    from modules.payments.service import is_hotel_treasury_payment_method
+
+    if not pm.is_active or not pm.can_receive:
+        return False
+    if not (
+        payment_method_kind_matches(pm, PaymentMethodKind.CASH)
+        or payment_method_kind_matches(pm, PaymentMethodKind.BANK)
+    ):
+        return False
+    if is_main_treasury_payment_method(pm):
+        return False
+    if is_hotel_treasury_payment_method(pm):
+        return False
+    if is_supplier_credit_payment_method(pm) or is_owner_equity_payment_method(pm):
+        return False
+    if pm.name_ar in (HOTEL_RECEPTION_CASH_PM_NAME, HOTEL_RECEPTION_BANK_PM_NAME):
+        return False
+    dom = str(getattr(getattr(pm, "business_domain", None), "value", pm.business_domain) or "shared").lower()
+    # كاشير المطعم فقط — لا خزائن مشتركة ظاهرة في وضع الفندق
+    return dom == "restaurant"
+
+
 def list_cashier_wallet_methods(
     db: Session,
     kind: PaymentMethodKind,
@@ -125,7 +153,6 @@ def list_cashier_wallet_methods(
 ) -> list[PaymentMethod]:
     """محافظ كاشير المطعم فقط (كاش/مصرف قابلة للاستلام) — بدون خزن الفندق."""
     from modules.authz.pos_wallet_access import user_may_use_payment_method_kind
-    from modules.payments.service import is_hotel_treasury_payment_method
     from modules.platform.business_domain import BusinessDomain
 
     if not user_may_use_payment_method_kind(user, kind):
@@ -136,16 +163,23 @@ def list_cashier_wallet_methods(
     ):
         if not payment_method_kind_matches(m, kind):
             continue
-        if not m.can_receive:
-            continue
-        if is_main_treasury_payment_method(m):
-            continue
-        if is_hotel_treasury_payment_method(m):
-            continue
-        if is_supplier_credit_payment_method(m) or is_owner_equity_payment_method(m):
+        if not is_pos_cashier_collection_wallet(m):
             continue
         out.append(m)
     return sorted(out, key=lambda x: (x.sort_order, x.id))
+
+
+def ensure_cashier_collection_wallets_on_dashboard(db: Session) -> list[PaymentMethod]:
+    """إظهار محافظ قبض الكاشير في لوحة الخزينة (لا تُخفى عند تفعيل GL)."""
+    out: list[PaymentMethod] = []
+    for kind in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
+        for pm in list_cashier_wallet_methods(db, kind, only_active=True):
+            if not pm.show_on_dashboard:
+                pm.show_on_dashboard = True
+            out.append(pm)
+    if out:
+        db.flush()
+    return out
 
 
 def issue_opening_float_transfer(
@@ -463,6 +497,8 @@ def approve_shift_handoff(
         db, pos_shift_id=sh.id, received_bank=bank_amt, user_id=user_id
     )
     db.flush()
+    # بعد فراغ طابور الاعتماد: صفّر متبقي محافظ الكاشير (مع إبقاء مال الجلسات المفتوحة)
+    sweep_restaurant_cashier_residuals_if_queue_clear(db, user_id=user_id)
     try:
         from modules.notifications.treasury_hooks import emit_treasury_handoff_approved
 
@@ -481,6 +517,82 @@ def approve_shift_handoff(
         pass
     # قد لا توجد جلسة تالية بانتظار الاعتماد — هذا نجاح وليس خطأ
     return build_shift_handoff_panel(db)
+
+
+def open_shift_cashier_reserves(db: Session) -> dict[str, Decimal]:
+    """ما يجب إبقاؤه في محافظ الكاشير لجلسات المطعم المفتوحة."""
+    cash = Decimal("0")
+    bank = Decimal("0")
+    open_rows = list(
+        db.scalars(
+            select(PosShift).where(PosShift.status == PosShiftStatus.OPEN)
+        ).all()
+    )
+    for sh in open_rows:
+        fin = compute_shift_financial_summary(db, int(sh.id))
+        cash += Decimal(str(fin.expected_cash_drawer or 0))
+        bank += Decimal(str(fin.expected_bank or 0))
+    return {
+        "cash": cash.quantize(Decimal("0.001")),
+        "bank": bank.quantize(Decimal("0.001")),
+    }
+
+
+def sweep_restaurant_cashier_residuals_if_queue_clear(
+    db: Session,
+    *,
+    user_id: int | None,
+    force: bool = False,
+) -> dict[str, Decimal]:
+    """بعد اكتمال اعتماد كل الجلسات المغلقة: تحويل متبقي محافظ الكاشير للخزينة الرئيسية.
+
+    يُبقى رصيد الجلسات المفتوحة (المتوقع في الدرج). لا يمس طابور اعتماد غير فارغ
+    إلا مع force=True (إصلاح يدوي/تشخيص).
+    """
+    moved = {"cash": Decimal("0"), "bank": Decimal("0")}
+    if not force and count_shifts_pending_handoff(db) > 0:
+        return moved
+    mains = ensure_main_treasury_payment_methods(db)
+    reserves = open_shift_cashier_reserves(db)
+    kind_map = (
+        (PaymentMethodKind.CASH, "cash", mains["CASH"], reserves["cash"]),
+        (PaymentMethodKind.BANK, "bank", mains["BANK"], reserves["bank"]),
+    )
+    for kind, key, main_pm, reserve in kind_map:
+        wallets = list_cashier_wallet_methods(db, kind)
+        if not wallets:
+            continue
+        remaining_reserve = Decimal(str(reserve or 0)).quantize(Decimal("0.001"))
+        for idx, src in enumerate(wallets):
+            bal = method_current_balance(db, int(src.id))
+            if bal <= 0:
+                continue
+            # المحفظة الأولى تحتفظ بالاحتياطي؛ الباقي يُصفَّر بالكامل
+            keep = remaining_reserve if idx == 0 else Decimal("0")
+            sweep_amt = (bal - keep).quantize(Decimal("0.001"))
+            if sweep_amt <= 0:
+                remaining_reserve = (remaining_reserve - bal).quantize(Decimal("0.001"))
+                if remaining_reserve < 0:
+                    remaining_reserve = Decimal("0")
+                continue
+            if idx == 0:
+                remaining_reserve = Decimal("0")
+            record_manual_transfer(
+                db,
+                from_payment_method_id=int(src.id),
+                to_payment_method_id=int(main_pm.id),
+                amount=sweep_amt,
+                user_id=user_id,
+                note=(
+                    f"تصفير متبقي محفظة الكاشير «{src.name_ar}» بعد اكتمال اعتماد الجلسات"
+                    + (f" — إبقاء {keep} لجلسات مفتوحة" if keep > 0 else "")
+                ),
+                transfer_type=PaymentTransferType.SHIFT_HANDOFF,
+            )
+            moved[key] = (moved[key] + sweep_amt).quantize(Decimal("0.001"))
+    if moved["cash"] > 0 or moved["bank"] > 0:
+        db.flush()
+    return moved
 
 
 _HANDOFF_FORWARD_PREFIX = "اعتماد وتحويل جلسة #"

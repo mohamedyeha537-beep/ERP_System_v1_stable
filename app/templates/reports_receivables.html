@@ -100,7 +100,7 @@
       <tr>
         <th>الفاتورة</th>
         <th>التاريخ</th>
-        <th>الغرفة / الشقة</th>
+        <th>الشقة</th>
         <th>الزبون / الطرف</th>
         <th>المتبقي</th>
         <th>الحالة</th>
@@ -134,6 +134,17 @@
   <p class="muted">لا توجد فواتير مطابقة.</p>
   {% endif %}
 </div>
+{% if total_count is defined and page_size is defined %}
+{% set _page = page if page is defined else 1 %}
+{% set qbase %}pay={{ pay_filter }}&context={{ context_filter }}&balance_only={{ 1 if balance_only else 0 }}&page_size={{ page_size }}{% endset %}
+<div class="card" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;justify-content:space-between">
+  <span class="muted">صفحة {{ _page }} — {{ rows|length }} من {{ total_count }}</span>
+  <div style="display:flex;gap:0.5rem">
+    {% if has_prev %}<a class="btn" href="?{{ qbase }}&page={{ _page - 1 }}">السابق</a>{% endif %}
+    {% if has_next %}<a class="btn" href="?{{ qbase }}&page={{ _page + 1 }}">التالي</a>{% endif %}
+  </div>
+</div>
+{% endif %}
 
 <style>
   .recv-filters .filter-row { display:flex; flex-wrap:wrap; align-items:center; gap:0.75rem; margin-bottom:0.75rem; }

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_reports_macros.html" import export_button, pdf_export_button, report_export_format_help with context %}
 {% block title %}{{ kind_label }}{% endblock %}
 {% block head_extra %}
 <style>
@@ -36,15 +37,36 @@
     font-variant-numeric: tabular-nums; min-width: 6.5rem;
   }
   .treasury-stmt th.col-in, .treasury-stmt th.col-out { text-align: center; }
+  @media print {
+    .no-print, .filter-tabs, .view-mode-form, nav, .sidebar, header, footer { display: none !important; }
+    .card { box-shadow: none; border: 1px solid #cbd5e1; }
+  }
 </style>
+<script>
+(function () {
+  if (window.__posReportPrintInit) return;
+  window.__posReportPrintInit = true;
+  window.posPrintReportAsPdf = function () {
+    document.body.classList.add("pos-report-printing");
+    window.print();
+    setTimeout(function () {
+      document.body.classList.remove("pos-report-printing");
+    }, 900);
+  };
+})();
+</script>
 {% endblock %}
 {% block body %}
 {% if page_error %}<div class="alert">{{ page_error }}</div>{% endif %}
 {% set pm_qs = '&pm=' ~ selected_pm_id if selected_pm_id else '' %}
+{% set src_qs = '&source=' ~ filter_source if filter_source else '' %}
+{% set range_qs = '' %}
+{% if filter_day_from %}{% set range_qs = range_qs ~ '&day_from=' ~ filter_day_from %}{% endif %}
+{% if filter_day_to %}{% set range_qs = range_qs ~ '&day_to=' ~ filter_day_to %}{% endif %}
 {# وضع الفندق: لا تظهر روابط المطعم/الكاشير حتى لو بقيت صلاحية sales:create #}
 {% set hotel_mode = pos_view_mode(request) == 'hotel' %}
 {% set show_pos_links = (not hotel_mode) and pos_nav_show_restaurant(request) %}
-<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">
+<div class="row no-print" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">
   <h1 style="margin:0">{{ kind_label }}</h1>
   <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
     <a class="btn" href="/pos/treasury/desk">لوحة أمين الخزينة</a>
@@ -60,31 +82,39 @@
     {% endif %}
   </div>
 </div>
+<h1 class="print-only" style="display:none;margin:0 0 0.75rem">{{ kind_label }} — تصدير الحركات</h1>
+<style>@media print { .print-only { display:block !important; } }</style>
 
 {% if treasury_accounts|length > 1 %}
-<form method="get" action="/pos/treasury" class="row" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap;margin:0.5rem 0">
+<form method="get" action="/pos/treasury" class="row no-print" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap;margin:0.5rem 0">
   <input type="hidden" name="kind" value="{{ kind }}" />
   <input type="hidden" name="dir" value="{{ filter_dir }}" />
-  {% if filter_day %}<input type="hidden" name="day" value="{{ filter_day }}" />{% endif %}
+  {% if filter_day_from %}<input type="hidden" name="day_from" value="{{ filter_day_from }}" />{% endif %}
+  {% if filter_day_to %}<input type="hidden" name="day_to" value="{{ filter_day_to }}" />{% endif %}
+  {% if filter_source %}<input type="hidden" name="source" value="{{ filter_source }}" />{% endif %}
   <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.85rem">
     <span>الحساب</span>
     <select name="pm" style="min-width:14rem;padding:0.4rem;border-radius:8px;border:1px solid var(--border)">
       <option value="">— إجمالي {{ 'الكاش' if kind == 'cash' else 'المصرف' }} —</option>
       {% for acc in treasury_accounts if acc.kind.value.lower() == kind %}
-      <option value="{{ acc.id }}" {% if selected_pm_id == acc.id %}selected{% endif %}>{{ pos_wallet_label(acc) }}</option>
+      <option value="{{ acc.id }}" {% if selected_pm_id == acc.id %}selected{% endif %}>{{ pos_wallet_option_label(acc) }}</option>
       {% endfor %}
     </select>
   </label>
   <button class="btn" type="submit">عرض</button>
 </form>
-<p class="muted" style="font-size:0.82rem;margin:0 0 0.5rem">
+<p class="muted no-print" style="font-size:0.82rem;margin:0 0 0.5rem">
   التحويل بين حسابين من نوع «كاش» لا يغيّر إجمالي الكاش في لوحة التحكم — يغيّر رصيد كل حساب على حدة.
 </p>
 {% endif %}
 
-<p class="muted" style="font-size:0.86rem;margin:0.75rem 0 0;line-height:1.55;max-width:52rem">
+<p class="muted no-print" style="font-size:0.86rem;margin:0.75rem 0 0;line-height:1.55;max-width:52rem">
+  {% if summary and summary.show_last_shift_close %}
   مبيعات نقطة البيع تبقى في <strong>محفظة الكاشير</strong> أثناء الجلسة، وتُرحَّل إلى الخزينة الرئيسية
   عند <strong>إقفال الجلسة ثم اعتمادها</strong> (وليس بعد كل فاتورة) — حتى يُفرَّق إيراد كل جلسة عن الأخرى.
+  {% else %}
+  هذه محفظة تشغيلية (مثل عهدة مشتريات أو استقبال) — رصيدها من حركاتها فقط، وليست محفظة جلسة الكاشير.
+  {% endif %}
 </p>
 
 <div class="treasury-stat-grid">
@@ -92,7 +122,8 @@
     <div class="label">الرصيد الحالي</div>
     <div class="value">{{ pos_money(current_balance) }} <span class="money-currency">د.ل</span></div>
   </div>
-  {% if summary and summary.last_close_balance is not none %}
+  {% if summary and summary.show_last_shift_close %}
+  {% if summary.last_close_balance is not none %}
   <div class="stat-card">
     <div class="label">رصيد آخر إقفال جلسة</div>
     {% if summary.last_close_shift_id %}
@@ -110,54 +141,85 @@
     <div class="value muted" style="font-size:1rem;font-weight:500">— لم يُسجَّل بعد</div>
   </div>
   {% endif %}
+  {% endif %}
 </div>
 
-<div class="filter-tabs">
-  <a href="/pos/treasury?kind={{ kind }}&dir=all{{ pm_qs }}{% if filter_day %}&day={{ filter_day }}{% endif %}"
+<div class="filter-tabs no-print">
+  <a href="/pos/treasury?kind={{ kind }}&dir=all{{ pm_qs }}{{ range_qs }}{{ src_qs }}"
     class="{% if filter_dir == 'all' %}active{% endif %}">الكل</a>
-  <a href="/pos/treasury?kind={{ kind }}&dir=in{{ pm_qs }}{% if filter_day %}&day={{ filter_day }}{% endif %}"
+  <a href="/pos/treasury?kind={{ kind }}&dir=in{{ pm_qs }}{{ range_qs }}{{ src_qs }}"
     class="{% if filter_dir == 'in' %}active{% endif %}">وارد فقط</a>
-  <a href="/pos/treasury?kind={{ kind }}&dir=out{{ pm_qs }}{% if filter_day %}&day={{ filter_day }}{% endif %}"
+  <a href="/pos/treasury?kind={{ kind }}&dir=out{{ pm_qs }}{{ range_qs }}{{ src_qs }}"
     class="{% if filter_dir == 'out' %}active{% endif %}">منصرف فقط</a>
-  <a href="/pos/treasury?kind={{ kind }}&dir={{ filter_dir }}{{ pm_qs }}"
-    class="{% if not filter_day %}active{% endif %}" style="margin-inline-start:auto">كل الأيام</a>
+  <a href="/pos/treasury?kind={{ kind }}&dir={{ filter_dir }}{{ pm_qs }}{{ src_qs }}"
+    class="{% if not filter_day_from and not filter_day_to %}active{% endif %}" style="margin-inline-start:auto">كل الأيام</a>
 </div>
 
-<form method="get" action="/pos/treasury" class="row" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:0.5rem">
+<form method="get" action="/pos/treasury" class="row no-print" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:0.5rem">
   <input type="hidden" name="kind" value="{{ kind }}" />
   <input type="hidden" name="dir" value="{{ filter_dir }}" />
   {% if selected_pm_id %}<input type="hidden" name="pm" value="{{ selected_pm_id }}" />{% endif %}
   <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.85rem">
-    <span>يوم محدد</span>
-    <input type="date" name="day" value="{{ filter_day }}" style="padding:0.4rem;border-radius:8px;border:1px solid var(--border)" />
+    <span>من تاريخ</span>
+    <input type="date" name="day_from" value="{{ filter_day_from }}" style="padding:0.4rem;border-radius:8px;border:1px solid var(--border)" />
   </label>
-  <button type="submit" class="btn btn-primary">عرض اليوم</button>
-  {% if filter_day %}
+  <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.85rem">
+    <span>إلى تاريخ</span>
+    <input type="date" name="day_to" value="{{ filter_day_to }}" style="padding:0.4rem;border-radius:8px;border:1px solid var(--border)" />
+  </label>
+  <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.85rem">
+    <span>المصدر</span>
+    <select name="source" style="min-width:11rem;padding:0.4rem;border-radius:8px;border:1px solid var(--border)">
+      <option value="">كل المصادر</option>
+      {% for code, label in source_options %}
+      <option value="{{ code }}" {% if filter_source == code %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="btn btn-primary">تطبيق الفلتر</button>
+  {% if filter_day_from or filter_day_to or filter_source %}
   <a class="btn" href="/pos/treasury?kind={{ kind }}&dir={{ filter_dir }}{{ pm_qs }}">إلغاء الفلتر</a>
   {% endif %}
 </form>
 
+<div class="no-print" style="margin:0.35rem 0 0.85rem">
+  {{ report_export_format_help() }}
+  <div class="row" style="gap:0.5rem;flex-wrap:wrap;align-items:center">
+    {{ export_button('/pos/treasury/export.xlsx?' ~ export_qs, 'تنزيل Excel (.xlsx)') }}
+    {{ export_button('/pos/treasury/export.csv?' ~ export_qs, 'تنزيل CSV') }}
+    {{ pdf_export_button('حفظ PDF') }}
+    <span class="muted" style="font-size:0.82rem">التصدير يحترم الفلتر الحالي (التاريخ / المصدر / وارد·منصرف / الحساب).</span>
+  </div>
+</div>
+
 {% if note_saved %}
-<div class="card" style="border-color:#86efac;background:#f0fdf4;margin-top:0.5rem">
+<div class="card no-print" style="border-color:#86efac;background:#f0fdf4;margin-top:0.5rem">
   <p style="margin:0">تم حفظ البيان.</p>
 </div>
 {% endif %}
 {% if note_error %}
-<div class="card" style="border-color:#fecaca;background:#fef2f2;margin-top:0.5rem">
+<div class="card no-print" style="border-color:#fecaca;background:#fef2f2;margin-top:0.5rem">
   <p style="margin:0;color:#b91c1c">{{ note_error }}</p>
 </div>
 {% endif %}
 
 <div class="card" style="margin-top:0.5rem">
   <h2 style="margin-top:0">
-    {% if filter_day %}حركات يوم {{ filter_day }}
+    {% if filter_day_from or filter_day_to %}
+      حركات
+      {% if filter_day_from and filter_day_to and filter_day_from == filter_day_to %}يوم {{ filter_day_from }}
+      {% else %}من {{ filter_day_from or '—' }} إلى {{ filter_day_to or '—' }}{% endif %}
     {% elif filter_dir == 'in' %}سجل الوارد
     {% elif filter_dir == 'out' %}سجل المنصرف
     {% else %}سجل الحركات — وارد ومنصرف{% endif %}
+    {% if filter_source %}
+      <span class="muted" style="font-size:0.85rem;font-weight:600">· {{ dict(source_options).get(filter_source, filter_source) }}</span>
+    {% endif %}
   </h2>
   <p class="muted" style="font-size:0.88rem;margin:0 0 0.75rem;line-height:1.55">
     عرض ككشف الحساب: <strong class="dir-in">وارد</strong> و<strong class="dir-out">منصرف</strong> في عمودين متجاورين،
-    مع التاريخ والوقت والبيان واسم الموظف ورقم الجلسة إن وُجدت.
+    مع عمود <strong>من → إلى</strong> لطرفَي الحركة، والتاريخ والبيان والموظف والجلسة.
+    {% if entries %}<span>· {{ entries|length }} حركة</span>{% endif %}
   </p>
   {% if entries %}
   <div class="table-x-scroll">
@@ -169,6 +231,7 @@
         <th>الموظف</th>
         <th>الجلسة</th>
         <th>البيان</th>
+        <th>من → إلى</th>
         <th>الحساب</th>
         <th class="col-in">وارد</th>
         <th class="col-out">منصرف</th>
@@ -190,7 +253,6 @@
         <td>{% if e.employee_name %}{{ e.employee_name }}{% else %}—{% endif %}</td>
         <td>
           {% if e.session_label %}{{ e.session_label }}
-          {% elif e.detail_url and e.reference %}{{ e.reference }}
           {% else %}—{% endif %}
         </td>
         <td style="max-width:22rem;font-size:0.88rem;line-height:1.45">
@@ -200,6 +262,14 @@
           <span style="color:#b45309">بدون بيان</span>
           {% endif %}
           {% if e.room_label %}<div class="muted" style="font-size:0.78rem">{{ e.room_label }}</div>{% endif %}
+        </td>
+        <td style="font-size:0.82rem;line-height:1.45;min-width:11rem">
+          {% if e.flow_from or e.flow_to %}
+          <div><span class="muted" style="font-size:0.72rem">من</span> {{ e.flow_from or '—' }}</div>
+          <div><span class="muted" style="font-size:0.72rem">إلى</span> <strong>{{ e.flow_to or '—' }}</strong></div>
+          {% else %}
+          —
+          {% endif %}
         </td>
         <td style="font-size:0.82rem">{{ e.method_name }}</td>
         <td class="col-in" dir="ltr">
@@ -214,7 +284,9 @@
           <form method="post" action="/pos/treasury/note" style="display:flex;gap:0.3rem;align-items:center;min-width:14rem">
             <input type="hidden" name="kind" value="{{ kind }}" />
             <input type="hidden" name="dir" value="{{ filter_dir }}" />
-            {% if filter_day %}<input type="hidden" name="day" value="{{ filter_day }}" />{% endif %}
+            {% if filter_day_from %}<input type="hidden" name="day_from" value="{{ filter_day_from }}" />{% endif %}
+            {% if filter_day_to %}<input type="hidden" name="day_to" value="{{ filter_day_to }}" />{% endif %}
+            {% if filter_source %}<input type="hidden" name="source" value="{{ filter_source }}" />{% endif %}
             {% if selected_pm_id %}<input type="hidden" name="pm" value="{{ selected_pm_id }}" />{% endif %}
             <input type="hidden" name="source_kind" value="{{ e.source_kind }}" />
             <input type="hidden" name="source_id" value="{{ e.source_id }}" />
@@ -259,7 +331,7 @@
         <td><strong>{{ pos_money(row.closing) }}</strong></td>
         <td>
           <a class="btn" style="padding:0.2rem 0.5rem;font-size:0.82rem"
-            href="/pos/treasury?kind={{ kind }}&dir={{ filter_dir }}&day={{ row.day.isoformat() }}{{ pm_qs }}">تفاصيل اليوم</a>
+            href="/pos/treasury?kind={{ kind }}&dir={{ filter_dir }}&day_from={{ row.day.isoformat() }}&day_to={{ row.day.isoformat() }}{{ pm_qs }}{{ src_qs }}">تفاصيل اليوم</a>
         </td>
       </tr>
       {% endfor %}

@@ -5,24 +5,105 @@
 <style>
   .bk-kpi-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
-    gap: 0.75rem;
+    grid-template-columns: repeat(auto-fit, minmax(9.25rem, 1fr));
+    gap: 0.55rem;
     margin-top: 0.85rem;
   }
   .bk-kpi {
     border: 1px solid #e2e8f0;
-    border-radius: 14px;
-    padding: 0.9rem 1rem;
+    border-radius: 12px;
+    padding: 0.7rem 0.75rem;
     background: #fff;
+    min-width: 0;
   }
-  .bk-kpi__label { font-size: 0.82rem; color: #64748b; font-weight: 600; margin: 0 0 0.35rem; }
-  .bk-kpi__value { font-size: 1.35rem; font-weight: 800; margin: 0; line-height: 1.2; }
-  .bk-kpi__hint { font-size: 0.78rem; color: #94a3b8; margin: 0.35rem 0 0; }
+  .bk-kpi__label { font-size: 0.78rem; color: #64748b; font-weight: 600; margin: 0 0 0.25rem; }
+  .bk-kpi__value { font-size: 1.12rem; font-weight: 800; margin: 0; line-height: 1.2; word-break: break-word; }
+  .bk-kpi__hint { font-size: 0.72rem; color: #94a3b8; margin: 0.3rem 0 0; line-height: 1.45; }
+  .bk-kpi--cash { border-color: #5eead4; background: linear-gradient(180deg, #f0fdfa 0%, #fff 55%); }
+  .bk-kpi--bank { border-color: #93c5fd; background: linear-gradient(180deg, #eff6ff 0%, #fff 55%); }
+  .bk-kpi--net { border-color: #67e8f9; background: linear-gradient(180deg, #ecfeff 0%, #fff 55%); }
+  .bk-kpi--collect { border-color: #86efac; background: linear-gradient(180deg, #ecfdf5 0%, #fff 55%); }
+  .bk-section-title {
+    margin: 1rem 0 0.45rem;
+    font-size: 0.92rem;
+    font-weight: 800;
+    color: #0f172a;
+  }
+  .bk-section-title span { font-weight: 600; color: #64748b; font-size: 0.82rem; }
   .bk-kpi--rooms { border-color: #c4b5fd; background: linear-gradient(180deg, #f5f3ff 0%, #fff 55%); }
   .bk-kpi--value { border-color: #93c5fd; background: linear-gradient(180deg, #eff6ff 0%, #fff 55%); }
   .bk-kpi--paid { border-color: #86efac; background: linear-gradient(180deg, #ecfdf5 0%, #fff 55%); }
   .bk-kpi--due { border-color: #fca5a5; background: linear-gradient(180deg, #fef2f2 0%, #fff 55%); }
   .bk-kpi--due.is-clear { border-color: #86efac; background: linear-gradient(180deg, #ecfdf5 0%, #fff 55%); }
+  .bk-kpi-grid--sales {
+    margin-top: 0.65rem;
+  }
+  .bk-kpi-grid--occupancy {
+    margin-top: 0.65rem;
+  }
+  .bk-kpi--inventory { border-color: #94a3b8; background: linear-gradient(180deg, #f8fafc 0%, #fff 55%); }
+  .bk-kpi--rented { border-color: #fbbf24; background: linear-gradient(180deg, #fffbeb 0%, #fff 55%); }
+  .bk-kpi--free { border-color: #6ee7b7; background: linear-gradient(180deg, #ecfdf5 0%, #fff 55%); }
+  .bk-kpi__value--count { font-size: 1.75rem; letter-spacing: -0.02em; }
+  @media (min-width: 900px) {
+    .bk-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .bk-kpi-grid--flow { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .bk-kpi-grid--sales { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .bk-kpi-grid--occupancy { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .bk-flow {
+    margin-top: 0.85rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 14px;
+    background: #fff;
+    overflow: hidden;
+  }
+  .bk-flow__head {
+    padding: 0.75rem 1rem;
+    background: linear-gradient(180deg, #f8fafc 0%, #fff 100%);
+    border-bottom: 1px solid #e2e8f0;
+  }
+  .bk-flow__head h2 { margin: 0; font-size: 1.05rem; color: #0f172a; }
+  .bk-flow__head p { margin: 0.35rem 0 0; font-size: 0.82rem; color: #64748b; line-height: 1.5; }
+  .bk-flow table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .bk-flow th, .bk-flow td { padding: 0.65rem 0.75rem; border-bottom: 1px solid #e2e8f0; text-align: left; }
+  .bk-flow th:first-child, .bk-flow td:first-child { text-align: right; font-weight: 700; color: #334155; white-space: nowrap; }
+  .bk-flow thead th { background: #f1f5f9; font-size: 0.82rem; color: #475569; }
+  .bk-flow .col-cash { color: #0f766e; font-weight: 800; white-space: nowrap; }
+  .bk-flow .col-bank { color: #1d4ed8; font-weight: 800; white-space: nowrap; }
+  .bk-flow .col-other { color: #64748b; font-weight: 700; white-space: nowrap; }
+  .bk-flow .col-total { color: #0f172a; font-weight: 900; white-space: nowrap; }
+  .bk-flow tr.is-section td {
+    background: #f1f5f9;
+    color: #0f172a;
+    font-weight: 800;
+    font-size: 0.88rem;
+    border-bottom: 1px solid #cbd5e1;
+  }
+  .bk-flow tr.is-section-exp td { background: #fff7ed; color: #9a3412; }
+  .bk-flow tr.is-section-buy td { background: #ecfdf5; color: #065f46; }
+  .bk-flow tr.is-out td { background: #fffbf5; }
+  .bk-flow tr.is-net td { background: #ecfeff; border-bottom: none; font-size: 1rem; }
+  .bk-flow-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+    gap: 0.55rem;
+    padding: 0.75rem;
+    border-top: 1px solid #e2e8f0;
+    background: #f8fafc;
+  }
+  .bk-flow-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 0.65rem 0.75rem;
+    background: #fff;
+  }
+  .bk-flow-card__label { margin: 0 0 0.25rem; font-size: 0.78rem; color: #64748b; font-weight: 700; }
+  .bk-flow-card__value { margin: 0; font-size: 1.1rem; font-weight: 900; line-height: 1.2; }
+  .bk-flow-card__hint { margin: 0.25rem 0 0; font-size: 0.72rem; color: #94a3b8; }
+  @media (min-width: 900px) {
+    .bk-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
   .bk-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.65rem 0 0; }
   .bk-presets a, .bk-presets button {
     border: 1px solid #cbd5e1;
@@ -61,11 +142,10 @@
 </div>
 
 <div class="card" style="margin-top:0.85rem">
-  <p class="muted" style="margin:0 0 0.75rem;line-height:1.55;max-width:46rem">
-    اختر يوماً أو نطاقاً لمعرفة <strong>كم شقة مؤجّرة</strong>،
-    <strong>القيمة المالية</strong> لحسابات هذه الشقق،
-    <strong>كم دُفع</strong> و<strong>كم متبقّي</strong>.
-    التقرير يشمل الحجوزات التي تغطي الفترة (ما عدا الملغى / لم يحضر).
+  <p class="muted" style="margin:0 0 0.75rem;line-height:1.55;max-width:48rem">
+    اختر الفترة لعرض الرقم المحاسبي أولاً:
+    <strong>إجمالي المبيعات</strong> و<strong>إجمالي المدفوع بكل الوسائل</strong> و<strong>الباقي</strong>،
+    ثم اختيارياً <strong>حركة درج الكاش والمصرف</strong> (ما دخل الصندوق فقط).
   </p>
   <form method="get" action="/admin/hotel/reports/bookings" class="row" style="gap:0.65rem;align-items:end;flex-wrap:wrap">
     <div>
@@ -83,35 +163,279 @@
     <a class="{% if preset == 'yesterday' %}is-active{% endif %}" href="/admin/hotel/reports/bookings?from={{ yesterday }}&to={{ yesterday }}">أمس</a>
     <a class="{% if preset == 'week' %}is-active{% endif %}" href="/admin/hotel/reports/bookings?from={{ week_start }}&to={{ today }}">هذا الأسبوع</a>
     <a class="{% if preset == 'month' %}is-active{% endif %}" href="/admin/hotel/reports/bookings?from={{ month_start }}&to={{ today }}">هذا الشهر</a>
+    <a class="{% if preset == 'last_month' %}is-active{% endif %}" href="/admin/hotel/reports/bookings?from={{ last_month_start }}&to={{ last_month_end }}">الشهر الماضي</a>
+    <a class="{% if preset == 'year' %}is-active{% endif %}" href="/admin/hotel/reports/bookings?from={{ year_start }}&to={{ today }}">هذه السنة</a>
+    {% if first_booking_date %}
+    <a class="{% if preset == 'since_start' %}is-active{% endif %}" href="/admin/hotel/reports/bookings?from={{ first_booking_date }}&to={{ today }}">من أول حجز ({{ first_booking_date }})</a>
+    {% endif %}
   </div>
 </div>
 
+{% set show_other = ((summary.collected_other|default(0)) > 0.0005)
+  or ((summary.expense_other|default(0)) > 0.0005)
+  or ((summary.consumable_other|default(0)) > 0.0005)
+  or ((summary.purchases_other_other|default(0)) > 0.0005)
+  or ((summary.refund_other|default(0)) > 0.0005)
+  or ((summary.net_other|default(0)) > 0.0005)
+  or ((summary.net_other|default(0)) < -0.0005) %}
+{% set flow_net = (summary.collected_total|default(0)|float) - (summary.outflow_total|default(0)|float) %}
+{% set paid_cash_f = summary.paid_cash|default(0)|float %}
+{% set paid_bank_f = summary.paid_bank|default(0)|float %}
+{% set paid_other_f = summary.paid_other|default(0)|float %}
+{% set paid_total_f = summary.paid_total|default(0)|float %}
+
+{# الملخص المطلوب: شقق مؤجرة، مبيعات، مسدّد، باقي، كاش، مصرف #}
+<p class="bk-section-title" style="margin-top:0.85rem">ملخص الفترة {{ date_from }} → {{ date_to }}</p>
 <div class="bk-kpi-grid">
   <div class="bk-kpi bk-kpi--rooms">
-    <p class="bk-kpi__label">شقق مؤجّرة</p>
-    <p class="bk-kpi__value">{{ summary.room_count }}</p>
-    <p class="bk-kpi__hint">{{ summary.booking_count }} حجز · {{ summary.nights_total }} ليلة</p>
+    <p class="bk-kpi__label">شقق تم تأجيرها</p>
+    <p class="bk-kpi__value bk-kpi__value--count" style="color:#6d28d9">{{ summary.room_count|default(0) }}</p>
+    <p class="bk-kpi__hint">
+      {{ summary.booking_count|default(0) }} حجز
+      {% if summary.nights_total|default(0) %} · {{ summary.nights_total }} ليلة{% endif %}
+    </p>
   </div>
   <div class="bk-kpi bk-kpi--value">
-    <p class="bk-kpi__label">القيمة المالية</p>
-    <p class="bk-kpi__value">{{ '%.3f'|format(summary.folio_total) }} <small style="font-size:0.7em">د.ل</small></p>
-    <p class="bk-kpi__hint">إقامة {{ '%.3f'|format(summary.accommodation_total) }} د.ل + خدمات/مطعم إن وُجدت</p>
+    <p class="bk-kpi__label">إجمالي المبيعات</p>
+    <p class="bk-kpi__value" style="color:#1d4ed8">{{ '%.3f'|format(summary.folio_total|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">قيمة هذه الشقق في الفترة</p>
   </div>
   <div class="bk-kpi bk-kpi--paid">
-    <p class="bk-kpi__label">المدفوع</p>
-    <p class="bk-kpi__value" style="color:#15803d">{{ '%.3f'|format(summary.paid_total) }} <small style="font-size:0.7em">د.ل</small></p>
-    <p class="bk-kpi__hint">إجمالي ما سُجّل على هذه الحجوزات</p>
+    <p class="bk-kpi__label">شقق دُفعت قيمتها</p>
+    <p class="bk-kpi__value bk-kpi__value--count" style="color:#15803d">{{ summary.paid_room_count|default(0) }}</p>
+    <p class="bk-kpi__hint">مسدّدة بالكامل · {{ summary.paid_booking_count|default(0) }} حجز</p>
   </div>
-  <div class="bk-kpi bk-kpi--due {% if summary.balance_total <= 0 %}is-clear{% endif %}">
-    <p class="bk-kpi__label">المتبقي</p>
-    <p class="bk-kpi__value" style="color:{% if summary.balance_total > 0 %}#b91c1c{% else %}#15803d{% endif %}">
-      {{ '%.3f'|format(summary.balance_total) }} <small style="font-size:0.7em">د.ل</small>
+  <div class="bk-kpi bk-kpi--due{% if (summary.unpaid_room_count|default(0)) == 0 %} is-clear{% endif %}">
+    <p class="bk-kpi__label">شقق عليها باقي</p>
+    <p class="bk-kpi__value bk-kpi__value--count" style="color:{% if (summary.unpaid_room_count|default(0)) > 0 %}#b91c1c{% else %}#15803d{% endif %}">{{ summary.unpaid_room_count|default(0) }}</p>
+    <p class="bk-kpi__hint">لم تُسدَّد بالكامل · {{ summary.unpaid_booking_count|default(0) }} حجز</p>
+  </div>
+  <div class="bk-kpi bk-kpi--collect">
+    <p class="bk-kpi__label">إجمالي المحصل</p>
+    <p class="bk-kpi__value" style="color:#15803d">{{ '%.3f'|format(summary.paid_total|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">كل ما دُفع على هذه الشقق</p>
+  </div>
+  <div class="bk-kpi bk-kpi--due{% if (summary.balance_total|default(0)) <= 0.0005 %} is-clear{% endif %}">
+    <p class="bk-kpi__label">الباقي</p>
+    <p class="bk-kpi__value" style="color:{% if (summary.balance_total|default(0)) > 0.0005 %}#b91c1c{% else %}#15803d{% endif %}">{{ '%.3f'|format(summary.balance_total|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">المبيعات − المحصل</p>
+  </div>
+  <div class="bk-kpi bk-kpi--cash">
+    <p class="bk-kpi__label">كاش</p>
+    <p class="bk-kpi__value" style="color:#0f766e">{{ '%.3f'|format(summary.paid_cash|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">من المحصل على الشقق</p>
+  </div>
+  <div class="bk-kpi bk-kpi--bank">
+    <p class="bk-kpi__label">مصرف</p>
+    <p class="bk-kpi__value" style="color:#1d4ed8">{{ '%.3f'|format(summary.paid_bank|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">من المحصل على الشقق</p>
+  </div>
+</div>
+<p class="muted" style="margin:0.45rem 0 0;font-size:0.85rem;line-height:1.55;max-width:52rem">
+  الشقة المسدّدة هي التي لا يبقى عليها رصيد. الشقة التي دُفع جزء منها تُحسب ضمن «عليها باقي».
+  كاش ومصرف هنا من مدفوعات الشقق، وتفصيل حركة الدرج (مصروفات وصرف) يظهر أسفل الصفحة.
+  {% if paid_other_f > 0.0005 %}
+  بالإضافة: محفظة أو شركات {{ '%.3f'|format(paid_other_f) }} د.ل ضمن إجمالي المحصل.
+  {% endif %}
+</p>
+
+{# أعداد الإشغال الحالية = نفس متغيرات بطاقات أعلى الصفحة (_n_* من _hotel_nav) #}
+<p class="bk-section-title">إشغال الشقق الآن <span>— نفس أرقام البطاقات أعلى الصفحة من قاعدة البيانات</span></p>
+<div class="bk-kpi-grid bk-kpi-grid--occupancy" style="grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr))">
+  <div class="bk-kpi bk-kpi--free">
+    <p class="bk-kpi__label">متاحة</p>
+    <p class="bk-kpi__value bk-kpi__value--count" style="color:#047857">{{ _n_available|default(0) }}</p>
+    <p class="bk-kpi__hint">جاهزة للحجز</p>
+  </div>
+  <div class="bk-kpi bk-kpi--rented">
+    <p class="bk-kpi__label">مشغولة</p>
+    <p class="bk-kpi__value bk-kpi__value--count" style="color:#b45309">{{ _n_occupied|default(0) }}</p>
+    <p class="bk-kpi__hint">نزلاء حالياً</p>
+  </div>
+  <div class="bk-kpi bk-kpi--inventory">
+    <p class="bk-kpi__label">الحجوزات</p>
+    <p class="bk-kpi__value bk-kpi__value--count" style="color:#6d28d9">{{ _badge_bookings|default(0) }}</p>
+    <p class="bk-kpi__hint">حالية · مستقبلية</p>
+  </div>
+  <div class="bk-kpi bk-kpi--inventory">
+    <p class="bk-kpi__label">إجمالي الشقق</p>
+    <p class="bk-kpi__value bk-kpi__value--count" style="color:#334155">{{ occupancy.inventory if occupancy is defined else summary.inventory_room_count|default(0) }}</p>
+    <p class="bk-kpi__hint">نشطة في النظام</p>
+  </div>
+</div>
+{% if occupancy is defined and occupancy.rented is defined and summary.booking_count|default(0) %}
+<p class="muted" style="margin:0.35rem 0 0;font-size:0.82rem;line-height:1.45">
+  في الفترة {{ date_from }} → {{ date_to }}:
+  <strong>{{ occupancy.rented }}</strong> شقة ظهرت في الحجوزات
+  · <strong>{{ summary.booking_count }}</strong> حجز
+  (يشمل المغادرين سابقاً داخل الفترة — ليس حالة الآن).
+</p>
+{% endif %}
+
+<p class="bk-section-title">حركة درج الكاش والمصرف <span>— ما دخل/خرج الصندوق فقط (ليس رقم السداد المحاسبي)</span></p>
+<div class="bk-kpi-grid bk-kpi-grid--flow">
+  <div class="bk-kpi bk-kpi--cash">
+    <p class="bk-kpi__label">كاش دخل الدرج</p>
+    <p class="bk-kpi__value" style="color:#0f766e">{{ '%.3f'|format(summary.collected_cash|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">{{ date_from }} → {{ date_to }}</p>
+  </div>
+  <div class="bk-kpi bk-kpi--bank">
+    <p class="bk-kpi__label">مصرف دخل الدرج</p>
+    <p class="bk-kpi__value" style="color:#1d4ed8">{{ '%.3f'|format(summary.collected_bank|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">{{ date_from }} → {{ date_to }}</p>
+  </div>
+  <div class="bk-kpi bk-kpi--collect">
+    <p class="bk-kpi__label">مجموع دخل الدرج</p>
+    <p class="bk-kpi__value" style="color:#15803d">{{ '%.3f'|format(summary.collected_total|default(0)) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">كاش + مصرف فقط — بدون محفظة الشركات</p>
+  </div>
+  <div class="bk-kpi bk-kpi--net">
+    <p class="bk-kpi__label">صافي حركة الدرج</p>
+    <p class="bk-kpi__value" style="color:{% if flow_net >= 0 %}#0e7490{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(flow_net) }} <small style="font-size:0.7em">د.ل</small></p>
+    <p class="bk-kpi__hint">دخل الدرج {{ '%.3f'|format(summary.collected_total|default(0)) }} − صرف {{ '%.3f'|format(summary.outflow_total|default(0)) }}</p>
+  </div>
+</div>
+<p class="muted" style="margin:0.4rem 0 0;font-size:0.85rem;line-height:1.55;max-width:52rem">
+  «مجموع دخل الدرج» أعلاه ≠ إجمالي المدفوع على الحجوزات. استخدم الرقم الأخضر في أعلى الصفحة للحسابات المحاسبية.
+</p>
+
+<div class="bk-flow">
+  <div class="bk-flow__head">
+    <h2>تفصيل حركة درج الكاش والمصرف {{ date_from }} → {{ date_to }}</h2>
+    <p>
+      حسب <strong>تاريخ تسجيل الحركة</strong> في الفترة المختارة — ما دخل/خرج الدرج فقط.
+      <strong>لا يشمل</strong> تغطية محفظة الشركات (تظهر ضمن «إجمالي المدفوع» أعلاه).
+      الصافي = دخل الدرج − (مصروفات + مشتريات مستهلكات + مشتريات أخرى + استرداد).
     </p>
-    <p class="bk-kpi__hint">{% if summary.balance_total > 0 %}بانتظار التحصيل{% else %}لا متبقي على هذه الحجوزات{% endif %}</p>
+    <p style="margin:0.45rem 0 0;font-size:0.82rem;line-height:1.5">
+      المصروف ≠ المشتريات:
+      <a href="/admin/expenses">المصروفات</a>
+      ·
+      <a href="/admin/hotel/shift#hotel-shift-expense">جلسة الاستقبال</a>
+      ·
+      <a href="/admin/consumables">المشتريات المستهلكة</a>.
+    </p>
+  </div>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>البند</th>
+          <th class="col-cash">كاش</th>
+          <th class="col-bank">مصرف</th>
+          {% if show_other %}<th class="col-other">أخرى</th>{% endif %}
+          <th class="col-total">الإجمالي</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>دخل الدرج (كاش+مصرف)</td>
+          <td class="col-cash">{{ '%.3f'|format(summary.collected_cash|default(0)) }}</td>
+          <td class="col-bank">{{ '%.3f'|format(summary.collected_bank|default(0)) }}</td>
+          {% if show_other %}<td class="col-other">{{ '%.3f'|format(summary.collected_other|default(0)) }}</td>{% endif %}
+          <td class="col-total">{{ '%.3f'|format(summary.collected_total|default(0)) }}</td>
+        </tr>
+        <tr class="is-section is-section-exp">
+          <td colspan="{% if show_other %}5{% else %}4{% endif %}">① قسم المصروفات — صيانة / خدمات / تشغيل (ليست مشتريات)</td>
+        </tr>
+        <tr class="is-out">
+          <td>مصروفات{% if summary.expenses_count|default(0) %} ({{ summary.expenses_count }}){% endif %}
+            <div class="muted" style="font-size:0.72rem;font-weight:500">صيانة تكييف/سباكة · أجرة فني · إيجار · كهرباء…</div>
+          </td>
+          <td class="col-cash">{{ '%.3f'|format(summary.expense_cash|default(0)) }}</td>
+          <td class="col-bank">{{ '%.3f'|format(summary.expense_bank|default(0)) }}</td>
+          {% if show_other %}<td class="col-other">{{ '%.3f'|format(summary.expense_other|default(0)) }}</td>{% endif %}
+          <td class="col-total">{{ '%.3f'|format(summary.expenses_total|default(0)) }}</td>
+        </tr>
+        <tr class="is-section is-section-buy">
+          <td colspan="{% if show_other %}5{% else %}4{% endif %}">② قسم المشتريات والمستلزمات — أشياء تُشترى وتُستهلك</td>
+        </tr>
+        <tr class="is-out">
+          <td>مشتريات مستهلكات{% if summary.consumables_count|default(0) %} ({{ summary.consumables_count }}){% endif %}
+            <div class="muted" style="font-size:0.72rem;font-weight:500">مناديل · منظفات · معطرات · مستلزمات غرف</div>
+          </td>
+          <td class="col-cash">{{ '%.3f'|format(summary.consumable_cash|default(0)) }}</td>
+          <td class="col-bank">{{ '%.3f'|format(summary.consumable_bank|default(0)) }}</td>
+          {% if show_other %}<td class="col-other">{{ '%.3f'|format(summary.consumable_other|default(0)) }}</td>{% endif %}
+          <td class="col-total">{{ '%.3f'|format(summary.consumables_total|default(0)) }}</td>
+        </tr>
+        <tr class="is-out">
+          <td>مشتريات / أصول أخرى{% if summary.purchases_other_count|default(0) %} ({{ summary.purchases_other_count }}){% endif %}
+            <div class="muted" style="font-size:0.72rem;font-weight:500">مخزون أو أصول ثابتة</div>
+          </td>
+          <td class="col-cash">{{ '%.3f'|format(summary.purchases_other_cash|default(0)) }}</td>
+          <td class="col-bank">{{ '%.3f'|format(summary.purchases_other_bank|default(0)) }}</td>
+          {% if show_other %}<td class="col-other">{{ '%.3f'|format(summary.purchases_other_other|default(0)) }}</td>{% endif %}
+          <td class="col-total">{{ '%.3f'|format(summary.purchases_other_total|default(0)) }}</td>
+        </tr>
+        <tr class="is-section">
+          <td colspan="{% if show_other %}5{% else %}4{% endif %}">③ استرداد وإجمالي</td>
+        </tr>
+        <tr class="is-out">
+          <td>استرداد حجوزات</td>
+          <td class="col-cash">{{ '%.3f'|format(summary.refund_cash|default(0)) }}</td>
+          <td class="col-bank">{{ '%.3f'|format(summary.refund_bank|default(0)) }}</td>
+          {% if show_other %}<td class="col-other">{{ '%.3f'|format(summary.refund_other|default(0)) }}</td>{% endif %}
+          <td class="col-total">{{ '%.3f'|format(summary.refunds_total|default(0)) }}</td>
+        </tr>
+        <tr class="is-out">
+          <td>إجمالي كل الصرف</td>
+          <td class="col-cash">{{ '%.3f'|format(summary.outflow_cash|default(0)) }}</td>
+          <td class="col-bank">{{ '%.3f'|format(summary.outflow_bank|default(0)) }}</td>
+          {% if show_other %}<td class="col-other">{{ '%.3f'|format(summary.outflow_other|default(0)) }}</td>{% endif %}
+          <td class="col-total">{{ '%.3f'|format(summary.outflow_total|default(0)) }}</td>
+        </tr>
+        <tr class="is-net">
+          <td>الصافي (دخل الدرج − كل الصرف)</td>
+          <td class="col-cash" style="color:{% if (summary.net_cash|default(0)) >= 0 %}#0f766e{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(summary.net_cash|default(0)) }}</td>
+          <td class="col-bank" style="color:{% if (summary.net_bank|default(0)) >= 0 %}#1d4ed8{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(summary.net_bank|default(0)) }}</td>
+          {% if show_other %}<td class="col-other" style="color:{% if (summary.net_other|default(0)) >= 0 %}#475569{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(summary.net_other|default(0)) }}</td>{% endif %}
+          <td class="col-total" style="color:{% if flow_net >= 0 %}#0e7490{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(flow_net) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="bk-flow-cards">
+    <div class="bk-flow-card">
+      <p class="bk-flow-card__label">دخل الدرج كاش</p>
+      <p class="bk-flow-card__value" style="color:#0f766e">{{ '%.3f'|format(summary.collected_cash|default(0)) }}</p>
+      <p class="bk-flow-card__hint">{{ date_from }} → {{ date_to }}</p>
+    </div>
+    <div class="bk-flow-card">
+      <p class="bk-flow-card__label">دخل الدرج مصرف</p>
+      <p class="bk-flow-card__value" style="color:#1d4ed8">{{ '%.3f'|format(summary.collected_bank|default(0)) }}</p>
+      <p class="bk-flow-card__hint">{{ date_from }} → {{ date_to }}</p>
+    </div>
+    <div class="bk-flow-card">
+      <p class="bk-flow-card__label">صرف كاش (الفترة)</p>
+      <p class="bk-flow-card__value" style="color:#c2410c">{{ '%.3f'|format(summary.outflow_cash|default(0)) }}</p>
+      <p class="bk-flow-card__hint">مصروفات {{ '%.3f'|format(summary.expense_cash|default(0)) }} + مستهلكات {{ '%.3f'|format(summary.consumable_cash|default(0)) }} + مشتريات {{ '%.3f'|format(summary.purchases_other_cash|default(0)) }} + استرداد {{ '%.3f'|format(summary.refund_cash|default(0)) }}</p>
+    </div>
+    <div class="bk-flow-card">
+      <p class="bk-flow-card__label">صرف مصرف (الفترة)</p>
+      <p class="bk-flow-card__value" style="color:#c2410c">{{ '%.3f'|format(summary.outflow_bank|default(0)) }}</p>
+      <p class="bk-flow-card__hint">مصروفات {{ '%.3f'|format(summary.expense_bank|default(0)) }} + مستهلكات {{ '%.3f'|format(summary.consumable_bank|default(0)) }} + مشتريات {{ '%.3f'|format(summary.purchases_other_bank|default(0)) }} + استرداد {{ '%.3f'|format(summary.refund_bank|default(0)) }}</p>
+    </div>
+    <div class="bk-flow-card">
+      <p class="bk-flow-card__label">صافي كاش (الفترة)</p>
+      <p class="bk-flow-card__value" style="color:{% if (summary.net_cash|default(0)) >= 0 %}#0f766e{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(summary.net_cash|default(0)) }}</p>
+      <p class="bk-flow-card__hint">دخل الدرج كاش − صرف كاش</p>
+    </div>
+    <div class="bk-flow-card">
+      <p class="bk-flow-card__label">صافي مصرف (الفترة)</p>
+      <p class="bk-flow-card__value" style="color:{% if (summary.net_bank|default(0)) >= 0 %}#1d4ed8{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(summary.net_bank|default(0)) }}</p>
+      <p class="bk-flow-card__hint">دخل الدرج مصرف − صرف مصرف</p>
+    </div>
+    <div class="bk-flow-card" style="border-color:#67e8f9;background:#ecfeff">
+      <p class="bk-flow-card__label">الصافي الكلي (الفترة)</p>
+      <p class="bk-flow-card__value" style="color:{% if flow_net >= 0 %}#0e7490{% else %}#b91c1c{% endif %}">{{ '%.3f'|format(flow_net) }}</p>
+      <p class="bk-flow-card__hint">دخل الدرج − كل الصرف</p>
+    </div>
   </div>
 </div>
 
 <div class="bk-meta">
+  {% if first_booking_date %}<span>أول حجز: <strong>{{ first_booking_date }}</strong></span>{% endif %}
   <span>مسكّن حالياً: <strong>{{ summary.checked_in_count }}</strong></span>
   <span>مغادر: <strong>{{ summary.checked_out_count }}</strong></span>
   <span>وصول في الفترة: <strong>{{ summary.arrivals_count }}</strong></span>
@@ -134,7 +458,9 @@
         <th>الحالة</th>
         <th>الدفع</th>
         <th style="text-align:left">القيمة</th>
-        <th style="text-align:left">مدفوع</th>
+        <th style="text-align:left">مدفوع (كل الوسائل)</th>
+        <th style="text-align:left">كاش</th>
+        <th style="text-align:left">مصرف</th>
         <th style="text-align:left">متبقي</th>
       </tr>
     </thead>
@@ -155,7 +481,14 @@
           <div class="muted" style="font-size:0.75rem">إقامة {{ '%.3f'|format(r.accommodation_total) }}</div>
           {% endif %}
         </td>
-        <td style="text-align:left;color:#15803d;white-space:nowrap">{{ '%.3f'|format(r.paid_amount) }}</td>
+        <td style="text-align:left;color:#15803d;white-space:nowrap">
+          {{ '%.3f'|format(r.paid_amount) }}
+          {% if (r.paid_other|default(0)) > 0.0005 %}
+          <div class="muted" style="font-size:0.72rem">أخرى {{ '%.3f'|format(r.paid_other) }}</div>
+          {% endif %}
+        </td>
+        <td style="text-align:left;color:#0f766e;white-space:nowrap">{{ '%.3f'|format(r.paid_cash|default(0)) }}</td>
+        <td style="text-align:left;color:#1d4ed8;white-space:nowrap">{{ '%.3f'|format(r.paid_bank|default(0)) }}</td>
         <td style="text-align:left;font-weight:800;white-space:nowrap;{% if r.balance > 0 %}color:#b91c1c{% else %}color:#15803d{% endif %}">
           {{ '%.3f'|format(r.balance) }}
         </td>
@@ -166,7 +499,14 @@
       <tr style="font-weight:800;background:#f8fafc">
         <td colspan="8">الإجمالي</td>
         <td style="text-align:left">{{ '%.3f'|format(summary.folio_total) }}</td>
-        <td style="text-align:left;color:#15803d">{{ '%.3f'|format(summary.paid_total) }}</td>
+        <td style="text-align:left;color:#15803d">
+          {{ '%.3f'|format(summary.paid_total) }}
+          {% if (summary.paid_other|default(0)) > 0.0005 %}
+          <div class="muted" style="font-size:0.72rem;font-weight:600">أخرى {{ '%.3f'|format(summary.paid_other) }}</div>
+          {% endif %}
+        </td>
+        <td style="text-align:left;color:#0f766e">{{ '%.3f'|format(summary.paid_cash|default(0)) }}</td>
+        <td style="text-align:left;color:#1d4ed8">{{ '%.3f'|format(summary.paid_bank|default(0)) }}</td>
         <td style="text-align:left;{% if summary.balance_total > 0 %}color:#b91c1c{% else %}color:#15803d{% endif %}">{{ '%.3f'|format(summary.balance_total) }}</td>
       </tr>
     </tfoot>

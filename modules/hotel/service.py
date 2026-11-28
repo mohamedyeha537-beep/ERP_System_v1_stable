@@ -133,11 +133,11 @@ def create_room(
 ) -> HotelRoom:
     n = (number or "").strip()
     if not n:
-        raise HotelError("رقم الغرفة مطلوب.")
+        raise HotelError("رقم الشقة مطلوب.")
     if get_room_by_number(db, n) is not None:
-        raise HotelError(f"الغرفة رقم {n} موجودة بالفعل.")
+        raise HotelError(f"الشقة رقم {n} موجودة بالفعل.")
     if room_type_id is not None and db.get(HotelRoomType, int(room_type_id)) is None:
-        raise HotelError("نوع الغرفة المحدد غير موجود.")
+        raise HotelError("نوع الشقة المحدد غير موجود.")
     double_n, single_n, total_beds = _resolve_bed_counts(
         double_beds_count, single_beds_count, beds_count
     )
@@ -231,14 +231,14 @@ def update_room(
 
     r = db.get(HotelRoom, room_id)
     if r is None:
-        raise HotelError("الغرفة غير موجودة.")
+        raise HotelError("الشقة غير موجودة.")
     if number is not None:
         n = number.strip()
         if not n:
-            raise HotelError("رقم الغرفة مطلوب.")
+            raise HotelError("رقم الشقة مطلوب.")
         existing = get_room_by_number(db, n)
         if existing is not None and existing.id != room_id:
-            raise HotelError(f"الغرفة رقم {n} موجودة بالفعل.")
+            raise HotelError(f"الشقة رقم {n} موجودة بالفعل.")
         r.number = n
     if guest_name is not None:
         r.guest_name = guest_name.strip() or None
@@ -256,7 +256,7 @@ def update_room(
         r.is_active = is_active
     if room_type_id is not None:
         if room_type_id > 0 and db.get(HotelRoomType, int(room_type_id)) is None:
-            raise HotelError("نوع الغرفة المحدد غير موجود.")
+            raise HotelError("نوع الشقة المحدد غير موجود.")
         r.room_type_id = room_type_id if room_type_id > 0 else None
     if floor is not None:
         r.floor = floor.strip() or None
@@ -312,14 +312,14 @@ def delete_room(db: Session, room_id: int) -> None:
     )
     if (open_count or 0) > 0:
         raise HotelError(
-            "لا يمكن حذف الغرفة وعليها فواتير مفتوحة — سوّ الحساب أولاً."
+            "لا يمكن حذف الشقة وعليها فواتير مفتوحة — سوّ الحساب أولاً."
         )
     history_count = db.scalar(
         select(func.count(RoomCharge.id)).where(RoomCharge.room_id == room_id)
     )
     if (history_count or 0) > 0:
         raise HotelError(
-            "لا يمكن حذف الغرفة لأن لها سجلات تسوية تاريخية — يمكنك "
+            "لا يمكن حذف الشقة لأن لها سجلات تسوية تاريخية — يمكنك "
             "تعطيلها بإلغاء «نشطة» بدلاً من الحذف."
         )
     db.delete(r)
@@ -340,7 +340,7 @@ def open_room_charge(
     user_id: int | None,
     booking_id: int | None = None,
 ) -> RoomCharge:
-    """يفتح حساب غرفة على فاتورة بيع مكتملة (بدون دفع).
+    """يفتح حساب شقة على فاتورة بيع مكتملة (بدون دفع).
 
     اسم النزيل اختياري — يُكتب يدوياً على الفاتورة المطبوعة عند التوقيع.
     كل قيد يحفظ الاسم (إن وُجد) في ``guest_name_snapshot`` الخاص به.
@@ -349,11 +349,11 @@ def open_room_charge(
     if sale is None:
         raise HotelError("الفاتورة غير موجودة.")
     if sale.status != SaleStatus.COMPLETED:
-        raise HotelError("الفاتورة يجب أن تكون مكتملة قبل قيدها على غرفة.")
+        raise HotelError("الفاتورة يجب أن تكون مكتملة قبل قيدها على شقة.")
 
     room = db.get(HotelRoom, room_id)
     if room is None or not room.is_active:
-        raise HotelError("الغرفة غير موجودة أو غير نشطة.")
+        raise HotelError("الشقة غير موجودة أو غير نشطة.")
 
     snap = (guest_name or "").strip()
     if not snap:
@@ -372,18 +372,45 @@ def open_room_charge(
         select(func.count(SalePayment.id)).where(SalePayment.sale_id == sale_id)
     )
     if (existing_payment or 0) > 0:
-        raise HotelError("الفاتورة مدفوعة بالفعل ولا يمكن قيدها على غرفة.")
+        raise HotelError("الفاتورة مدفوعة بالفعل ولا يمكن قيدها على شقة.")
 
     existing_charge = db.scalar(
         select(RoomCharge).where(RoomCharge.sale_id == sale_id)
     )
     if existing_charge is not None:
-        raise HotelError("الفاتورة مقيّدة على غرفة بالفعل.")
+        raise HotelError("الفاتورة مقيّدة على شقة بالفعل.")
 
     if booking_id is not None:
+        from modules.hotel.booking_service import get_booking
+        from modules.hotel.room_charge_admin import sale_in_stay_window
+
+        booking_gate = get_booking(db, int(booking_id))
+        if booking_gate is None:
+            raise HotelError("الحجز غير موجود.")
+        if int(booking_gate.room_id or 0) != int(room_id):
+            raise HotelError("الحجز ليس على نفس الشقة.")
+        if not sale_in_stay_window(sale, booking_gate):
+            raise HotelError(
+                "لا يمكن قيد هذه الفاتورة على الحجز: تاريخ الفاتورة خارج فترة الإقامة الحالية "
+                f"(وصول {booking_gate.check_in} — مغادرة {booking_gate.check_out})."
+            )
         sale.booking_id = booking_id
 
-    # حد دين الشركة عند تحميل خدمات على حساب الشركة
+    # حد مستحق الشركة عند تحميل خدمات على حساب الشركة
+    # إفطار مشمول = تكلفة فندق: لا دين على النزيل/الشركة ولا واتساب مطالبة
+    # مغسلة = خدمة فندق على الحجز — ليست تسوية مطعم
+    is_breakfast = False
+    is_laundry = False
+    split = None
+    code = None
+    from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+    from modules.hotel.folio import is_laundry_service
+    from modules.hotel.laundry_service import sale_is_hotel_laundry
+
+    is_breakfast = sale_is_hotel_breakfast(db, sale)
+    is_laundry = (not is_breakfast) and (
+        sale_is_hotel_laundry(db, sale) or is_laundry_service(note or "")
+    )
     if booking_id is not None:
         from modules.customers.company_credit import (
             CompanyCreditError,
@@ -395,60 +422,101 @@ def open_room_charge(
             allocate_charge,
             infer_service_code,
         )
-        from modules.hotel.folio import is_laundry_service
-        from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
 
         booking_pre = get_booking(db, int(booking_id))
         sale_total = Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
         code = infer_service_code(
             name_ar=note or "",
             is_pos=True,
-            is_laundry=is_laundry_service(note or ""),
-            is_breakfast=sale_is_hotel_breakfast(db, sale),
+            is_laundry=is_laundry,
+            is_breakfast=is_breakfast,
         )
-        split = allocate_charge(
-            db,
-            int(booking_id),
-            amount=sale_total,
-            service_code=code,
-            name_ar=f"فاتورة #{sale_id}",
-            consume_limit=True,
-        )
-        if split.company_amount > Decimal("0.0005"):
-            cid = getattr(booking_pre, "company_customer_id", None) if booking_pre else None
-            if cid:
-                try:
-                    assert_company_can_accept_debt(
-                        db,
-                        db.get(Customer, int(cid)),
-                        split.company_amount,
-                        exclude_booking_id=int(booking_id),
-                    )
-                except CompanyCreditError as exc:
-                    raise HotelError(str(exc)) from exc
-    else:
-        split = None
-        code = None
+        if is_breakfast:
+            split = None
+            code = "BREAKFAST"
+        elif is_laundry:
+            split = None
+            code = "LAUNDRY"
+        else:
+            split = allocate_charge(
+                db,
+                int(booking_id),
+                amount=sale_total,
+                service_code=code,
+                name_ar=f"فاتورة #{sale_id}",
+                consume_limit=True,
+            )
+            if split.company_amount > Decimal("0.0005"):
+                cid = getattr(booking_pre, "company_customer_id", None) if booking_pre else None
+                if cid:
+                    try:
+                        assert_company_can_accept_debt(
+                            db,
+                            db.get(Customer, int(cid)),
+                            split.company_amount,
+                            exclude_booking_id=int(booking_id),
+                        )
+                    except CompanyCreditError as exc:
+                        raise HotelError(str(exc)) from exc
+    elif is_laundry:
+        code = "LAUNDRY"
+    elif is_breakfast:
+        code = "BREAKFAST"
+
+    from datetime import datetime, timezone
+
+    laundry_note = None
+    if is_laundry:
+        laundry_note = "مغسلة — على حساب الحجز (ليست تسوية مطعم)"
+    merged_note = (note or "").strip() or None
+    if laundry_note:
+        if merged_note and laundry_note not in merged_note:
+            merged_note = f"{merged_note} · {laundry_note}"
+        else:
+            merged_note = laundry_note
 
     rc = RoomCharge(
         sale_id=sale_id,
         room_id=room_id,
         booking_id=booking_id,
         guest_name_snapshot=snap,
-        note=(note or "").strip() or None,
+        note=merged_note,
         created_by_id=user_id,
-        is_settled=False,
-        service_code=split.service_code if split else code,
-        folio_side=split.folio_side if split else None,
-        company_amount=split.company_amount if split else None,
-        guest_amount=split.guest_amount if split else None,
+        is_settled=bool(is_laundry),
+        settled_at=datetime.now(timezone.utc) if is_laundry else None,
+        service_code=(
+            "BREAKFAST"
+            if is_breakfast
+            else ("LAUNDRY" if is_laundry else (split.service_code if split else code))
+        ),
+        folio_side=(
+            "HOTEL"
+            if is_breakfast
+            else (split.folio_side if split else ("GUEST" if is_laundry else None))
+        ),
+        company_amount=(
+            Decimal("0")
+            if is_breakfast or is_laundry
+            else (split.company_amount if split else None)
+        ),
+        guest_amount=(
+            Decimal("0")
+            if is_breakfast
+            else (
+                Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
+                if is_laundry
+                else (split.guest_amount if split else None)
+            )
+        ),
     )
     db.add(rc)
     db.flush()
-    if booking_id is not None:
+    # خصم محفظة الشركة/النزيل فور القيد (مطعم أو مغسلة) — ليس الإفطار كتكلفة فندق
+    if booking_id is not None and not is_breakfast:
         try:
             from modules.hotel.booking_service import (
                 _recalc_payment_status,
+                auto_cover_booking_wallets,
                 get_booking,
             )
             from modules.notifications.hotel_hooks import emit_hotel_unpaid_service_added
@@ -456,13 +524,15 @@ def open_room_charge(
             booking = get_booking(db, int(booking_id))
             if booking is not None:
                 _recalc_payment_status(db, booking)
-                # إشعار فقط إن كان جزء على النزيل أو إعلام الشركة
-                emit_hotel_unpaid_service_added(
-                    db,
-                    booking,
-                    service_name=f"فاتورة مطعم/خدمة #{sale_id}",
-                    service_amount=Decimal(str(sale.total or 0)),
-                )
+                # كل حجوزات الشركة/النزيل (عدة شقق) — ليس هذا الحجز فقط
+                auto_cover_booking_wallets(db, booking, user_id=user_id)
+                if not is_laundry:
+                    emit_hotel_unpaid_service_added(
+                        db,
+                        booking,
+                        service_name=f"فاتورة مطعم/خدمة #{sale_id}",
+                        service_amount=Decimal(str(sale.total or 0)),
+                    )
         except Exception:  # noqa: BLE001
             pass
     return rc
@@ -477,14 +547,14 @@ def ensure_room_charge_for_sale(
     note: str | None = None,
     user_id: int | None = None,
 ) -> RoomCharge:
-    """يربط فاتورة شقة مكتملة بغرفة إن لم يكن لها قيد (إصلاح فواتير «غير مربوطة»)."""
+    """يربط فاتورة شقة مكتملة بشقة إن لم يكن لها قيد (إصلاح فواتير «غير مربوطة»)."""
     from modules.refunds.service import sale_outstanding_total
 
     existing = db.scalar(select(RoomCharge).where(RoomCharge.sale_id == sale_id))
     if existing is not None:
         if int(existing.room_id) != int(room_id):
             raise HotelError(
-                f"الفاتورة #{sale_id} مربوطة بغرفة أخرى (#{existing.room_id})."
+                f"الفاتورة #{sale_id} مربوطة بشقة أخرى (#{existing.room_id})."
             )
         return existing
 
@@ -500,7 +570,7 @@ def ensure_room_charge_for_sale(
 
     room = db.get(HotelRoom, room_id)
     if room is None or not room.is_active:
-        raise HotelError("الغرفة غير موجودة أو غير نشطة.")
+        raise HotelError("الشقة غير موجودة أو غير نشطة.")
 
     snap = (guest_name or "").strip() or None
     booking_id = None
@@ -541,14 +611,106 @@ def ensure_room_charge_for_sale(
 
 
 def list_unlinked_room_receivables(db: Session):
-    """فواتير شقة عليها رصيد لكن بلا قيد في hotel_room_charges."""
-    from modules.receivables.service import build_receivable_rows
+    """فواتير شقة عليها رصيد لكن بلا قيد في hotel_room_charges.
 
-    return [
-        r
-        for r in build_receivable_rows(db, only_with_balance=True)
-        if r.context_type == SaleContext.ROOM and r.room_id is None
-    ]
+    يستثني المغسلة: دينها على الحجز فقط وليست لتسوية المطعم.
+    """
+    from modules.hotel.laundry_service import sale_is_hotel_laundry
+    from modules.receivables.service import build_receivable_rows
+    from modules.sales.models import Sale
+
+    out = []
+    for r in build_receivable_rows(db, only_with_balance=True):
+        if r.context_type != SaleContext.ROOM or r.room_id is not None:
+            continue
+        sale = db.get(Sale, int(r.sale_id))
+        if sale is not None and sale_is_hotel_laundry(db, sale):
+            continue
+        out.append(r)
+    return out
+
+
+def repair_orphan_room_sales(db: Session, *, limit: int = 500) -> int:
+    """ينشئ قيد شقة لكل فاتورة ROOM مكتملة بلا قيد — يمنع ظهور «غير مربوطة».
+
+    المغسلة: قيد مسوّى فوراً (الدين على الحجز فقط).
+    غيرها: قيد مفتوح مرتبط بالشقة/الحجز إن أمكن.
+    """
+    from datetime import datetime, timezone
+
+    from modules.hotel.booking_models import HotelBooking
+    from modules.hotel.laundry_service import sale_is_hotel_laundry
+    from modules.sales.models import Sale, SaleStatus
+
+    orphans = list(
+        db.scalars(
+            select(Sale)
+            .where(
+                Sale.status == SaleStatus.COMPLETED,
+                Sale.context_type == SaleContext.ROOM,
+                ~Sale.id.in_(select(RoomCharge.sale_id)),
+            )
+            .order_by(Sale.id.desc())
+            .limit(limit)
+        ).all()
+    )
+    fixed = 0
+    now = datetime.now(timezone.utc)
+    for sale in orphans:
+        bid = int(sale.booking_id) if sale.booking_id else None
+        booking = db.get(HotelBooking, bid) if bid else None
+        rid = int(booking.room_id) if booking is not None and booking.room_id else None
+        if rid is None:
+            # بلا شقة معروفة — لا يمكن الربط الآمن
+            continue
+        is_laundry = sale_is_hotel_laundry(db, sale)
+        guest = None
+        if booking is not None:
+            guest = (booking.guest_name or "").strip() or None
+        amt = Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
+        rc = RoomCharge(
+            sale_id=int(sale.id),
+            room_id=rid,
+            booking_id=bid,
+            guest_name_snapshot=guest,
+            note=(
+                "مغسلة — على حساب الحجز (ليست تسوية مطعم) · إصلاح تلقائي"
+                if is_laundry
+                else "إصلاح ربط شقة تلقائي"
+            ),
+            created_by_id=None,
+            is_settled=bool(is_laundry),
+            settled_at=now if is_laundry else None,
+            service_code="LAUNDRY" if is_laundry else "POS_RESTAURANT",
+            folio_side="GUEST" if is_laundry else None,
+            company_amount=Decimal("0") if is_laundry else None,
+            guest_amount=amt if is_laundry else None,
+        )
+        # إن وُجدت خدمة مغسلة على الشركة، حافظ على توزيع الشركة
+        if is_laundry and bid is not None:
+            try:
+                from modules.hotel.booking_models import HotelBookingService
+
+                svc = db.scalar(
+                    select(HotelBookingService).where(
+                        HotelBookingService.sale_id == int(sale.id)
+                    )
+                )
+                if svc is not None:
+                    fs = (getattr(svc, "folio_side", None) or "").strip().upper()
+                    if fs:
+                        rc.folio_side = fs
+                    if getattr(svc, "company_amount", None) is not None:
+                        rc.company_amount = Decimal(str(svc.company_amount or 0))
+                    if getattr(svc, "guest_amount", None) is not None:
+                        rc.guest_amount = Decimal(str(svc.guest_amount or 0))
+            except Exception:  # noqa: BLE001
+                pass
+        db.add(rc)
+        fixed += 1
+    if fixed:
+        db.flush()
+    return fixed
 
 
 def unlinked_room_receivables_total(db: Session) -> Decimal:
@@ -578,7 +740,7 @@ def open_charges_for_room(db: Session, room_id: int) -> list[RoomCharge]:
 
 
 def open_guests_for_room(db: Session, room_id: int) -> list[str]:
-    """قائمة بأسماء النزلاء المختلفين الذين عليهم فواتير مفتوحة في الغرفة."""
+    """قائمة بأسماء النزلاء المختلفين الذين عليهم فواتير مفتوحة في الشقة."""
     seen = []
     for rc in open_charges_for_room(db, room_id):
         name = (rc.guest_name_snapshot or "").strip()
@@ -593,24 +755,35 @@ def room_open_total(
     *,
     include_hotel_breakfast: bool = True,
 ) -> Decimal:
+    from modules.hotel.laundry_service import sale_is_hotel_laundry
     from modules.refunds.service import sale_outstanding_total
 
     total = Decimal("0")
     for rc in open_charges_for_room(db, room_id):
+        sale = rc.sale or db.get(Sale, int(rc.sale_id))
+        # مغسلة: ليست ضمن تسوية المطعم
+        if sale_is_hotel_laundry(db, sale):
+            continue
         if not include_hotel_breakfast:
             from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
 
-            if sale_is_hotel_breakfast(db, rc.sale):
+            if sale_is_hotel_breakfast(db, sale):
                 continue
         total += sale_outstanding_total(db, rc.sale_id)
     return total.quantize(Decimal("0.001"))
 
 
 def rooms_with_open_balance(db: Session) -> list[tuple[HotelRoom, Decimal, int]]:
-    """يرجع كل غرفة عليها رصيد مفتوح + مجموع الرصيد + عدد الفواتير."""
+    """يرجع كل شقة عليها رصيد مفتوح + مجموع الرصيد + عدد الفواتير."""
+    from modules.hotel.laundry_service import sale_is_hotel_laundry
+
     out: list[tuple[HotelRoom, Decimal, int]] = []
     for room in list_rooms(db):
-        open_rows = open_charges_for_room(db, room.id)
+        open_rows = [
+            rc
+            for rc in open_charges_for_room(db, room.id)
+            if not sale_is_hotel_laundry(db, rc.sale or db.get(Sale, int(rc.sale_id)))
+        ]
         if not open_rows:
             continue
         total = room_open_total(db, room.id)
@@ -636,8 +809,9 @@ class SettleIndexCharge:
 def settle_index_charges_by_room(
     db: Session,
 ) -> dict[int, list[SettleIndexCharge]]:
-    """فواتير مفتوحة لكل غرفة ذات رصيد — مع صلاحية التسوية (ربط حجز)."""
+    """فواتير مفتوحة لكل شقة ذات رصيد — مع صلاحية التسوية (ربط حجز)."""
     from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+    from modules.hotel.laundry_service import sale_is_hotel_laundry
     from modules.refunds.service import sale_outstanding_total
 
     out: dict[int, list[SettleIndexCharge]] = {}
@@ -650,6 +824,8 @@ def settle_index_charges_by_room(
             sale = rc.sale
             if sale is None:
                 sale = db.get(Sale, int(rc.sale_id))
+            if sale is not None and sale_is_hotel_laundry(db, sale):
+                continue
             booking_id = _resolve_booking_id_for_charge(db, rc)
             rows.append(
                 SettleIndexCharge(
@@ -664,7 +840,8 @@ def settle_index_charges_by_room(
                     ),
                 )
             )
-        out[int(room.id)] = rows
+        if rows:
+            out[int(room.id)] = rows
     return out
 
 
@@ -694,7 +871,7 @@ class TreasuryTransferSplit:
 def _booking_prepaid_credit_for_charges(
     db: Session, rows: list[RoomCharge]
 ) -> tuple[int | None, Decimal]:
-    """رصيد الزبون من دفع زائد على الحجز المرتبط بالغرفة."""
+    """رصيد الزبون من دفع زائد على الحجز المرتبط بالشقة."""
     booking_id = None
     for rc in rows:
         if rc.booking_id:
@@ -1032,10 +1209,10 @@ def settle_room(
     payment_method_id: int,
     user_id: int | None,
 ) -> list[RoomCharge]:
-    """يسوّي كل الفواتير المفتوحة على غرفة دفعة واحدة."""
+    """يسوّي كل الفواتير المفتوحة على شقة دفعة واحدة."""
     open_ids = [rc.id for rc in open_charges_for_room(db, room_id)]
     if not open_ids:
-        raise HotelError("لا توجد فواتير مفتوحة على هذه الغرفة.")
+        raise HotelError("لا توجد فواتير مفتوحة على هذه الشقة.")
     return settle_charges(
         db,
         charge_ids=open_ids,
@@ -1085,7 +1262,7 @@ def link_open_charges_to_booking(
     booking_id: int,
     charge_ids: Iterable[int] | None = None,
 ) -> int:
-    """يربط فواتير مفتوحة على الشقة بحجز (للتسوية كدين على النزيل)."""
+    """يربط فواتير مفتوحة على الشقة بحجز (للتسوية كمستحق على النزيل)."""
     from modules.hotel.booking_models import BookingStatus
     from modules.hotel.booking_service import get_booking
 
@@ -1109,7 +1286,20 @@ def link_open_charges_to_booking(
 
     guest = (booking.guest_name or "").strip() or None
     n = 0
+    skipped_date = 0
+    skipped_detached = 0
+    from modules.hotel.room_charge_admin import (
+        charge_in_stay_window,
+        room_charge_was_explicitly_detached,
+    )
+
     for rc in open_rows:
+        if room_charge_was_explicitly_detached(rc):
+            skipped_detached += 1
+            continue
+        if not charge_in_stay_window(rc, booking):
+            skipped_date += 1
+            continue
         rc.booking_id = int(booking.id)
         if not (rc.guest_name_snapshot or "").strip() and guest:
             rc.guest_name_snapshot = guest
@@ -1118,6 +1308,16 @@ def link_open_charges_to_booking(
             sale.booking_id = int(booking.id)
         n += 1
     db.flush()
+    if n <= 0:
+        if skipped_detached and not skipped_date:
+            raise HotelError(
+                "الفواتير المحددة مفصولة عن الحجز مسبقاً ولا يمكن إعادة ربطها تلقائياً."
+            )
+        if skipped_date:
+            raise HotelError(
+                "لا يمكن الربط: تواريخ الفواتير خارج فترة إقامة الحجز الحالي."
+            )
+        raise HotelError("لا توجد فواتير صالحة للربط بهذا الحجز.")
     try:
         from modules.hotel.booking_service import _recalc_payment_status
 
@@ -1310,9 +1510,13 @@ def _collect_settle_dues(
                 "استخدم زر «تسوية» العادي لوجبات النزيل."
             )
         if hotel_breakfast_only is False and is_bf:
+            continue
+        from modules.hotel.laundry_service import sale_is_hotel_laundry
+
+        if sale_is_hotel_laundry(db, sale):
             raise HotelError(
-                f"الفاتورة #{sale.id} إفطار مشمول — "
-                "استخدم زر «تسوية إفطار (تكلفة فندق)» حتى لا تُضاف على حساب النزيل."
+                f"الفاتورة #{sale.id} مغسلة — تُسجَّل على حساب الشقة/الحجز فقط "
+                "وليست ضمن تسوية المطعم."
             )
         booking_id = _resolve_booking_id_for_charge(db, rc)
         if booking_id is None:
@@ -1337,7 +1541,7 @@ def settle_charges_to_room_account(
     from_payment_method_id: int | None = None,
     transfers: list[TreasuryTransferSplit] | None = None,
 ) -> list[RoomCharge]:
-    """تسوية فندق→مطعم لوجبات النزيل (تُحصَّل لاحقاً من حساب الغرفة)."""
+    """تسوية فندق→مطعم لوجبات النزيل (تُحصَّل لاحقاً من حساب الشقة)."""
     return _settle_charges_hotel_to_restaurant(
         db,
         charge_ids=charge_ids,
@@ -1412,9 +1616,9 @@ def _normalize_settle_transfers(
             )
     elif from_payment_method_id:
         src = db.get(PaymentMethod, int(from_payment_method_id))
-        if src is None or not is_settle_source_wallet(src, allow_main=True):
+        if src is None or not is_settle_source_wallet(src):
             raise HotelError(
-                "اختر خزينة فندق أو الخزينة الرئيسية (كاش أو مصرف) كمصدر للتحويل."
+                "اختر خزينة الفندق الرئيسية (كاش أو مصرف) كمصدر للتحويل."
             )
         kind = (
             src.kind
@@ -1462,12 +1666,14 @@ def _normalize_settle_transfers(
     for r in rows:
         from_pm = db.get(PaymentMethod, r.from_payment_method_id)
         to_pm = db.get(PaymentMethod, r.to_payment_method_id)
-        if from_pm is None or not is_settle_source_wallet(from_pm, allow_main=True):
+        if from_pm is None or not is_settle_source_wallet(from_pm):
             raise HotelError(
-                "مصدر التحويل يجب أن يكون خزينة فندق أو الخزينة الرئيسية."
+                "مصدر التحويل يجب أن يكون خزينة الفندق الرئيسية (كاش أو مصرف) فقط."
             )
         if to_pm is None or not is_restaurant_settle_wallet(to_pm):
-            raise HotelError("وجهة التحويل يجب أن تكون خزينة مطعم.")
+            raise HotelError(
+                "وجهة التحويل يجب أن تكون خزينة المطعم الرئيسية (كاش أو مصرف) فقط."
+            )
         if require_operation_ref and not (r.bank_ref or "").strip():
             raise HotelError(
                 "أدخل رقم المرجع من حساب توا بعد تنفيذ التحويل خارج النظام، "
@@ -1505,7 +1711,7 @@ def _settle_charges_hotel_to_restaurant(
 ) -> list[RoomCharge]:
     """تحويل خزينة (قد يُقسَّم) + إقفال فاتورة مطعم + قيد على الحجز.
 
-    إقفال فاتورة المطعم بالمقاصة ≠ سداد من النزيل — الدين يبقى على الحجز
+    إقفال فاتورة المطعم بالمقاصة ≠ سداد من النزيل — المستحق يبقى على الحجز
     عندما ``charged_to_guest=True``.
     """
     from modules.payments.service import PaymentsError

@@ -34,11 +34,13 @@ class UserViewScope(str, Enum):
 
 HOTEL_STAFF_ROLE_NAME_AR = "موظف فندق"
 RESTAURANT_STAFF_ROLE_NAME_AR = "موظف مطعم"
+LAUNDRY_STAFF_ROLE_NAME_AR = "موظف مغسلة"
 # أدوار تُعامل كفندق فقط حتى لو view_scope قديم = both
 _HOTEL_ONLY_ROLE_NAMES = frozenset(
     {
         HOTEL_STAFF_ROLE_NAME_AR,
         HOTEL_BOOKINGS_ONLY_ROLE_NAME_AR,
+        LAUNDRY_STAFF_ROLE_NAME_AR,
         "استقبال الفندق",
         "موظف استقبال",
     }
@@ -64,6 +66,8 @@ _HOTEL_SCOPE_PERMISSIONS = frozenset(
         "hotel:rooms:manage",
         "hotel:housekeeping",
         "hotel:finance:close_day",
+        "laundry:pos",
+        "laundry:manage",
     }
 )
 
@@ -273,30 +277,66 @@ def resolve_finance_domain(
     return None
 
 
+def _parse_business_domain(
+    value: BusinessDomain | str | None,
+) -> BusinessDomain | None:
+    if value is None:
+        return None
+    if isinstance(value, BusinessDomain):
+        return value
+    if isinstance(value, str):
+        try:
+            return BusinessDomain(value.strip().lower())
+        except ValueError:
+            return None
+    if hasattr(value, "value"):
+        try:
+            return BusinessDomain(str(value.value).strip().lower())
+        except ValueError:
+            return None
+    return None
+
+
+def cross_domain_bridge_pm_names() -> frozenset[str]:
+    """حسابات مشتركة مسموح ظهورها في الوضعين — جسر التسوية + المالك + ذمم المورد."""
+    from modules.payments.models import (
+        OWNER_EQUITY_PM_NAMES,
+        ROOM_SETTLE_CLEARING_PM_NAME,
+        SUPPLIER_CREDIT_PM_NAME,
+    )
+
+    return frozenset(
+        {
+            ROOM_SETTLE_CLEARING_PM_NAME,
+            SUPPLIER_CREDIT_PM_NAME,
+            *OWNER_EQUITY_PM_NAMES,
+        }
+    )
+
+
 def payment_method_visible_for_domain(
     pm_domain: BusinessDomain | str | None,
     *,
     filter_domain: BusinessDomain | None,
+    pm_name: str | None = None,
 ) -> bool:
+    """ظهور أسلوب الدفع في وضع العمل.
+
+    الحسابات التشغيلية المشتركة (كاشير «كاش/توا»…) تُخفى.
+    يُستثنى فقط جسر تسوية الوجبات/الإفطار + حساب المالك + ذمم المورد.
+    """
     if filter_domain is None:
         return True
-    if pm_domain is None:
+    dom = _parse_business_domain(pm_domain)
+    if dom is None:
+        # مجال غير معروف: لا يُعرض في وضع مقيّد
+        return False
+    if dom == filter_domain:
         return True
-    if isinstance(pm_domain, BusinessDomain):
-        dom = pm_domain
-    elif isinstance(pm_domain, str):
-        try:
-            dom = BusinessDomain(pm_domain.strip().lower())
-        except ValueError:
-            return True
-    elif hasattr(pm_domain, "value"):
-        try:
-            dom = BusinessDomain(str(pm_domain.value).strip().lower())
-        except ValueError:
-            return True
-    else:
-        return True
-    return dom in (BusinessDomain.SHARED, filter_domain)
+    if dom == BusinessDomain.SHARED:
+        name = (pm_name or "").strip()
+        return bool(name) and name in cross_domain_bridge_pm_names()
+    return False
 
 
 def domain_record_visible(
@@ -304,8 +344,16 @@ def domain_record_visible(
     *,
     filter_domain: BusinessDomain | None,
 ) -> bool:
-    """هل السجل (تكلفة شهرية، حساب…) يظهر في مجال العمل الحالي؟"""
-    return payment_method_visible_for_domain(record_domain, filter_domain=filter_domain)
+    """هل السجل (تكلفة شهرية، حساب GL…) يظهر في مجال العمل الحالي؟
+
+    السجلات المشتركة تبقى ظاهرة للهيكل المحاسبي؛ الفصل التشغيلي على أساليب الدفع.
+    """
+    if filter_domain is None:
+        return True
+    dom = _parse_business_domain(record_domain)
+    if dom is None:
+        return True
+    return dom in (BusinessDomain.SHARED, filter_domain)
 
 
 def assert_payment_method_for_domain(
@@ -321,7 +369,11 @@ def assert_payment_method_for_domain(
             dom = BusinessDomain(dom)
         except ValueError:
             dom = BusinessDomain.SHARED
-    if not payment_method_visible_for_domain(dom, filter_domain=filter_domain):
+    if not payment_method_visible_for_domain(
+        dom,
+        filter_domain=filter_domain,
+        pm_name=getattr(pm, "name_ar", None),
+    ):
         raise PaymentsError(
             f"حساب «{getattr(pm, 'name_ar', '')}» لا يخص {domain_label(filter_domain)}."
         )

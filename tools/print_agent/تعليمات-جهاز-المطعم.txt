@@ -1,0 +1,116 @@
+================================================================================
+تعليمات جهاز المطعم — من تثبيت Python حتى تشغيل الطباعة الأونلاين
+السيرفر: https://baytak.baytak.ly/
+المسار: C:\Users\ATHEER\Desktop\pos2\tools\print_agent
+================================================================================
+
+مهم جداً على هذا الجهاز:
+يوجد بايثون تابع لبرنامج ZKBioTime في:
+  C:\ZKBioTime\Python311\
+هذا البايثون تالف لعمل .venv ويسبب الخطأ:
+  AssertionError: SRE module mismatch
+لذلك لا تستخدم الأمر: py -3
+استخدم مسار Python 3.12 الرسمي مباشرة كما في الخطوات أدناه.
+
+================================================================================
+الخطوة 1 — تنزيل وتثبيت Python 3.12.10
+================================================================================
+لا تستخدم 3.12.16 (ليس له مثبت ويندوز).
+
+حمّل:
+  https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe
+
+عند التثبيت:
+  [x] Add python.exe to PATH
+  ثم Install Now
+  ثم أعد تشغيل الجهاز
+
+المسار الشائع بعد التثبيت (جرّب الاثنين):
+  C:\Users\ATHEER\AppData\Local\Programs\Python\Python312\python.exe
+  C:\Program Files\Python312\python.exe
+
+للتحقق في CMD:
+  dir "%LocalAppData%\Programs\Python\Python312\python.exe"
+  dir "C:\Program Files\Python312\python.exe"
+
+================================================================================
+الخطوة 2 — إنشاء .venv مع تعطيل تداخل ZKBioTime (مهم جداً)
+================================================================================
+حتى لو python --version يقول 3.12.10، جهاز المطعم عنده متغيرات
+PYTHONHOME / PYTHONPATH أو PATH تشير إلى:
+  C:\ZKBioTime\Python311\
+وهذا يسبب:
+  AssertionError: SRE module mismatch
+
+أسهل حل: انقر مرتين على الملف:
+  tools\print_agent\fix-venv-no-zkbiotime.bat
+
+أو يدوياً من CMD:
+
+  cd /d C:\Users\ATHEER\Desktop\pos2
+
+  set PYTHONHOME=
+  set PYTHONPATH=
+
+  python -c "import sys; print(sys.executable); print(sys.version)"
+
+يجب أن يطبع مساراً فيه Python312 وليس ZKBioTime.
+
+ثم:
+
+  if exist .venv rd /s /q .venv
+  python -m venv .venv
+  .venv\Scripts\python.exe -m pip install --upgrade pip
+  .venv\Scripts\python.exe -m pip install -r tools\print_agent\requirements.txt
+
+إذا استمر الخطأ:
+
+  set PYTHONHOME=
+  set PYTHONPATH=
+  "%LocalAppData%\Programs\Python\Python312\python.exe" -m venv .venv
+
+================================================================================
+الخطوة 3 — تشغيل الوكيل الأونلاين
+================================================================================
+استخدم فقط:
+  C:\Users\ATHEER\Desktop\pos2\tools\print_agent\start-print-agent-online.bat
+
+لا تستخدم:
+  start-print-agent.bat
+(يشير لمحلي 127.0.0.1 ويسبب WinError 10061)
+
+اترك النافذة مفتوحة.
+المطلوب:
+  السيرفر: https://baytak.baytak.ly/
+  متصل — بانتظار مهام طباعة
+
+================================================================================
+الخطوة 4 — الطابعات في ويندوز
+================================================================================
+POS-80              → معجنات + فاتورة
+Xprinter XP-80      → مشويات
+
+config_online.json مضبوط على هذه الأسماء.
+
+================================================================================
+الخطوة 5 — اختبار
+================================================================================
+من الموقع: https://baytak.baytak.ly/
+أرسل للتجهيز طلباً فيه معجنات + مشويات.
+
+================================================================================
+حل سريع لخطأ SRE module mismatch
+================================================================================
+السبب: py -3 شغّل C:\ZKBioTime\Python311\
+الحل: لا تستخدم py -3. استخدم:
+
+  "%LocalAppData%\Programs\Python\Python312\python.exe" -m venv .venv
+
+إن لم يوجد الملف، أعد تثبيت 3.12.10 مع Add to PATH ثم أعد تشغيل الجهاز.
+
+اختياري لاحقاً (بعد نجاح الوكيل): من إعدادات PATH احذف أو أخّر
+  C:\ZKBioTime\Python311
+حتى لا يتداخل مع أوامر python العامة.
+
+آخر تحديث: تشرين الثاني 2026
+================================================================================

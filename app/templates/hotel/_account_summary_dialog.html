@@ -1,0 +1,173 @@
+{# نافذة ملخص حساب الشقة للاستقبال — إقامة / مطعم / مغسلة / مخالفات / مدفوع / متبقي #}
+{% set _dlg_acc = guest_account if guest_account is defined and guest_account else none %}
+{% set _dlg_csg = checkout_service_groups|default({'laundry': [], 'violations': [], 'other': []}) %}
+{% set _dlg_due = (_dlg_acc.amount_due if _dlg_acc else 0)|float %}
+{% set _dlg_credit = (_dlg_acc.amount_credit if _dlg_acc else 0)|float %}
+{% set _dlg_paid = (_dlg_acc.total_paid if _dlg_acc else 0)|float %}
+{% set _dlg_total = (_dlg_acc.total_charges if _dlg_acc else (booking.accommodation_total or 0))|float %}
+{% set _dlg_stay = (booking.accommodation_total or 0)|float %}
+{% set _dlg_rate = (booking.nightly_rate or 0)|float %}
+{% set _dlg_gw = 0 %}
+{% if customer_balance is defined and customer_balance and booking.customer_id %}
+  {% set _dlg_gw = (customer_balance.spendable if customer_balance.spendable is defined else customer_balance.wallet_credit)|float %}
+{% endif %}
+{% set _dlg_cw = (company_wallet_balance|default(0))|float %}
+{% set _dlg_company_due = (party_accounts.company.due|default(0) if party_accounts is defined and party_accounts and party_accounts.has_company else 0)|float %}
+
+<dialog id="account-summary-dialog" class="account-summary-dialog" aria-labelledby="account-summary-title">
+  <div class="account-summary-dialog__inner">
+    <header class="account-summary-dialog__head">
+      <div>
+        <h2 id="account-summary-title" style="margin:0;font-size:1.15rem">ملخص حساب الشقة</h2>
+        <p class="muted" style="margin:0.25rem 0 0;font-size:0.84rem">
+          {% if booking.room %}#{{ booking.room.number }} · {% endif %}
+          {{ booking.display_name or booking.guest_name or booking.company_name or '—' }}
+          · <span dir="ltr">{{ booking.reference }}</span>
+        </p>
+      </div>
+      <button type="button" class="btn account-summary-dialog__close" id="account-summary-close" aria-label="إغلاق">✕</button>
+    </header>
+
+    <div class="account-summary-dialog__kpis">
+      <div class="account-summary-kpi">
+        <span class="account-summary-kpi__lbl">سعر الشقة / الليلة</span>
+        <span class="account-summary-kpi__val" dir="ltr">{{ '%.3f'|format(_dlg_rate) }}</span>
+      </div>
+      <div class="account-summary-kpi">
+        <span class="account-summary-kpi__lbl">إجمالي الإقامة</span>
+        <span class="account-summary-kpi__val" dir="ltr">{{ '%.3f'|format(_dlg_stay) }}</span>
+        <span class="account-summary-kpi__hint">{{ booking.nights }} ليلة</span>
+      </div>
+      <div class="account-summary-kpi account-summary-kpi--accent">
+        <span class="account-summary-kpi__lbl">الإجمالي الكلي</span>
+        <span class="account-summary-kpi__val" dir="ltr">{{ '%.3f'|format(_dlg_total) }}</span>
+        <span class="account-summary-kpi__hint">إقامة + مطعم + مغسلة + مخالفات</span>
+      </div>
+      <div class="account-summary-kpi">
+        <span class="account-summary-kpi__lbl">إجمالي المدفوع</span>
+        <span class="account-summary-kpi__val account-summary-kpi__val--ok" dir="ltr">{{ '%.3f'|format(_dlg_paid) }}</span>
+      </div>
+      <div class="account-summary-kpi {% if _dlg_due > 0.0005 %}account-summary-kpi--debt{% elif _dlg_credit > 0.0005 %}account-summary-kpi--credit{% else %}account-summary-kpi--ok{% endif %}">
+        <span class="account-summary-kpi__lbl">
+          {% if _dlg_due > 0.0005 %}المتبقي الكلي (دفعة واحدة)
+          {% elif _dlg_credit > 0.0005 %}فائض / رصيد للنزيل
+          {% else %}حالة الحساب{% endif %}
+        </span>
+        <span class="account-summary-kpi__val {% if _dlg_due > 0.0005 %}account-summary-kpi__val--debt{% else %}account-summary-kpi__val--ok{% endif %}" dir="ltr">
+          {% if _dlg_due > 0.0005 %}{{ '%.3f'|format(_dlg_due) }}
+          {% elif _dlg_credit > 0.0005 %}{{ '%.3f'|format(_dlg_credit) }}
+          {% else %}مسدد بالكامل{% endif %}
+        </span>
+      </div>
+    </div>
+
+    <div class="account-summary-dialog__body">
+      <section class="account-summary-section">
+        <h3>الإقامة</h3>
+        <table>
+          <tr><td>من → إلى</td><td dir="ltr" style="text-align:left">{{ booking.check_in }} → {{ booking.check_out }}</td></tr>
+          <tr><td>الليالي × سعر الليلة</td><td dir="ltr" style="text-align:left">{{ booking.nights }} × {{ '%.3f'|format(_dlg_rate) }}</td></tr>
+          <tr><th>إجمالي الإقامة</th><th style="text-align:left" dir="ltr">{{ '%.3f'|format(_dlg_stay) }} د.ل</th></tr>
+        </table>
+      </section>
+
+      <section class="account-summary-section">
+        <h3>فواتير المطعم {% if room_charges %}({{ room_charges|length }}){% endif %}</h3>
+        {% if room_charges %}
+        <table>
+          <thead><tr><th>فاتورة</th><th>التاريخ</th><th>الإجمالي</th><th>متبقي</th></tr></thead>
+          <tbody>
+            {% for c in room_charges %}
+            <tr>
+              <td><a href="/pos/receipt/{{ c.sale_id }}?back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener">#{{ c.sale_id }}</a></td>
+              <td dir="ltr" style="font-size:0.82rem;white-space:nowrap">{{ pos_format_dt(c.created_at, '%Y-%m-%d %H:%M') if c.created_at else '—' }}</td>
+              <td dir="ltr">{{ '%.3f'|format(charge_totals.get(c.id, 0)|float) }}</td>
+              <td dir="ltr" {% if charge_due.get(c.id, 0)|float > 0.0005 %}style="color:#b91c1c;font-weight:700"{% endif %}>{{ '%.3f'|format(charge_due.get(c.id, 0)|float) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="muted" style="margin:0;font-size:0.86rem">لا فواتير مطعم على هذا الحجز.</p>
+        {% endif %}
+      </section>
+
+      <section class="account-summary-section">
+        <h3>المغسلة {% if _dlg_csg.laundry %}({{ _dlg_csg.laundry|length }}){% endif %}</h3>
+        {% if _dlg_csg.laundry %}
+        <table>
+          <thead><tr><th>البند</th><th>الكمية</th><th>الإجمالي</th></tr></thead>
+          <tbody>
+            {% for svc in _dlg_csg.laundry %}
+            <tr>
+              <td>{{ svc.name_ar }}{% if svc.sale_id %} <a href="/pos/receipt/{{ svc.sale_id }}?back=/admin/hotel/bookings/{{ booking.id }}" target="_blank" rel="noopener">#{{ svc.sale_id }}</a>{% endif %}</td>
+              <td dir="ltr">{{ svc.quantity }}</td>
+              <td dir="ltr">{{ '%.3f'|format((svc.line_total or 0)|float) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="muted" style="margin:0;font-size:0.86rem">لا طلبات مغسلة.</p>
+        {% endif %}
+      </section>
+
+      <section class="account-summary-section">
+        <h3>مخالفات / تلف / فقدان {% if _dlg_csg.violations %}({{ _dlg_csg.violations|length }}){% endif %}</h3>
+        {% if _dlg_csg.violations %}
+        <table>
+          <thead><tr><th>الوصف</th><th>المبلغ</th><th>ملاحظة</th></tr></thead>
+          <tbody>
+            {% for svc in _dlg_csg.violations %}
+            <tr>
+              <td>{{ svc.name_ar }}</td>
+              <td dir="ltr" style="color:#b91c1c;font-weight:800">{{ '%.3f'|format((svc.line_total or 0)|float) }}</td>
+              <td class="muted" style="font-size:0.82rem">{{ svc.notes or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="muted" style="margin:0;font-size:0.86rem">لا مخالفات مسجّلة.</p>
+        {% endif %}
+      </section>
+
+      {% if _dlg_csg.other %}
+      <section class="account-summary-section">
+        <h3>خدمات أخرى ({{ _dlg_csg.other|length }})</h3>
+        <table>
+          <thead><tr><th>الخدمة</th><th>الإجمالي</th></tr></thead>
+          <tbody>
+            {% for svc in _dlg_csg.other %}
+            <tr>
+              <td>{{ svc.name_ar }}</td>
+              <td dir="ltr">{{ '%.3f'|format((svc.line_total or 0)|float) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+      {% endif %}
+    </div>
+
+    <footer class="account-summary-dialog__actions">
+      {% if _dlg_due > 0.0005 %}
+      <a class="btn btn-primary account-summary-action" href="#create-receipt-voucher" data-account-summary-close
+         style="background:#15803d;border-color:#166534">إيصال قبض — تحصيل المتبقي الكلي ({{ '%.3f'|format(_dlg_due) }} د.ل)</a>
+      {% endif %}
+
+      {% if (_dlg_due > 0.0005 and _dlg_gw > 0.0005) or (_dlg_company_due > 0.0005 and _dlg_cw > 0.0005) %}
+      <p class="muted" style="margin:0;font-size:0.82rem;line-height:1.45;width:100%;text-align:center">
+        إن وُجد رصيد محفظة يُخصم تلقائياً عند فتح الحجز أو تسجيل المغادرة — دون ضغط زر.
+      </p>
+      {% endif %}
+
+      {% if booking.booking_status.value == 'CHECKED_IN' %}
+      <a class="btn btn-primary account-summary-action" href="#checkout-settle" data-account-summary-close
+         style="background:#0f766e;border-color:#0f766e">متابعة لتسجيل المغادرة</a>
+      {% endif %}
+
+      <button type="button" class="btn" id="account-summary-dismiss">إغلاق</button>
+    </footer>
+  </div>
+</dialog>

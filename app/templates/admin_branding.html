@@ -143,9 +143,41 @@
   }
   .preset:hover { transform: scale(1.05); }
   .preset:active { transform: scale(0.96); }
+
+  .brand-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin: 0.75rem 0 1rem;
+    padding: 0.35rem;
+    background: #f1f5f9;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+  }
+  .brand-tabs a {
+    flex: 1;
+    min-width: 7.5rem;
+    text-align: center;
+    padding: 0.55rem 0.75rem;
+    border-radius: 8px;
+    font-weight: 700;
+    font-size: 0.92rem;
+    color: #334155;
+    text-decoration: none;
+    border: 1px solid transparent;
+  }
+  .brand-tabs a:hover { background: #fff; }
+  .brand-tabs a.is-active {
+    background: #fff;
+    color: #0f172a;
+    border-color: #cbd5e1;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
 </style>
 {% endblock %}
 {% block body %}
+{# لا تُعِد تعيين branding_tab بنفس الاسم — في Jinja يُظل المتغير الجديد فارغاً فيُرجع default دائماً إلى restaurant #}
+{% set active_brand_tab = branding_tab if branding_tab is defined and branding_tab else 'restaurant' %}
 <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; margin-bottom:0.4rem">
   <h1 style="margin:0">🎨 الهويّة البصرية</h1>
   <div style="display:flex; gap:0.4rem">
@@ -157,24 +189,30 @@
   </div>
 </div>
 <p class="muted" style="margin-top:0.2rem">
-  هويتان منفصلتان: <strong>المطعم (روف)</strong> و<strong>الفندق (بيتك)</strong>.
-  عند اختيار وضع المطعم يظهر اسم وشعار المطعم، وعند وضع الفندق يظهر اسم وشعار الفندق.
-  الوضع العام للتقارير المجمّعة فقط (من مركز الربح) — واختر أدناه أي شعار يُستخدم عند الطباعة/التصدير منه.
+  كل قسم له تبويب مستقل: <strong>المطعم</strong> و<strong>الفندق</strong> و<strong>المتجر</strong>.
+  فواتير نقطة البيع العادية تستخدم هوية المطعم؛ فواتير المغسلة تستخدم هوية الفندق.
 </p>
 
+<nav class="brand-tabs" aria-label="أقسام الهوية">
+  <a href="/admin/branding?tab=restaurant" class="{% if active_brand_tab == 'restaurant' %}is-active{% endif %}">🍽️ المطعم (روف)</a>
+  <a href="/admin/branding?tab=hotel" class="{% if active_brand_tab == 'hotel' %}is-active{% endif %}">🏨 الفندق (بيتك)</a>
+  <a href="/admin/branding?tab=shop" class="{% if active_brand_tab == 'shop' %}is-active{% endif %}">🛒 المتجر الإلكتروني</a>
+</nav>
+
 {% if shop_saved %}
-<div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0">✓ تم حفظ إعدادات المتجر. تحقّق من الروابط أدناه — إن لم تظهر أعد تشغيل السيرver (<code>start-server.bat</code>).</p></div>
+<div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0">✓ تم حفظ إعدادات المتجر. تحقّق من الروابط أدناه — إن لم تظهر أعد تشغيل السيرفر (<code>start-server.bat</code>).</p></div>
 {% endif %}
-{% if saved %}
+{% if saved or hotel_saved %}
 <div class="card" style="border-color:#86efac; background:#f0fdf4"><p style="margin:0">✓ تم الحفظ.</p></div>
 {% endif %}
 {% if error %}
 <div class="card" style="border-color:#fecaca; background:#fef2f2"><p style="margin:0; color:#b91c1c">⚠ {{ error }}</p></div>
 {% endif %}
 
+{% if active_brand_tab == 'restaurant' %}
 <!-- ============== المعاينة المباشرة ============== -->
 <div class="card">
-  <h2 style="margin-top:0">👁️ معاينة مباشرة</h2>
+  <h2 style="margin-top:0">👁️ معاينة مباشرة — المطعم</h2>
   <div class="preview-frame" id="preview-frame"
        style="--pv-bg-from: {{ brand.header_bg_from }};
               --pv-bg-to: {{ brand.header_bg_to }};
@@ -213,7 +251,8 @@
 <div class="card" id="restaurant-branding">
   <h2 style="margin-top:0">🍽️ هوية المطعم (روف)</h2>
   <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem">
-    تظهر في الهيدر عند اختيار وضع <strong>مطعم</strong>، وفي فواتير نقطة البيع.
+    تظهر في فواتير نقطة البيع وفي الهيدر عند وضع <strong>مطعم</strong>.
+    ارفع شعار روف هنا، واضبط اسم المطعم في قسم «اسم المطعم ونصوص الفاتورة» أسفل الصفحة.
   </p>
   <h3 style="margin:0 0 0.5rem;font-size:0.95rem">شعار الواجهة</h3>
   {% if brand.logo_url %}
@@ -273,11 +312,149 @@
   </form>
 </div>
 
+<!-- ============== الألوان ============== -->
+<div class="card">
+  <h2 style="margin-top:0">🎨 الألوان</h2>
+
+  <h3 style="margin-bottom:0.3rem;color:#475569;font-size:0.95rem">قوالب جاهزة (اضغط لتطبيقها فوراً)</h3>
+  <div class="preset-row">
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#2a5240","header_bg_to":"#3d6b52","header_fg":"#ffffff","footer_bg":"#2a5240","footer_fg":"#d4b896","primary_color":"#d4a017","accent_color":"#c9a86c","_shop_use_brand_colors":true}'
+            style="background:linear-gradient(135deg,#2a5240 65%,#d4a017 100%);border-color:#c9a86c"
+            title="أخضر للهيدر والفوتر · ذهبي للأزرار · بيج كرافت للتمييز">روف ROOF</button>
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#0f172a","header_bg_to":"#1e293b","header_fg":"#ffffff","footer_bg":"#0f172a","footer_fg":"#94a3b8","primary_color":"#3b82f6","accent_color":"#8b5cf6"}'
+            style="background:linear-gradient(135deg,#0f172a,#1e293b)">داكن كلاسيكي</button>
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#1e3a8a","header_bg_to":"#2563eb","header_fg":"#ffffff","footer_bg":"#1e3a8a","footer_fg":"#bfdbfe","primary_color":"#2563eb","accent_color":"#0ea5e9"}'
+            style="background:linear-gradient(135deg,#1e3a8a,#2563eb)">أزرق</button>
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#14532d","header_bg_to":"#16a34a","header_fg":"#ffffff","footer_bg":"#14532d","footer_fg":"#bbf7d0","primary_color":"#16a34a","accent_color":"#84cc16"}'
+            style="background:linear-gradient(135deg,#14532d,#16a34a)">أخضر</button>
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#7c2d12","header_bg_to":"#dc2626","header_fg":"#ffffff","footer_bg":"#7c2d12","footer_fg":"#fecaca","primary_color":"#dc2626","accent_color":"#f97316"}'
+            style="background:linear-gradient(135deg,#7c2d12,#dc2626)">أحمر دافئ</button>
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#581c87","header_bg_to":"#9333ea","header_fg":"#ffffff","footer_bg":"#581c87","footer_fg":"#e9d5ff","primary_color":"#9333ea","accent_color":"#ec4899"}'
+            style="background:linear-gradient(135deg,#581c87,#9333ea)">بنفسجي</button>
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#92400e","header_bg_to":"#b45309","header_fg":"#ffffff","footer_bg":"#451a03","footer_fg":"#fde68a","primary_color":"#b45309","accent_color":"#d97706"}'
+            style="background:linear-gradient(135deg,#92400e,#b45309)">ذهبي/فندقي</button>
+    <button type="button" class="preset"
+            data-preset='{"header_bg_from":"#0c4a6e","header_bg_to":"#0891b2","header_fg":"#ffffff","footer_bg":"#0c4a6e","footer_fg":"#a5f3fc","primary_color":"#0891b2","accent_color":"#06b6d4"}'
+            style="background:linear-gradient(135deg,#0c4a6e,#0891b2)">سماوي</button>
+  </div>
+  <p class="muted" style="margin:0 0 0.85rem;font-size:0.82rem">
+    قالب <strong>روف ROOF</strong>: أخضر غامق للهيدر والفوتر، ذهبي للأزرار والإجراءات، بيج كرافت للتمييز وخلفية المتجر.
+    بعد الاختيار اضغط «حفظ الهوية» ثم «حفظ إعدادات المتجر» إن لزم.
+  </p>
+
+  <form method="post" action="/admin/branding/save" id="branding-form">
+    <div class="brand-grid">
+      <!-- العمود الأول -->
+      <div>
+        <h3 style="margin-bottom:0.4rem;color:#475569">شريط الترويسة (Header)</h3>
+        <div class="color-row">
+          <label>خلفية (يسار)</label>
+          <input type="color" data-pair="header_bg_from" value="{{ brand.header_bg_from }}" />
+          <input type="text" name="header_bg_from" data-pair-text="header_bg_from" value="{{ brand.header_bg_from }}" />
+        </div>
+        <div class="color-row">
+          <label>خلفية (يمين)</label>
+          <input type="color" data-pair="header_bg_to" value="{{ brand.header_bg_to }}" />
+          <input type="text" name="header_bg_to" data-pair-text="header_bg_to" value="{{ brand.header_bg_to }}" />
+        </div>
+        <div class="color-row">
+          <label>لون النص</label>
+          <input type="color" data-pair="header_fg" value="{{ brand.header_fg }}" />
+          <input type="text" name="header_fg" data-pair-text="header_fg" value="{{ brand.header_fg }}" />
+        </div>
+
+        <h3 style="margin:1rem 0 0.4rem;color:#475569">الأزرار والروابط</h3>
+        <div class="color-row">
+          <label>اللون الأساسي</label>
+          <input type="color" data-pair="primary_color" value="{{ brand.primary_color }}" />
+          <input type="text" name="primary_color" data-pair-text="primary_color" value="{{ brand.primary_color }}" />
+        </div>
+        <div class="color-row">
+          <label>لون التمييز</label>
+          <input type="color" data-pair="accent_color" value="{{ brand.accent_color }}" />
+          <input type="text" name="accent_color" data-pair-text="accent_color" value="{{ brand.accent_color }}" />
+        </div>
+      </div>
+
+      <!-- العمود الثاني -->
+      <div>
+        <h3 style="margin-bottom:0.4rem;color:#475569">الفوتر (Footer)</h3>
+        <div class="color-row">
+          <label>الخلفية</label>
+          <input type="color" data-pair="footer_bg" value="{{ brand.footer_bg }}" />
+          <input type="text" name="footer_bg" data-pair-text="footer_bg" value="{{ brand.footer_bg }}" />
+        </div>
+        <div class="color-row">
+          <label>لون النص</label>
+          <input type="color" data-pair="footer_fg" value="{{ brand.footer_fg }}" />
+          <input type="text" name="footer_fg" data-pair-text="footer_fg" value="{{ brand.footer_fg }}" />
+        </div>
+
+        <h3 style="margin:1rem 0 0.4rem;color:#475569">خيارات العرض</h3>
+        <label style="display:flex;align-items:center;gap:0.4rem;margin-bottom:0.3rem">
+          <input type="checkbox" name="show_logo_in_header"
+                 {% if brand.show_logo_in_header %}checked{% endif %}
+                 id="show_logo_chk" />
+          عرض الشعار في الهيدر (إن وُجد)
+        </label>
+        <label style="display:flex;align-items:center;gap:0.4rem">
+          <input type="checkbox" name="show_name_in_header"
+                 {% if brand.show_name_in_header %}checked{% endif %}
+                 id="show_name_chk" />
+          عرض اسم المتجر بجانب الشعار
+        </label>
+      </div>
+    </div>
+
+    <div style="margin-top:1rem;border-top:1px solid var(--border);padding-top:1rem">
+      <h3 style="margin:0 0 0.6rem;color:#475569">اسم المطعم ونصوص الفاتورة</h3>
+      <p class="muted" style="margin:0 0 0.8rem;font-size:0.85rem">
+        يظهر اسم المطعم وشعاره على فواتير نقطة البيع العادية (وليس على فواتير المغسلة).
+      </p>
+      <div class="text-stack">
+        <div class="text-field">
+          <label for="pos_label">اسم المطعم على الفاتورة (روف)</label>
+          <input id="pos_label" class="input" type="text" name="pos_label" value="{{ brand.pos_label }}" maxlength="80" placeholder="مثلاً: مطعم ومقهى روف" />
+        </div>
+        <div class="text-field">
+          <label for="header_tagline">النص الصغير تحت اسم المطعم</label>
+          <input id="header_tagline" class="input" type="text" name="header_tagline" value="{{ brand.header_tagline }}" maxlength="120" placeholder="مثلاً: مطعم ومقهى" />
+        </div>
+        <div class="text-field">
+          <label for="footer_tagline">وصف الفوتر</label>
+          <textarea id="footer_tagline" class="input" name="footer_tagline" rows="3" maxlength="400" placeholder="نص وصفي يظهر أسفل الموقع">{{ brand.footer_tagline }}</textarea>
+        </div>
+        <div class="text-field">
+          <label for="receipt_title">عنوان فاتورة المطعم المطبوعة</label>
+          <input id="receipt_title" class="input" type="text" name="receipt_title" value="{{ brand.receipt_title }}" maxlength="120" placeholder="مثلاً: فاتورة مطعم" />
+        </div>
+        <div class="text-field">
+          <label for="receipt_footer_text">عبارة أسفل فاتورة المطعم</label>
+          <input id="receipt_footer_text" class="input" type="text" name="receipt_footer_text" value="{{ brand.receipt_footer_text }}" maxlength="240" placeholder="مثلاً: نتشرّف بزيارتكم مرة أخرى" />
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:1rem;display:flex;gap:0.4rem">
+      <button class="btn btn-primary" type="submit">💾 حفظ الهويّة</button>
+      <a class="btn" href="/admin/branding?tab=restaurant">إلغاء</a>
+    </div>
+  </form>
+</div>
+
+{% elif active_brand_tab == 'hotel' %}
 <!-- ============== هوية الفندق ============== -->
 <div class="card" id="hotel-branding">
   <h2 style="margin-top:0">🏨 هوية الفندق (بيتك للشقق الفندقية)</h2>
   <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem">
-    تظهر في الهيدر عند اختيار وضع <strong>فندق</strong>.
+    تظهر في وضع <strong>فندق</strong> وفي <strong>فواتير المغسلة</strong> ومستندات الشقق.
   </p>
   <h3 style="margin:0 0 0.5rem;font-size:0.95rem">شعار الواجهة</h3>
   {% if brand.hotel_logo_url %}
@@ -331,7 +508,76 @@
   </form>
 </div>
 
-<!-- ============== صفحة المتجر /shop ============== -->
+<div class="card">
+  <h2 style="margin-top:0">اسم الفندق والشعارات النصية</h2>
+  <form method="post" action="/admin/branding/save-hotel" id="hotel-branding-form">
+    <div class="text-stack">
+      <div class="text-field">
+        <label for="hotel_name">اسم الفندق (بيتك)</label>
+        <input id="hotel_name" class="input" type="text" name="hotel_name" value="{{ brand.hotel_name }}" maxlength="80" placeholder="بيتك للشقق الفندقية" />
+      </div>
+      <div class="text-field">
+        <label for="hotel_header_tagline">النص الصغير تحت اسم الفندق</label>
+        <input id="hotel_header_tagline" class="input" type="text" name="hotel_header_tagline" value="{{ brand.hotel_header_tagline }}" maxlength="120" placeholder="إدارة الشقق الفندقية" />
+      </div>
+      <div class="text-field">
+        <label>شعار التقارير في الوضع العام (طباعة / تصدير)</label>
+        <div style="display:flex;flex-wrap:wrap;gap:1rem;margin-top:0.35rem">
+          <label style="display:flex;align-items:center;gap:0.35rem;font-weight:500">
+            <input type="radio" name="reports_identity" value="restaurant"
+                   {% if brand.reports_identity != 'hotel' %}checked{% endif %} />
+            شعار واسم المطعم
+          </label>
+          <label style="display:flex;align-items:center;gap:0.35rem;font-weight:500">
+            <input type="radio" name="reports_identity" value="hotel"
+                   {% if brand.reports_identity == 'hotel' %}checked{% endif %} />
+            شعار واسم الفندق
+          </label>
+        </div>
+      </div>
+    </div>
+    <div style="margin-top:1rem">
+      <button class="btn btn-primary" type="submit">💾 حفظ هوية الفندق</button>
+    </div>
+  </form>
+</div>
+
+<div class="card" id="hotel-banners">
+  <h2 style="margin-top:0">🏨 بانرات متجر الشقق</h2>
+  <p class="muted" style="font-size:0.85rem">تظهر أعلى <a href="/suites" target="_blank">/suites</a> — متجر حجز الشقق الأونلاين.</p>
+  {% if hotel_saved %}
+  <p style="color:#16a34a;margin:0 0 0.65rem">تم حفظ بانرات الفندق.</p>
+  {% endif %}
+  <form method="post" action="/admin/branding/save-hotel-banners" class="row" style="gap:0.75rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:1rem">
+    <div>
+      <label>مدة عرض كل بانر (ثانية)</label>
+      <input type="number" name="hotel_banner_interval_seconds" min="3" max="120"
+             value="{{ hotel_banners_admin.interval_seconds }}" style="max-width:8rem" />
+    </div>
+    <button type="submit" class="btn">حفظ المدة</button>
+  </form>
+  {% if hotel_banners_admin.banners %}
+  <div style="display:grid;gap:0.65rem;margin-bottom:1rem">
+    {% for b in hotel_banners_admin.banners %}
+    <div style="display:flex;gap:0.65rem;align-items:center;border:1px solid var(--border);border-radius:10px;padding:0.55rem">
+      <img src="{{ b.image_url }}" alt="" style="width:120px;height:40px;object-fit:cover;border-radius:6px" />
+      <form method="post" action="/admin/branding/delete-hotel-banner/{{ b.id }}" onsubmit="return confirm('حذف؟');">
+        <button type="submit" class="btn" style="color:#b91c1c">حذف</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <form method="post" action="/admin/branding/upload-hotel-banner" enctype="multipart/form-data">
+    <div class="row" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap">
+      <div><label>صورة بانر</label><input type="file" name="banner_image" accept=".jpg,.jpeg,.png,.webp" required /></div>
+      <div style="flex:1;min-width:180px"><label>رابط (اختياري)</label><input name="link_url" dir="ltr" placeholder="/suites/room/1" /></div>
+      <button class="btn btn-primary" type="submit">إضافة بانر فندق</button>
+    </div>
+  </form>
+</div>
+
+{% elif active_brand_tab == 'shop' %}
 <div class="card" id="shop-branding">
   <h2 style="margin-top:0">🛒 صفحة المتجر الإلكتروني</h2>
   <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem">
@@ -339,7 +585,7 @@
     يتطلب صلاحية <strong>تخصيص الهويّة البصرية</strong>.
   </p>
 
-  <div class="preview-frame" id="shop-preview-frame"
+<div class="preview-frame" id="shop-preview-frame"
        style="--pv-bg-from: {{ shop.header_bg_from }};
               --pv-bg-to: {{ shop.header_bg_to }};
               --pv-fg: {{ shop.header_fg }};
@@ -583,207 +829,14 @@
   </form>
 </div>
 
-<div class="card" id="hotel-banners">
-  <h2 style="margin-top:0">🏨 بانرات متجر الشقق</h2>
-  <p class="muted" style="font-size:0.85rem">تظهر أعلى <a href="/suites" target="_blank">/suites</a> — متجر حجز الشقق الأونلاين.</p>
-  {% if hotel_saved %}
-  <p style="color:#16a34a;margin:0 0 0.65rem">تم حفظ بانرات الفندق.</p>
-  {% endif %}
-  <form method="post" action="/admin/branding/save-hotel-banners" class="row" style="gap:0.75rem;align-items:flex-end;flex-wrap:wrap;margin-bottom:1rem">
-    <div>
-      <label>مدة عرض كل بانر (ثانية)</label>
-      <input type="number" name="hotel_banner_interval_seconds" min="3" max="120"
-             value="{{ hotel_banners_admin.interval_seconds }}" style="max-width:8rem" />
-    </div>
-    <button type="submit" class="btn">حفظ المدة</button>
-  </form>
-  {% if hotel_banners_admin.banners %}
-  <div style="display:grid;gap:0.65rem;margin-bottom:1rem">
-    {% for b in hotel_banners_admin.banners %}
-    <div style="display:flex;gap:0.65rem;align-items:center;border:1px solid var(--border);border-radius:10px;padding:0.55rem">
-      <img src="{{ b.image_url }}" alt="" style="width:120px;height:40px;object-fit:cover;border-radius:6px" />
-      <form method="post" action="/admin/branding/delete-hotel-banner/{{ b.id }}" onsubmit="return confirm('حذف؟');">
-        <button type="submit" class="btn" style="color:#b91c1c">حذف</button>
-      </form>
-    </div>
-    {% endfor %}
-  </div>
-  {% endif %}
-  <form method="post" action="/admin/branding/upload-hotel-banner" enctype="multipart/form-data">
-    <div class="row" style="gap:0.5rem;align-items:flex-end;flex-wrap:wrap">
-      <div><label>صورة بانر</label><input type="file" name="banner_image" accept=".jpg,.jpeg,.png,.webp" required /></div>
-      <div style="flex:1;min-width:180px"><label>رابط (اختياري)</label><input name="link_url" dir="ltr" placeholder="/suites/room/1" /></div>
-      <button class="btn btn-primary" type="submit">إضافة بانر فندق</button>
-    </div>
-  </form>
-</div>
-
-<!-- ============== الألوان ============== -->
-<div class="card">
-  <h2 style="margin-top:0">🎨 الألوان</h2>
-
-  <h3 style="margin-bottom:0.3rem;color:#475569;font-size:0.95rem">قوالب جاهزة (اضغط لتطبيقها فوراً)</h3>
-  <div class="preset-row">
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#2a5240","header_bg_to":"#3d6b52","header_fg":"#ffffff","footer_bg":"#2a5240","footer_fg":"#d4b896","primary_color":"#d4a017","accent_color":"#c9a86c","_shop_use_brand_colors":true}'
-            style="background:linear-gradient(135deg,#2a5240 65%,#d4a017 100%);border-color:#c9a86c"
-            title="أخضر للهيدر والفوتر · ذهبي للأزرار · بيج كرافت للتمييز">روف ROOF</button>
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#0f172a","header_bg_to":"#1e293b","header_fg":"#ffffff","footer_bg":"#0f172a","footer_fg":"#94a3b8","primary_color":"#3b82f6","accent_color":"#8b5cf6"}'
-            style="background:linear-gradient(135deg,#0f172a,#1e293b)">داكن كلاسيكي</button>
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#1e3a8a","header_bg_to":"#2563eb","header_fg":"#ffffff","footer_bg":"#1e3a8a","footer_fg":"#bfdbfe","primary_color":"#2563eb","accent_color":"#0ea5e9"}'
-            style="background:linear-gradient(135deg,#1e3a8a,#2563eb)">أزرق</button>
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#14532d","header_bg_to":"#16a34a","header_fg":"#ffffff","footer_bg":"#14532d","footer_fg":"#bbf7d0","primary_color":"#16a34a","accent_color":"#84cc16"}'
-            style="background:linear-gradient(135deg,#14532d,#16a34a)">أخضر</button>
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#7c2d12","header_bg_to":"#dc2626","header_fg":"#ffffff","footer_bg":"#7c2d12","footer_fg":"#fecaca","primary_color":"#dc2626","accent_color":"#f97316"}'
-            style="background:linear-gradient(135deg,#7c2d12,#dc2626)">أحمر دافئ</button>
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#581c87","header_bg_to":"#9333ea","header_fg":"#ffffff","footer_bg":"#581c87","footer_fg":"#e9d5ff","primary_color":"#9333ea","accent_color":"#ec4899"}'
-            style="background:linear-gradient(135deg,#581c87,#9333ea)">بنفسجي</button>
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#92400e","header_bg_to":"#b45309","header_fg":"#ffffff","footer_bg":"#451a03","footer_fg":"#fde68a","primary_color":"#b45309","accent_color":"#d97706"}'
-            style="background:linear-gradient(135deg,#92400e,#b45309)">ذهبي/فندقي</button>
-    <button type="button" class="preset"
-            data-preset='{"header_bg_from":"#0c4a6e","header_bg_to":"#0891b2","header_fg":"#ffffff","footer_bg":"#0c4a6e","footer_fg":"#a5f3fc","primary_color":"#0891b2","accent_color":"#06b6d4"}'
-            style="background:linear-gradient(135deg,#0c4a6e,#0891b2)">سماوي</button>
-  </div>
-  <p class="muted" style="margin:0 0 0.85rem;font-size:0.82rem">
-    قالب <strong>روف ROOF</strong>: أخضر غامق للهيدر والفوتر، ذهبي للأزرار والإجراءات، بيج كرافت للتمييز وخلفية المتجر.
-    بعد الاختيار اضغط «حفظ الهوية» ثم «حفظ إعدادات المتجر» إن لزم.
-  </p>
-
-  <form method="post" action="/admin/branding/save" id="branding-form">
-    <div class="brand-grid">
-      <!-- العمود الأول -->
-      <div>
-        <h3 style="margin-bottom:0.4rem;color:#475569">شريط الترويسة (Header)</h3>
-        <div class="color-row">
-          <label>خلفية (يسار)</label>
-          <input type="color" data-pair="header_bg_from" value="{{ brand.header_bg_from }}" />
-          <input type="text" name="header_bg_from" data-pair-text="header_bg_from" value="{{ brand.header_bg_from }}" />
-        </div>
-        <div class="color-row">
-          <label>خلفية (يمين)</label>
-          <input type="color" data-pair="header_bg_to" value="{{ brand.header_bg_to }}" />
-          <input type="text" name="header_bg_to" data-pair-text="header_bg_to" value="{{ brand.header_bg_to }}" />
-        </div>
-        <div class="color-row">
-          <label>لون النص</label>
-          <input type="color" data-pair="header_fg" value="{{ brand.header_fg }}" />
-          <input type="text" name="header_fg" data-pair-text="header_fg" value="{{ brand.header_fg }}" />
-        </div>
-
-        <h3 style="margin:1rem 0 0.4rem;color:#475569">الأزرار والروابط</h3>
-        <div class="color-row">
-          <label>اللون الأساسي</label>
-          <input type="color" data-pair="primary_color" value="{{ brand.primary_color }}" />
-          <input type="text" name="primary_color" data-pair-text="primary_color" value="{{ brand.primary_color }}" />
-        </div>
-        <div class="color-row">
-          <label>لون التمييز</label>
-          <input type="color" data-pair="accent_color" value="{{ brand.accent_color }}" />
-          <input type="text" name="accent_color" data-pair-text="accent_color" value="{{ brand.accent_color }}" />
-        </div>
-      </div>
-
-      <!-- العمود الثاني -->
-      <div>
-        <h3 style="margin-bottom:0.4rem;color:#475569">الفوتر (Footer)</h3>
-        <div class="color-row">
-          <label>الخلفية</label>
-          <input type="color" data-pair="footer_bg" value="{{ brand.footer_bg }}" />
-          <input type="text" name="footer_bg" data-pair-text="footer_bg" value="{{ brand.footer_bg }}" />
-        </div>
-        <div class="color-row">
-          <label>لون النص</label>
-          <input type="color" data-pair="footer_fg" value="{{ brand.footer_fg }}" />
-          <input type="text" name="footer_fg" data-pair-text="footer_fg" value="{{ brand.footer_fg }}" />
-        </div>
-
-        <h3 style="margin:1rem 0 0.4rem;color:#475569">خيارات العرض</h3>
-        <label style="display:flex;align-items:center;gap:0.4rem;margin-bottom:0.3rem">
-          <input type="checkbox" name="show_logo_in_header"
-                 {% if brand.show_logo_in_header %}checked{% endif %}
-                 id="show_logo_chk" />
-          عرض الشعار في الهيدر (إن وُجد)
-        </label>
-        <label style="display:flex;align-items:center;gap:0.4rem">
-          <input type="checkbox" name="show_name_in_header"
-                 {% if brand.show_name_in_header %}checked{% endif %}
-                 id="show_name_chk" />
-          عرض اسم المتجر بجانب الشعار
-        </label>
-      </div>
-    </div>
-
-    <div style="margin-top:1rem;border-top:1px solid var(--border);padding-top:1rem">
-      <h3 style="margin:0 0 0.6rem;color:#475569">أسماء الهويات والنصوص</h3>
-      <p class="muted" style="margin:0 0 0.8rem;font-size:0.85rem">
-        اسم المطعم يظهر في وضع المطعم، واسم الفندق في وضع الفندق.
-        اختر أيضاً أي هوية تُستخدم عند طباعة أو تصدير التقارير من الوضع العام.
-      </p>
-      <div class="text-stack">
-        <div class="text-field">
-          <label for="pos_label">اسم المطعم (روف)</label>
-          <input id="pos_label" class="input" type="text" name="pos_label" value="{{ brand.pos_label }}" maxlength="80" placeholder="مثلاً: مطعم روف" />
-        </div>
-        <div class="text-field">
-          <label for="header_tagline">النص الصغير تحت اسم المطعم</label>
-          <input id="header_tagline" class="input" type="text" name="header_tagline" value="{{ brand.header_tagline }}" maxlength="120" placeholder="مثلاً: مطعم ومقهى" />
-        </div>
-        <div class="text-field">
-          <label for="hotel_name">اسم الفندق (بيتك)</label>
-          <input id="hotel_name" class="input" type="text" name="hotel_name" value="{{ brand.hotel_name }}" maxlength="80" placeholder="بيتك للشقق الفندقية" />
-        </div>
-        <div class="text-field">
-          <label for="hotel_header_tagline">النص الصغير تحت اسم الفندق</label>
-          <input id="hotel_header_tagline" class="input" type="text" name="hotel_header_tagline" value="{{ brand.hotel_header_tagline }}" maxlength="120" placeholder="إدارة الشقق الفندقية" />
-        </div>
-        <div class="text-field">
-          <label>شعار التقارير في الوضع العام (طباعة / تصدير)</label>
-          <div style="display:flex;flex-wrap:wrap;gap:1rem;margin-top:0.35rem">
-            <label style="display:flex;align-items:center;gap:0.35rem;font-weight:500">
-              <input type="radio" name="reports_identity" value="restaurant"
-                     {% if brand.reports_identity != 'hotel' %}checked{% endif %} />
-              شعار واسم المطعم
-            </label>
-            <label style="display:flex;align-items:center;gap:0.35rem;font-weight:500">
-              <input type="radio" name="reports_identity" value="hotel"
-                     {% if brand.reports_identity == 'hotel' %}checked{% endif %} />
-              شعار واسم الفندق
-            </label>
-          </div>
-        </div>
-        <div class="text-field">
-          <label for="footer_tagline">وصف الفوتر</label>
-          <textarea id="footer_tagline" class="input" name="footer_tagline" rows="3" maxlength="400" placeholder="نص وصفي يظهر أسفل الموقع">{{ brand.footer_tagline }}</textarea>
-        </div>
-        <div class="text-field">
-          <label for="receipt_title">عنوان فاتورة المطعم المطبوعة</label>
-          <input id="receipt_title" class="input" type="text" name="receipt_title" value="{{ brand.receipt_title }}" maxlength="120" placeholder="مثلاً: فاتورة مطعم" />
-        </div>
-        <div class="text-field">
-          <label for="receipt_footer_text">عبارة أسفل فاتورة المطعم</label>
-          <input id="receipt_footer_text" class="input" type="text" name="receipt_footer_text" value="{{ brand.receipt_footer_text }}" maxlength="240" placeholder="مثلاً: نتشرّف بزيارتكم مرة أخرى" />
-        </div>
-      </div>
-    </div>
-
-    <div style="margin-top:1rem;display:flex;gap:0.4rem">
-      <button class="btn btn-primary" type="submit">💾 حفظ الهويّة</button>
-      <a class="btn" href="/admin/branding">إلغاء</a>
-    </div>
-  </form>
-</div>
+{% endif %}
 
 <script>
 (function () {
   const frame = document.getElementById("preview-frame");
 
   function setVar(name, val) {
+    if (!frame) return;
     frame.style.setProperty(name, val);
   }
 

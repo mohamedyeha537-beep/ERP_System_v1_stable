@@ -124,9 +124,9 @@
       <div class="receipt-actions no-print" style="margin-top:0.35rem;flex-wrap:wrap;align-items:center;gap:0.5rem">
         <a class="btn" href="/admin/hotel/bookings/{{ booking.id }}">← الحجز</a>
         {% if is_receipt %}
-        <a class="btn" href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt{% if focus_payment %}&payment_id={{ focus_payment.id }}{% endif %}">طباعة إيصال القبض</a>
+        <a class="btn" href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt{% if receipt_ids_csv %}&payment_ids={{ receipt_ids_csv }}{% elif focus_payment %}&payment_id={{ focus_payment.id }}{% endif %}">طباعة إيصال القبض</a>
         {% else %}
-        <a class="btn" href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt{% if focus_payment %}&payment_id={{ focus_payment.id }}{% endif %}">إيصال قبض</a>
+        <a class="btn" href="/admin/hotel/bookings/{{ booking.id }}/receipt?doc=receipt{% if receipt_ids_csv %}&payment_ids={{ receipt_ids_csv }}{% elif focus_payment %}&payment_id={{ focus_payment.id }}{% endif %}">إيصال قبض</a>
         {% endif %}
         {% set _bst = booking.booking_status.value if booking.booking_status is defined and booking.booking_status and booking.booking_status.value is defined else booking.booking_status %}
         {% if _bst == 'CHECKED_OUT' %}
@@ -202,10 +202,9 @@
               <p class="rcp-party-block__meta">📞 <span dir="ltr">{{ ip.entity_phone }}</span></p>
             </div>
             {% endif %}
-            {# 3) النزيل المقيم في الغرفة — دائماً في الفاتورة النهائية (إلا فرد هو نفسه الدافع) #}
-            {% if not ip or not ip.payer_is_resident or (ip and ip.show_entity_block) %}
+            {# 3) النزيل المقيم في الشقة — يظهر دائماً حتى لو كانت الفاتورة لشركة أو لفرد هو نفسه الدافع #}
             <div class="rcp-party-block">
-              <p class="rcp-party-block__title">النزيل المقيم في الغرفة</p>
+              <p class="rcp-party-block__title">النزيل المقيم في الشقة{% if ip and ip.room_label and ip.room_label != '—' %} #{{ ip.room_label }}{% elif booking.room %} #{{ booking.room.number }}{% endif %}</p>
               <p class="rcp-party-block__name">{{ ip.resident_name if ip else (booking.guest_name or '—') }}</p>
               {% if ip and ip.resident_phone %}
               <p class="rcp-party-block__meta">📞 هاتف النزيل: <span dir="ltr">{{ ip.resident_phone }}</span></p>
@@ -215,7 +214,6 @@
               <p class="rcp-party-block__meta muted">📞 هاتف النزيل: —</p>
               {% endif %}
             </div>
-            {% endif %}
           </div>
           <div class="rcp-stay-bar">
             <strong>مدة الإقامة:</strong>
@@ -227,6 +225,7 @@
             {% elif booking.room %}
             · الشقة <span class="rcp-room-big" style="font-size:1rem">#{{ booking.room.number }}</span>
             {% endif %}
+            · <strong>النزيل:</strong> {{ ip.resident_name if ip else (booking.guest_name or '—') }}
           </div>
           {% else %}
           <h2 class="receipt-section-title">بيانات النزيل</h2>
@@ -244,8 +243,53 @@
         </section>
 
         {% if is_receipt %}
-        {# ——— إيصال قبض: بيانات عملية القبض فقط (بدون مستحق / رصيد / إجماليات) ——— #}
-        {% if focus_payment %}
+        {# ——— إيصال قبض: إجمالي المستلم + تفصيل الوسائل ——— #}
+        {% if receipt_payment_rows %}
+        <div class="rcp-amount-hero">
+          <p class="rcp-amount-hero__label">المبلغ المستلم{% if receipt_any_deposit|default(false) %} (عربون / عند الحجز){% endif %}</p>
+          <p class="rcp-amount-hero__value">{{ '%.3f'|format(receipt_total) }} د.ل</p>
+        </div>
+        <section class="receipt-section">
+          <h2 class="receipt-section-title" style="font-size:0.9rem">تفصيل الاستلام</h2>
+          <table class="receipt-table">
+            {% if receipt_payment_rows|length > 1 %}
+            {% for row in receipt_payment_rows %}
+            <tr>
+              <th>{{ row.method }}</th>
+              <td class="num">{{ '%.3f'|format(row.amount) }} د.ل</td>
+            </tr>
+            {% endfor %}
+            <tr>
+              <th>الإجمالي المستلم</th>
+              <td class="num"><strong>{{ '%.3f'|format(receipt_total) }} د.ل</strong></td>
+            </tr>
+            {% else %}
+            <tr>
+              <th>وسيلة الدفع</th>
+              <td>{{ receipt_payment_rows[0].method }}</td>
+            </tr>
+            {% endif %}
+            <tr>
+              <th>تاريخ الاستلام</th>
+              <td>
+                {% if receipt_at %}
+                {{ pos_format_dt(receipt_at, '%Y-%m-%d %H:%M') }}
+                {% elif receipt_payment_rows[0].created_at %}
+                {{ pos_format_dt(receipt_payment_rows[0].created_at, '%Y-%m-%d %H:%M') }}
+                {% else %}
+                —
+                {% endif %}
+              </td>
+            </tr>
+            {% if receipt_payment_rows|length == 1 and receipt_payment_rows[0].note %}
+            <tr>
+              <th>ملاحظة</th>
+              <td>{{ receipt_payment_rows[0].note }}</td>
+            </tr>
+            {% endif %}
+          </table>
+        </section>
+        {% elif focus_payment %}
         <div class="rcp-amount-hero">
           <p class="rcp-amount-hero__label">المبلغ المستلم{% if focus_payment.is_deposit %} (عربون){% endif %}</p>
           <p class="rcp-amount-hero__value">{{ '%.3f'|format(focus_payment.amount) }} د.ل</p>
@@ -378,7 +422,7 @@
         {% endif %}
 
         {% if folio.balance > 0 %}
-        <div class="receipt-unpaid-stamp" aria-label="غير خالص">غير خالص — دين {{ pos_money(folio.balance) }}</div>
+        <div class="receipt-unpaid-stamp" aria-label="غير خالص">غير خالص — مستحق {{ pos_money(folio.balance) }}</div>
         {% elif folio.balance <= 0 %}
         <div class="receipt-paid-stamp" aria-label="خالص">خالص</div>
         {% endif %}

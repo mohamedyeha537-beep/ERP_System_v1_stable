@@ -1,20 +1,70 @@
 {% extends "base.html" %}
 {% block title %}SEO Pages{% endblock %}
 {% block body %}
-<h1 style="margin-top:0">صفحات SEO العامة</h1>
-<p class="muted">البيئة: <strong>{% if is_production %}Production{% else %}Staging{% endif %}</strong> ({{ seo_env }})</p>
-<nav style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:1rem">
+<h1 style="margin-top:0">Page Inventory</h1>
+<p class="muted">البيئة: <strong>{% if is_production %}Production{% else %}Staging{% endif %}</strong> ({{ seo_env }})
+ · Registry={{ registry_count }}</p>
+<nav style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:1rem;align-items:center">
   <a class="btn" href="/admin/seo">لوحة</a>
   <a class="btn btn-primary" href="/admin/seo/pages">الصفحات</a>
   <a class="btn" href="/admin/seo/issues">المشاكل</a>
   <a class="btn" href="/admin/seo/suggestions">الاقتراحات</a>
   <a class="btn" href="/admin/seo/reports">التقارير</a>
+  {% if p('seo:apply') %}
+  <form method="post" action="/admin/seo/scan" style="margin:0;display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+    <button class="btn btn-primary" type="submit">Run SEO Scan</button>
+  </form>
+  {% endif %}
 </nav>
 
 <div class="card" style="margin-bottom:1rem">
-  <h2 style="margin-top:0">من المنصة (قابلة للفحص)</h2>
+  <h2 style="margin-top:0">مخزون الصفحات (SeoPage بعد الفحص)</h2>
   <table class="table">
-    <thead><tr><th>النوع</th><th>العنوان</th><th>URL</th><th>كيان</th></tr></thead>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>URL</th>
+        <th>Type / Entity</th>
+        <th>Title</th>
+        <th>Description</th>
+        <th>Canonical</th>
+        <th>H1</th>
+        <th>Index</th>
+        <th>Schema</th>
+        <th>Last scan</th>
+        <th>Issues</th>
+        <th>Score</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for row in inventory %}
+      {% set sp = row.page %}
+      <tr>
+        <td>{{ sp.id }}</td>
+        <td dir="ltr" style="max-width:220px;overflow:hidden;text-overflow:ellipsis">{{ sp.url }}</td>
+        <td>{{ sp.page_type }}{% if sp.entity_type %}<br><span class="muted">{{ sp.entity_type }}{% if sp.entity_id %} #{{ sp.entity_id }}{% endif %}</span>{% endif %}</td>
+        <td>{{ sp.title or '—' }}</td>
+        <td>{{ (sp.meta_description or '—')[:80] }}</td>
+        <td dir="ltr" style="max-width:160px;overflow:hidden;text-overflow:ellipsis">{{ sp.canonical_url or '—' }}</td>
+        <td>{{ sp.h1 or '—' }}</td>
+        <td>{% if sp.indexable %}index{% else %}noindex{% endif %}</td>
+        <td>{{ row.schema_types|join(', ') if row.schema_types else '—' }}</td>
+        <td>{{ sp.last_scanned_at or '—' }}</td>
+        <td>{{ row.issue_count }}</td>
+        <td>{{ row.seo_score }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="12" class="muted">لا بيانات بعد — شغّل Run SEO Scan</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Registry (مصدر الحقيقة الحالي)</h2>
+  <table class="table">
+    <thead><tr><th>النوع</th><th>العنوان</th><th>URL</th><th>كيان</th><th>Sitemap</th></tr></thead>
     <tbody>
     {% for pg in public_pages %}
       <tr>
@@ -22,29 +72,10 @@
         <td>{{ pg.title or '—' }}</td>
         <td dir="ltr"><a href="{{ pg.url }}" target="_blank" rel="noopener">{{ pg.url }}</a></td>
         <td>{{ pg.entity_type or '—' }} {% if pg.entity_id %}#{{ pg.entity_id }}{% endif %}</td>
+        <td>{{ pg.sitemap_bucket or '—' }}</td>
       </tr>
     {% else %}
-      <tr><td colspan="4" class="muted">لا صفحات</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-</div>
-
-<div class="card">
-  <h2 style="margin-top:0">مخزّنة من الوكلاء (seo_pages)</h2>
-  <table class="table">
-    <thead><tr><th>#</th><th>نوع</th><th>Title</th><th>URL</th><th>Indexable</th></tr></thead>
-    <tbody>
-    {% for sp in stored_pages %}
-      <tr>
-        <td>{{ sp.id }}</td>
-        <td>{{ sp.page_type }}</td>
-        <td>{{ sp.title or '—' }}</td>
-        <td dir="ltr">{{ sp.url }}</td>
-        <td>{{ sp.indexable }}</td>
-      </tr>
-    {% else %}
-      <tr><td colspan="5" class="muted">فارغ</td></tr>
+      <tr><td colspan="5" class="muted">لا صفحات</td></tr>
     {% endfor %}
     </tbody>
   </table>

@@ -46,6 +46,8 @@ _RULES: list[tuple[re.Pattern[str], str, str, tuple[TrailItem, ...]]] = [
     (re.compile(r"^/admin/hotel/reports$"), "/admin/hotel/dashboard", "لوحة الشقق", (TrailItem("/admin/hotel/reports", "تقارير الفندق"),)),
     (re.compile(r"^/admin/hotel/reports/bookings$"), "/admin/hotel/reports", "تقارير الفندق", (TrailItem("/admin/hotel/reports/bookings", "تأجير الشقق"),)),
     (re.compile(r"^/admin/hotel/reports/breakfast$"), "/admin/hotel/reports", "تقارير الفندق", (TrailItem("/admin/hotel/reports/breakfast", "تكلفة الإفطار"),)),
+    (re.compile(r"^/admin/hotel/reports/laundry$"), "/admin/hotel/reports", "تقارير الفندق", (TrailItem("/admin/hotel/reports/laundry", "تقرير المغسلة"),)),
+    (re.compile(r"^/reports/laundry$"), "/reports", "التقارير", (TrailItem("/reports/laundry", "تقرير المغسلة"),)),
     (re.compile(r"^/admin/hotel/debts$"), "/admin/hotel/dashboard", "لوحة الشقق", (TrailItem("/admin/hotel/debts", "ذمم الحجوزات"),)),
     (re.compile(r"^/admin/hotel/dashboard$"), "/", "الرئيسية", (TrailItem("/admin/hotel/dashboard", "لوحة الشقق"),)),
     (re.compile(r"^/hotel/settle/room/\d+$"), "/hotel/settle", "تسوية الشقق", ()),

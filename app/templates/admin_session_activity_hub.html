@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}تتبع حركات الجلسات{% endblock %}
+{% block body %}
+<h1 style="margin-top:0">تتبع حركات الجلسات</h1>
+<p class="muted" style="margin:-0.35rem 0 1.25rem;line-height:1.55">
+  تصفّح سجل إضافة/حذف/تعديل الكمية والسعر عبر جلسات المطعم والفندق والمغسلة.
+</p>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.85rem;margin-bottom:1.5rem">
+  {% if available.restaurant %}
+  <a class="card" href="/admin/session-activity/restaurant" style="text-decoration:none;color:inherit;padding:1.1rem 1.2rem">
+    <strong style="font-size:1.05rem">المطعم</strong>
+    <div class="muted" style="margin-top:0.35rem;font-size:0.88rem">جلسات الكاشير — سلة المسودة والإلغاء وتعديل الفاتورة</div>
+  </a>
+  {% endif %}
+  {% if available.hotel %}
+  <a class="card" href="/admin/session-activity/hotel" style="text-decoration:none;color:inherit;padding:1.1rem 1.2rem">
+    <strong style="font-size:1.05rem">الفندق</strong>
+    <div class="muted" style="margin-top:0.35rem;font-size:0.88rem">ورديات الاستقبال — أحداث التدقيق المرتبطة بالحجوزات</div>
+  </a>
+  {% endif %}
+  {% if available.laundry %}
+  <a class="card" href="/admin/session-activity/laundry" style="text-decoration:none;color:inherit;padding:1.1rem 1.2rem">
+    <strong style="font-size:1.05rem">المغسلة</strong>
+    <div class="muted" style="margin-top:0.35rem;font-size:0.88rem">نشاط السلة الحي + شحن الشقق حسب العامل واليوم</div>
+  </a>
+  {% endif %}
+</div>
+
+{% if not available.restaurant and not available.hotel and not available.laundry %}
+<div class="card muted">لا توجد مجالات متاحة لحسابك حالياً.</div>
+{% endif %}
+
+{% if fraud_hits %}
+<div class="card" style="margin-top:0.5rem;border-color:#fca5a5;background:#fef2f2">
+  <h2 style="margin:0 0 0.5rem;font-size:1.05rem;color:#991b1b">تنبيهات حية (آخر 7 أيام)</h2>
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem">كشف آلي من سجل الجلسات — للمراجعة وليس منعاً تلقائياً.</p>
+  <table>
+    <thead>
+      <tr><th>الإشارة</th><th>المعنى</th><th>العدد</th><th>التفاصيل</th></tr>
+    </thead>
+    <tbody>
+      {% for h in fraud_hits %}
+      <tr>
+        <td><strong>{{ h.signal }}</strong></td>
+        <td class="muted">{{ h.meaning }}</td>
+        <td dir="ltr">{{ h.count }}</td>
+        <td style="font-size:0.88rem">{{ h.detail }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<details class="card" style="margin-top:0.5rem" open>
+  <summary style="cursor:pointer;font-weight:600">قاموس إشارات مكافحة التلاعب</summary>
+  <p class="muted" style="margin:0.65rem 0 0.85rem;line-height:1.55;font-size:0.9rem">
+    مرجع للمعاني. التنبيهات الحيّة أعلاه تُفعَّل عند تجاوز عتبات التكرار في سجل المطعم.
+  </p>
+  <div class="sticky-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>الإشارة</th>
+          <th>المعنى المحتمل</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in fraud_proposal %}
+        <tr>
+          <td>{{ row.signal }}</td>
+          <td class="muted">{{ row.meaning }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted" style="margin:0.85rem 0 0;font-size:0.86rem;line-height:1.5">
+    للقرار لاحقاً: هل يكفي التنبيه أولاً أم OTP فوري على تعديل السعر/الإلغاء؟ ما عتبات التكرار والمبالغ؟ وهل تنطبق القواعد على المغسلة والاستقبال أم المطعم فقط أولاً؟
+  </p>
+</details>
+{% endblock %}

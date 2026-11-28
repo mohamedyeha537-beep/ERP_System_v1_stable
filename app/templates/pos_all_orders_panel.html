@@ -69,6 +69,9 @@
           <td>
 
             {{ row.label }}
+            {% if row.items_summary %}
+            <div class="muted" style="font-size:0.78rem;margin-top:0.15rem">{{ row.items_summary }}</div>
+            {% endif %}
 
             {% if row.created_at %}
 
@@ -109,6 +112,7 @@
             {% if row.can_open %}
 
             <form method="post" action="/pos/open-order/{{ row.id }}" style="margin:0">
+  {% include "_csrf_field.html" %}
 
               <button type="submit" class="btn btn-primary" style="padding:0.25rem 0.55rem;font-size:0.8rem">فتح</button>
 
@@ -119,6 +123,7 @@
             {% if row.can_checkout %}
 
             <form method="post" action="/pos/open-order/{{ row.id }}/checkout" style="margin:0">
+  {% include "_csrf_field.html" %}
 
               <button type="submit" class="btn" style="padding:0.25rem 0.55rem;font-size:0.8rem">تحصيل</button>
 
@@ -129,6 +134,7 @@
             {% if row.can_mark_served %}
 
             <form method="post" action="/pos/order/{{ row.id }}/mark-served" style="margin:0">
+  {% include "_csrf_field.html" %}
 
               <button type="submit" class="btn" style="padding:0.25rem 0.5rem;font-size:0.75rem">تم التقديم</button>
 
@@ -138,16 +144,24 @@
 
             {% if row.can_print %}
 
-            <button type="button" class="btn btn-primary pos-hub-print-btn" style="padding:0.25rem 0.5rem;font-size:0.75rem"
-              data-sale-id="{{ row.id }}" title="إعادة طباعة الفاتورة">طباعة</button>
+            <a class="btn btn-primary" href="/pos/receipt/{{ row.id }}?doc=invoice" target="_blank" rel="noopener"
+              style="padding:0.25rem 0.5rem;font-size:0.75rem;white-space:nowrap"
+              title="عرض الفاتورة الحالية كما في النظام — للمقارنة أو الطباعة من النافذة">عرض</a>
+            <button type="button" class="btn pos-hub-print-btn" style="padding:0.25rem 0.5rem;font-size:0.75rem;white-space:nowrap"
+              data-sale-id="{{ row.id }}" title="طباعة حرارية / وكيل الطباعة">طباعة</button>
 
             {% endif %}
 
             {% if row.can_edit_invoice %}
 
-            <a class="btn" href="/sales/invoices/{{ row.id }}/edit" target="_blank"
-              style="padding:0.25rem 0.5rem;font-size:0.75rem;border-color:#22c55e;background:#f0fdf4;color:#166534"
-              title="تعديل الفاتورة وتصحيح التسوية">تعديل</a>
+            <a class="btn" href="/sales/invoices/{{ row.id }}/edit" target="_blank" rel="noopener"
+              style="padding:0.25rem 0.5rem;font-size:0.75rem;border-color:#22c55e;background:#f0fdf4;color:#166534;white-space:nowrap"
+              title="تعديل البنود أو الأسعار">تعديل</a>
+            {% if row.pay_status_key == 'paid' or row.pay_status_key == 'partial' %}
+            <a class="btn" href="/sales/invoices/{{ row.id }}/edit#settlement-correct" target="_blank" rel="noopener"
+              style="padding:0.25rem 0.5rem;font-size:0.75rem;border-color:#7c3aed;background:#f5f3ff;color:#5b21b6;white-space:nowrap"
+              title="تحويل التسوية من طاولة/دفع إلى حساب شقة">→ شقة</a>
+            {% endif %}
 
             {% endif %}
 
@@ -172,7 +186,40 @@
 
             </button>
 
-            {% elif not row.can_open and not row.can_checkout and not row.can_mark_served and not row.can_print and not row.can_edit_invoice and not row.can_change_payment and not row.can_refund %}
+            {% endif %}
+
+            {% if row.can_fix_room_invoice and row.room_charge_id %}
+            <details style="display:inline-block;margin:0">
+              <summary class="btn" style="padding:0.25rem 0.5rem;font-size:0.75rem;cursor:pointer;border-color:#0ea5e9;background:#f0f9ff;color:#0369a1">نقل شقة</summary>
+              <form method="post" action="/pos/room-charges/{{ row.room_charge_id }}/transfer"
+                    style="margin-top:0.35rem;display:grid;gap:0.25rem;min-width:12rem;padding:0.35rem;background:#fff;border:1px solid #e2e8f0;border-radius:8px"
+                    onsubmit="return confirm('نقل الفاتورة #{{ row.id }} إلى الشقة المختارة؟');">
+                {% include "_csrf_field.html" %}
+                {% if orders_hub_shift_id %}<input type="hidden" name="shift_id" value="{{ orders_hub_shift_id }}" />{% endif %}
+                <select name="target_room_id" required style="font-size:0.75rem;padding:0.2rem">
+                  <option value="">— الشقة الصحيحة —</option>
+                  {% for r in occupied_rooms_for_transfer|default([]) %}
+                  <option value="{{ r.id }}">شقة {{ r.number }}{% if r.guest_name or r.pos_guest_name %} — {{ r.guest_name or r.pos_guest_name }}{% endif %}</option>
+                  {% endfor %}
+                </select>
+                <input name="reason" placeholder="ملاحظة (اختياري)" style="font-size:0.75rem;padding:0.2rem" />
+                <button type="submit" class="btn btn-primary" style="font-size:0.75rem;padding:0.25rem">تأكيد النقل</button>
+              </form>
+            </details>
+            <details style="display:inline-block;margin:0">
+              <summary class="btn" style="padding:0.25rem 0.5rem;font-size:0.75rem;cursor:pointer;border-color:#fca5a5;background:#fef2f2;color:#b91c1c">حذف</summary>
+              <form method="post" action="/pos/room-charges/{{ row.room_charge_id }}/void"
+                    style="margin-top:0.35rem;display:grid;gap:0.25rem;min-width:11rem;padding:0.35rem;background:#fff;border:1px solid #fecaca;border-radius:8px"
+                    onsubmit="return confirm('حذف الفاتورة #{{ row.id }} من حساب الشقة نهائياً؟');">
+                {% include "_csrf_field.html" %}
+                {% if orders_hub_shift_id %}<input type="hidden" name="shift_id" value="{{ orders_hub_shift_id }}" />{% endif %}
+                <input name="reason" required minlength="3" placeholder="سبب الحذف *" style="font-size:0.75rem;padding:0.2rem" />
+                <button type="submit" class="btn" style="font-size:0.75rem;padding:0.25rem;color:#b91c1c;border-color:#fca5a5;background:#fef2f2">تأكيد الحذف</button>
+              </form>
+            </details>
+            {% endif %}
+
+            {% if not row.can_open and not row.can_checkout and not row.can_mark_served and not row.can_print and not row.can_edit_invoice and not row.can_change_payment and not row.can_refund and not row.can_fix_room_invoice %}
 
             <span class="muted" style="font-size:0.78rem">—</span>
 

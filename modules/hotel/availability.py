@@ -1,8 +1,8 @@
-"""توفر الغرف وأنواعها حسب التاريخ."""
+"""توفر الشقق وأنواعها حسب التاريخ."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -37,8 +37,117 @@ NOT_RENTABLE_STATUSES = UNAVAILABLE_ROOM_STATUSES + (
 )
 
 
+def occupancy_checkout(check_in: date, check_out: date) -> date:
+    """نهاية فترة الإشغال (حصرية): إقامة يومية check_in==check_out تحتل ليلة الوصول."""
+    if check_out is None or check_in is None:
+        return check_out or check_in
+    if check_out <= check_in:
+        return check_in + timedelta(days=1)
+    return check_out
+
+
 def is_room_rentable(room: HotelRoom) -> bool:
+    """جاهزة للاستخدام الفوري (تسكين/تأجير اليوم) — مشغولة أو للتنظيف = لا."""
     return bool(room.is_active) and room.physical_status not in NOT_RENTABLE_STATUSES
+
+
+def room_allows_date_booking(room: HotelRoom) -> bool:
+    """قابلة لحجز بتواريخ مستقبلية حتى لو مشغولة الآن.
+
+    يُرفض فقط غير النشط / صيانة / خارج الخدمة / محجوبة.
+    منع التداخل مع الإقامة الحالية يتم عبر فحص تعارض التواريخ.
+    """
+    return bool(room.is_active) and room.physical_status not in UNAVAILABLE_ROOM_STATUSES
+
+
+def booking_covers_calendar_day(check_in: date, check_out: date, day: date) -> bool:
+    """هل يغطي الحجز هذا اليوم؟ إقامة يومية تحتل يوم الوصول حتى لو check_out==check_in."""
+    if check_in is None or day is None:
+        return False
+    if check_in > day:
+        return False
+    return occupancy_checkout(check_in, check_out) > day
+
+
+def _sql_booking_covers_day(day: date):
+    """شرط SQL مطابق لـ booking_covers_calendar_day (إقامة يومية + ليلي)."""
+    from sqlalchemy import and_, or_
+
+    return and_(
+        HotelBooking.check_in <= day,
+        or_(
+            HotelBooking.check_out > day,
+            and_(
+                HotelBooking.check_out <= HotelBooking.check_in,
+                HotelBooking.check_in == day,
+            ),
+        ),
+    )
+
+
+def normalize_stay_hhmm(raw: str | None) -> str | None:
+    """HH:MM أو None إن كان فارغاً/غير صالح."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    parts = text.replace(".", ":").split(":")
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1]) if len(parts) > 1 else 0
+    except (TypeError, ValueError, IndexError):
+        return None
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return None
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _hhmm_to_time(raw: str) -> time:
+    h, m = raw.split(":", 1)
+    return time(int(h), int(m))
+
+
+def stay_interval(
+    check_in: date,
+    check_out: date,
+    check_in_time: str | None = None,
+    check_out_time: str | None = None,
+) -> tuple[datetime, datetime]:
+    """فترة الإشغال نصف مفتوحة [start, end).
+
+    مع ساعات صالحة: نافذة زمنية دقيقة (حجزان بنفس اليوم بساعات غير متداخلة لا يتعارضان).
+    بدون ساعات: إشغال يوم كامل من تاريخ الوصول حتى occupancy_checkout.
+    """
+    cin = normalize_stay_hhmm(check_in_time)
+    cout = normalize_stay_hhmm(check_out_time)
+    if cin and cout:
+        start = datetime.combine(check_in, _hhmm_to_time(cin))
+        end_day = check_out if check_out >= check_in else check_in
+        end = datetime.combine(end_day, _hhmm_to_time(cout))
+        if end <= start:
+            # نافذة غير صالحة — لا تُوسَّع تلقائياً؛ التداخل يُعتبر فارغاً
+            end = start
+        return start, end
+    start = datetime.combine(check_in, time.min)
+    end = datetime.combine(occupancy_checkout(check_in, check_out), time.min)
+    return start, end
+
+
+def stay_intervals_overlap(
+    a_in: date,
+    a_out: date,
+    b_in: date,
+    b_out: date,
+    *,
+    a_in_time: str | None = None,
+    a_out_time: str | None = None,
+    b_in_time: str | None = None,
+    b_out_time: str | None = None,
+) -> bool:
+    a0, a1 = stay_interval(a_in, a_out, a_in_time, a_out_time)
+    b0, b1 = stay_interval(b_in, b_out, b_in_time, b_out_time)
+    if a1 <= a0 or b1 <= b0:
+        return False
+    return a0 < b1 and b0 < a1
 
 
 @dataclass(frozen=True)
@@ -62,12 +171,23 @@ def bookings_overlap_stmt(
     check_out: date,
     exclude_booking_id: int | None = None,
 ):
+    from sqlalchemy import and_, or_
+
+    # الطلب يستخدم نهاية إشغال حصرية (إقامة يومية = ليلة واحدة)
+    req_out = occupancy_checkout(check_in, check_out)
     stmt = select(HotelBooking).where(
         HotelBooking.booking_status.in_(BLOCKING_STATUSES),
-        # نمنع أن ينتهي الحجز في نفس يوم وصول حجز آخر لنفس الشقة.
-        # عملياً: إذا كان الحجز المستقبلي بعد 7 أيام، نقبل 6 أيام ونرفض 7.
-        HotelBooking.check_in <= check_out,
-        HotelBooking.check_out > check_in,
+        HotelBooking.check_in < req_out,
+        # حجز عادي: check_out > طلب.check_in
+        # إقامة يومية (check_out <= check_in): تحتل يوم الوصول
+        or_(
+            HotelBooking.check_out > check_in,
+            and_(
+                HotelBooking.check_out <= HotelBooking.check_in,
+                HotelBooking.check_in >= check_in,
+                HotelBooking.check_in < req_out,
+            ),
+        ),
     )
     if room_id is not None:
         stmt = stmt.where(HotelBooking.room_id == room_id)
@@ -85,17 +205,36 @@ def first_room_conflict(
     check_in: date,
     check_out: date,
     exclude_booking_id: int | None = None,
+    check_in_time: str | None = None,
+    check_out_time: str | None = None,
 ) -> HotelBooking | None:
-    return db.scalar(
-        bookings_overlap_stmt(
-            room_id=room_id,
-            check_in=check_in,
-            check_out=check_out,
-            exclude_booking_id=exclude_booking_id,
-        )
-        .order_by(HotelBooking.check_in.asc(), HotelBooking.id.asc())
-        .limit(1)
+    candidates = list(
+        db.scalars(
+            bookings_overlap_stmt(
+                room_id=room_id,
+                check_in=check_in,
+                check_out=check_out,
+                exclude_booking_id=exclude_booking_id,
+            ).order_by(HotelBooking.check_in.asc(), HotelBooking.id.asc())
+        ).all()
     )
+    req_in_t = normalize_stay_hhmm(check_in_time)
+    req_out_t = normalize_stay_hhmm(check_out_time)
+    for other in candidates:
+        other_in_t = normalize_stay_hhmm(getattr(other, "check_in_time", None))
+        other_out_t = normalize_stay_hhmm(getattr(other, "check_out_time", None))
+        if stay_intervals_overlap(
+            check_in,
+            check_out,
+            other.check_in,
+            other.check_out,
+            a_in_time=req_in_t,
+            a_out_time=req_out_t,
+            b_in_time=other_in_t,
+            b_out_time=other_out_t,
+        ):
+            return other
+    return None
 
 
 def has_room_conflict(
@@ -105,6 +244,8 @@ def has_room_conflict(
     check_in: date,
     check_out: date,
     exclude_booking_id: int | None = None,
+    check_in_time: str | None = None,
+    check_out_time: str | None = None,
 ) -> bool:
     return first_room_conflict(
         db,
@@ -112,6 +253,8 @@ def has_room_conflict(
         check_in=check_in,
         check_out=check_out,
         exclude_booking_id=exclude_booking_id,
+        check_in_time=check_in_time,
+        check_out_time=check_out_time,
     ) is not None
 
 
@@ -201,19 +344,27 @@ def room_stay_availability(
 def blocking_booking_on_date(
     db: Session, room_id: int, day: date
 ) -> HotelBooking | None:
-    """حجز يمنع الإيجار في يوم محدد (مؤكّد أو مسكّن ضمن فترة الإقامة)."""
+    """حجز يمنع الإيجار في يوم محدد (مؤكّد أو مسكّن ضمن فترة الإقامة).
+
+    للنزيل المسجّل دخوله: يمنع أيام فترة الحجز، وأيام التأخر عن المغادرة حتى check-out الفعلي.
+    الأيام بعد فترة الحجز (مستقبلاً) تبقى قابلة للحجز المسبق.
+    للحجز المؤكد: الفترة نصف مفتوحة [وصول، مغادرة) — وإقامة يومية تحتل يوم الوصول.
+    """
+    checked_in = checked_in_booking_for_room(db, room_id)
+    if checked_in is not None and checked_in.check_in <= day:
+        if booking_covers_calendar_day(checked_in.check_in, checked_in.check_out, day):
+            return checked_in
+        # تجاوز موعد المغادرة دون check-out: يمنع اليوم وما قبله فقط
+        if day <= date.today():
+            return checked_in
     return db.scalar(
         select(HotelBooking)
         .where(
             HotelBooking.room_id == room_id,
-            HotelBooking.booking_status.in_(BLOCKING_STATUSES),
-            HotelBooking.check_in <= day,
-            HotelBooking.check_out > day,
+            HotelBooking.booking_status == BookingStatus.CONFIRMED,
+            _sql_booking_covers_day(day),
         )
-        .order_by(
-            (HotelBooking.booking_status == BookingStatus.CHECKED_IN).desc(),
-            HotelBooking.id.desc(),
-        )
+        .order_by(HotelBooking.id.desc())
         .limit(1)
     )
 
@@ -235,16 +386,22 @@ def open_booking_on_date(
     db: Session, room_id: int, day: date
 ) -> HotelBooking | None:
     """حجز معلّق/مؤكد/مسكن يغطي هذا اليوم — يشمل المعلّق الذي لا يمنع التوفر العام."""
+    checked_in = checked_in_booking_for_room(db, room_id)
+    if checked_in is not None and checked_in.check_in <= day:
+        if booking_covers_calendar_day(checked_in.check_in, checked_in.check_out, day):
+            return checked_in
+        if day <= date.today():
+            return checked_in
     return db.scalar(
         select(HotelBooking)
         .where(
             HotelBooking.room_id == room_id,
-            HotelBooking.booking_status.in_(OPEN_STAY_STATUSES),
-            HotelBooking.check_in <= day,
-            HotelBooking.check_out > day,
+            HotelBooking.booking_status.in_(
+                [BookingStatus.PENDING, BookingStatus.CONFIRMED]
+            ),
+            _sql_booking_covers_day(day),
         )
         .order_by(
-            (HotelBooking.booking_status == BookingStatus.CHECKED_IN).desc(),
             (HotelBooking.booking_status == BookingStatus.CONFIRMED).desc(),
             HotelBooking.id.desc(),
         )
@@ -289,19 +446,32 @@ def room_rentability_on_date(
         key = "maintenance" if ps == RoomPhysicalStatus.MAINTENANCE else "blocked"
         return False, label, key, None, None
 
+    # النزيل المسجّل دخوله يمنع أيام فترة إقامته (والتأخر اليومي) — لا يمنع الحجز بعد المغادرة المجدولة
     booking = blocking_booking_on_date(db, room.id, day)
     if booking is not None:
+        # أقرب حجز بعد انتهاء الإقامة الحالية (أو الحجز المؤكد لليوم)
+        after = day
+        if getattr(booking, "check_out", None):
+            after = booking.check_out - timedelta(days=1)
+        upcoming = next_blocking_booking(db, room.id, after_day=after)
+        if upcoming is not None and int(upcoming.id) == int(booking.id):
+            upcoming = next_blocking_booking(db, room.id, after_day=upcoming.check_in)
         if booking.booking_status == BookingStatus.CHECKED_IN:
-            return False, "مشغولة", "occupied", booking, None
-        return False, "محجوزة", "reserved", booking, None
+            return False, "مشغولة", "occupied", booking, upcoming
+        return False, "محجوزة", "reserved", booking, upcoming
 
-    if ps == RoomPhysicalStatus.OCCUPIED:
-        active = checked_in_booking_for_room(db, room.id)
-        return False, "مشغولة", "occupied", active, None
-    if ps == RoomPhysicalStatus.DIRTY:
-        return False, "للتنظيف", "dirty", None, None
-    if ps == RoomPhysicalStatus.CLEANING:
-        return False, "قيد التنظيف", "cleaning", None, None
+    # الحالة الفيزيائية تقيّد «اليوم» فقط؛ الأيام اللاحقة تُحجز مسبقاً إن لم يوجد تعارض تواريخ
+    today = date.today()
+    if day <= today:
+        if ps == RoomPhysicalStatus.OCCUPIED:
+            upcoming = next_blocking_booking(db, room.id, after_day=day)
+            return False, "مشغولة", "occupied", None, upcoming
+        if ps == RoomPhysicalStatus.DIRTY:
+            upcoming = next_blocking_booking(db, room.id, after_day=day)
+            return False, "للتنظيف", "dirty", None, upcoming
+        if ps == RoomPhysicalStatus.CLEANING:
+            upcoming = next_blocking_booking(db, room.id, after_day=day)
+            return False, "قيد التنظيف", "cleaning", None, upcoming
 
     upcoming = next_blocking_booking(db, room.id, after_day=day)
     return True, "متاحة", "available", None, upcoming
@@ -314,13 +484,16 @@ def available_rooms_for_type(
     check_in: date,
     check_out: date,
     exclude_booking_id: int | None = None,
+    check_in_time: str | None = None,
+    check_out_time: str | None = None,
 ) -> list[HotelRoom]:
     rooms = list(
         db.scalars(
             select(HotelRoom).where(
                 HotelRoom.room_type_id == room_type_id,
                 HotelRoom.is_active.is_(True),
-                HotelRoom.physical_status.notin_(NOT_RENTABLE_STATUSES),
+                # مشغولة/للتنظيف مسموحة للحجز المسبق؛ التعارض يُفحص بالتاريخ
+                HotelRoom.physical_status.notin_(UNAVAILABLE_ROOM_STATUSES),
             )
         ).all()
     )
@@ -332,6 +505,8 @@ def available_rooms_for_type(
             check_in=check_in,
             check_out=check_out,
             exclude_booking_id=exclude_booking_id,
+            check_in_time=check_in_time,
+            check_out_time=check_out_time,
         ):
             out.append(room)
     return out

@@ -329,7 +329,10 @@ def low_stock_print(
     wh = get_warehouse(db, warehouse_id)
     if wh is None:
         return RedirectResponse("/inventory?err=warehouse", status_code=302)
-    rows = low_stock_products(db, warehouse_id)
+    rows = sorted(
+        low_stock_products(db, warehouse_id),
+        key=lambda row: Decimal(str(row[1] or 0)),
+    )
     return templates.TemplateResponse(
         "inventory_low_stock_print.html",
         {

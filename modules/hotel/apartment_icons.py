@@ -133,7 +133,7 @@ def apartment_icons_defaults() -> dict[str, Any]:
     }
 
 
-# ── أيقونات محتويات الشقة على الكرت (غرف / أسرة / رضيع) ──
+# ── أيقونات محتويات الشقة على الكرت (شقق / أسرة / رضيع) ──
 _AMENITY_KEYS = ("rooms", "double", "single", "infant")
 _DEFAULT_AMENITY_EMOJI: dict[str, str] = {
     "rooms": "🚪",

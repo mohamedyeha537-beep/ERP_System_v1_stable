@@ -19,4 +19,21 @@
       <span class="muted" style="display:block;font-size:0.82rem;margin-top:0.15rem">الموظف يدخل معدود الكاش والمصرف ويُعلَّق المبلغ لاعتماد أمين الخزينة — كما كان من قبل.</span>
     </span>
   </label>
+
+  <h3 style="margin:1rem 0 0.45rem;color:#0e7490">حد فرق العدّ عند الإقفال</h3>
+  <p class="muted" style="margin:0 0 0.55rem;font-size:0.85rem;line-height:1.5">
+    يُرفض الإقفال إذا اختلف المعدود عن المتوقع بأكثر من الحد (لكل من الكاش والمصرف).
+    الافتراضي يمنع كوارث مثل إدخال 16590 بدل المتوقع القريب من الصفر.
+  </p>
+  <div class="row" style="gap:0.65rem;flex-wrap:wrap;align-items:flex-end">
+    <label>أقصى فرق مطلق (د.ل)
+      <input name="hotel_shift_close_variance_max" type="number" min="25" max="2000" step="1"
+             value="{{ hotel_shift_close_variance_max|default('150') }}" dir="ltr" />
+    </label>
+    <label>نسبة من المتوقع (%)
+      <input name="hotel_shift_close_variance_pct" type="number" min="0.5" max="20" step="0.5"
+             value="{{ hotel_shift_close_variance_pct|default('3') }}" dir="ltr" />
+    </label>
+  </div>
+  <p class="muted" style="font-size:0.8rem;margin:0.4rem 0 0">الحد الفعلي = الأصغر بين (الأقصى المطلق) و (نسبة المتوقع + هامش صغير). اعتماد الأدمن للمعدود له حد أوسع لكنه لا يلغي الحماية تماماً.</p>
 </div>

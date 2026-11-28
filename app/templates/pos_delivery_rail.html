@@ -1,4 +1,5 @@
 <form method="post" action="/pos/set-context" class="pos-ext-hub-form" id="delivery-rail-form">
+  {% include "_csrf_field.html" %}
 
   <input type="hidden" name="context_type" value="EXTERNAL" />
 

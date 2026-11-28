@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}تقرير تجاوز الأسعار{% endblock %}
+{% block body %}
+{% set active = 'reports' %}
+{% include "_hotel_nav.html" %}
+<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem">
+  <h1 style="margin:0">تقرير تجاوز الأسعار</h1>
+  <a class="btn" href="/admin/hotel/reports">رجوع للتقارير</a>
+</div>
+<p class="muted">حجوزات بخصم/إعفاء أدمن خلال الفترة المحددة.</p>
+
+<form method="get" action="/admin/hotel/reports/price-overrides" class="card" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:flex-end">
+  <label>من
+    <input type="date" name="from" value="{{ date_from }}" />
+  </label>
+  <label>إلى
+    <input type="date" name="to" value="{{ date_to }}" />
+  </label>
+  <button class="btn btn-primary" type="submit">عرض</button>
+</form>
+
+<div class="row" style="gap:0.75rem;flex-wrap:wrap;margin:1rem 0">
+  <div class="card" style="margin:0;padding:0.75rem 1rem;min-width:10rem">
+    <div class="muted" style="font-size:0.8rem">عدد الحجوزات</div>
+    <div style="font-weight:800;font-size:1.25rem">{{ row_count }}</div>
+  </div>
+  <div class="card" style="margin:0;padding:0.75rem 1rem;min-width:10rem;border-color:#fecaca;background:#fef2f2">
+    <div class="muted" style="font-size:0.8rem">إجمالي الخصم</div>
+    <div style="font-weight:800;font-size:1.25rem;color:#b91c1c">{{ pos_money(total_discount) }} <span class="money-currency">د.ل</span></div>
+  </div>
+</div>
+
+<div class="card">
+  {% if not rows %}
+  <p class="muted">لا توجد تجاوزات مسجّلة في هذه الفترة.</p>
+  {% else %}
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>النزيل</th>
+          <th>الوصول</th>
+          <th>المغادرة</th>
+          <th>سعر الليلة</th>
+          <th>الخصم</th>
+          <th>التفاصيل</th>
+          <th>الحالة</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td><a href="/admin/hotel/bookings/{{ r.booking_id }}">{{ r.booking_id }}</a></td>
+          <td>{{ r.guest_name }}</td>
+          <td dir="ltr">{{ r.check_in or '—' }}</td>
+          <td dir="ltr">{{ r.check_out or '—' }}</td>
+          <td dir="ltr">{{ pos_money(r.nightly_rate) }}</td>
+          <td dir="ltr" style="color:#b91c1c;font-weight:700">{{ pos_money(r.discount_amount) }}</td>
+          <td style="font-size:0.88rem">{{ r.override_note or '—' }}</td>
+          <td>{{ r.status }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

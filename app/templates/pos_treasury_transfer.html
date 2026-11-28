@@ -13,7 +13,7 @@
 <div class="card">
   {% if not clerk_sources_only|default(false) %}
   <p class="muted" style="margin-top:0;line-height:1.7">
-    <strong>حساب المالك — حقوق الملكية</strong> يظهر في أعلى القائمتين:
+    <strong>المالك — كاش / المالك — مصرف</strong> يظهران في أعلى القائمتين:
     <br>• من المالك → الخزينة = <strong>إيداع رأس مال</strong> (ليس إيراداً).
     <br>• من الخزينة → المالك = <strong>سحب للمالك</strong> (ليس مصروف تشغيل).
   </p>
@@ -25,7 +25,7 @@
         <label>من حساب</label>
         <select name="from_payment_method_id" id="xfer-from" required>
           {% for m in sources %}
-          <option value="{{ m.id }}" data-needs-ref="{% if m.kind.value == 'BANK' or 'توا' in (m.name_ar or '') or 'تداول' in (m.name_ar or '') or 'تداو' in (m.name_ar or '') %}1{% else %}0{% endif %}">{{ pos_wallet_label(m) }} — رصيد {{ balances.get(m.id, 0) }} د.ل</option>
+          <option value="{{ m.id }}" data-needs-ref="{% if m.kind.value == 'BANK' or 'توا' in (m.name_ar or '') or 'تداول' in (m.name_ar or '') or 'تداو' in (m.name_ar or '') %}1{% else %}0{% endif %}">{{ pos_wallet_option_label(m) }}</option>
           {% endfor %}
         </select>
       </div>
@@ -33,7 +33,7 @@
         <label>إلى حساب</label>
         <select name="to_payment_method_id" id="xfer-to" required>
           {% for m in targets %}
-          <option value="{{ m.id }}" data-needs-ref="{% if m.kind.value == 'BANK' or 'توا' in (m.name_ar or '') or 'تداول' in (m.name_ar or '') or 'تداو' in (m.name_ar or '') %}1{% else %}0{% endif %}">{{ pos_wallet_label(m) }} — رصيد {{ balances.get(m.id, 0) }} د.ل</option>
+          <option value="{{ m.id }}" data-needs-ref="{% if m.kind.value == 'BANK' or 'توا' in (m.name_ar or '') or 'تداول' in (m.name_ar or '') or 'تداو' in (m.name_ar or '') %}1{% else %}0{% endif %}">{{ pos_wallet_option_label(m) }}</option>
           {% endfor %}
         </select>
       </div>
@@ -159,7 +159,27 @@
     return (sel.options[sel.selectedIndex].textContent || '').replace(/\s+/g, ' ').trim();
   }
   var refWrap = document.getElementById('xfer-ref-wrap');
+  /** إخفاء الحساب المصدر من قائمة الوجهة — لا يُسمح بالتحويل إلى نفس الحساب. */
+  function syncExcludeSame() {
+    if (!fromSel || !toSel) return;
+    var fromId = fromSel.value;
+    var kept = null;
+    var firstVisible = null;
+    for (var i = 0; i < toSel.options.length; i++) {
+      var opt = toSel.options[i];
+      var same = String(opt.value) === String(fromId);
+      opt.hidden = same;
+      opt.disabled = same;
+      if (same) continue;
+      if (firstVisible === null) firstVisible = opt;
+      if (opt.selected) kept = opt;
+    }
+    if (!kept && firstVisible) {
+      toSel.value = firstVisible.value;
+    }
+  }
   function sync() {
+    syncExcludeSame();
     var need = needsRef(fromSel) || needsRef(toSel);
     if (refWrap) refWrap.hidden = !need;
     if (details) details.classList.toggle('has-ref', need);
@@ -179,6 +199,11 @@
     form.addEventListener('submit', function (e) {
       if (form.getAttribute('data-confirmed') === '1') return;
       e.preventDefault();
+      syncExcludeSame();
+      if (fromSel && toSel && String(fromSel.value) === String(toSel.value)) {
+        alert('لا يمكن التحويل إلى نفس الحساب. اختر حساباً مختلفاً في «إلى حساب».');
+        return;
+      }
       document.getElementById('xfer-c-from').textContent = optText(fromSel);
       document.getElementById('xfer-c-to').textContent = optText(toSel);
       document.getElementById('xfer-c-amount').textContent =

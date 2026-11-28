@@ -1,9 +1,11 @@
 """لوحة تحكم SEO Center — /admin/seo"""
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import func, select
+from sqlalchemy import select
 from starlette.requests import Request
 
 from app.deps import DBSession, require_permission
@@ -27,14 +29,21 @@ from modules.seo.apply_service import (
 )
 from modules.seo.config import seo_config
 from modules.seo.models import (
-    SeoCrawlRun,
     SeoFixRequest,
     SeoIssue,
     SeoPage,
     SeoReport,
     SeoSuggestion,
 )
+from modules.seo.page_registry import list_registry_pages
 from modules.seo.public_pages import list_public_pages
+from modules.seo.scanner_service import (
+    ConcurrentScanError,
+    ScannerConfigError,
+    health_from_last_scan,
+    inventory_rows,
+    run_internal_seo_scan,
+)
 
 router = APIRouter(prefix="/admin/seo", tags=["seo-admin"])
 _view = require_permission(SEO_VIEW)
@@ -60,18 +69,10 @@ def _cfg_ctx() -> dict:
 @router.get("", response_class=HTMLResponse)
 def seo_dashboard(request: Request, db: DBSession, _: User = Depends(_view)):
     env = seo_config()["environment"]
-    last_crawl = db.scalars(
-        select(SeoCrawlRun)
-        .where(SeoCrawlRun.environment == env)
-        .order_by(SeoCrawlRun.id.desc())
-        .limit(1)
-    ).first()
-    sev_rows = db.execute(
-        select(SeoIssue.severity, func.count())
-        .where(SeoIssue.environment == env, SeoIssue.status == "open")
-        .group_by(SeoIssue.severity)
-    ).all()
-    severity_counts = {str(s): int(c) for s, c in sev_rows}
+    health = health_from_last_scan(db, env)
+    last_crawl = health.get("last_crawl")
+    h = health.get("health") or {}
+    sev = (h.get("severity_counts") or {}) if health.get("scanned") else {}
     suggestions = db.scalars(
         select(SeoSuggestion)
         .where(SeoSuggestion.environment == env)
@@ -96,7 +97,9 @@ def seo_dashboard(request: Request, db: DBSession, _: User = Depends(_view)):
             "request": request,
             **_cfg_ctx(),
             "last_crawl": last_crawl,
-            "severity_counts": severity_counts,
+            "health": health,
+            "health_detail": h,
+            "severity_counts": sev,
             "suggestions": suggestions,
             "reports": reports,
             "fixes": fixes,
@@ -106,22 +109,46 @@ def seo_dashboard(request: Request, db: DBSession, _: User = Depends(_view)):
     )
 
 
+@router.post("/scan")
+def seo_run_scan(db: DBSession, user: User = Depends(_apply)):
+    """تشغيل Internal SEO Scan يدوياً — صلاحية seo:apply الموجودة."""
+    _ = user
+    try:
+        crawl = run_internal_seo_scan(db)
+        db.commit()
+    except ConcurrentScanError as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/seo?error={quote(exc.message)}", status_code=303
+        )
+    except ScannerConfigError as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/seo?error={quote(exc.message)}", status_code=303
+        )
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/seo?error={quote(str(exc)[:180])}", status_code=303
+        )
+    return RedirectResponse(
+        f"/admin/seo?flash={quote(f'scan_ok:{crawl.id}:{crawl.pages_scanned}')}",
+        status_code=303,
+    )
+
+
 @router.get("/pages", response_class=HTMLResponse)
 def seo_pages_list(request: Request, db: DBSession, _: User = Depends(_view)):
     public = list_public_pages(db)
-    stored = db.scalars(
-        select(SeoPage)
-        .where(SeoPage.environment == seo_config()["environment"])
-        .order_by(SeoPage.id.desc())
-        .limit(200)
-    ).all()
+    stored = inventory_rows(db)
     return templates.TemplateResponse(
         "admin_seo_pages.html",
         {
             "request": request,
             **_cfg_ctx(),
             "public_pages": public,
-            "stored_pages": stored,
+            "inventory": stored,
+            "registry_count": len(list_registry_pages(db)),
         },
     )
 

@@ -1,5 +1,6 @@
 {# كرت شقة — لوحة الشقق / إعداد الشقق #}
 {% set avail = c.is_available and c.is_active %}
+{% set soon_avail = (not avail) and c.is_active and (c.list_in_available is defined and c.list_in_available) %}
 {% set is_maint = c.status_key == 'maintenance' %}
 {% set needs_clean = c.status_key in ('dirty', 'cleaning') %}
 {% set is_reserved = c.status_key == 'reserved' %}
@@ -7,14 +8,17 @@
 {% set is_await_pay = c.status_key == 'await_pay' %}
 {% set is_extended = c.status_key == 'extended' or (c.is_extended is defined and c.is_extended) %}
 {% set is_occupied = c.status_key == 'occupied' or is_overstay or is_await_pay or is_extended %}
-{# ألوان الهوية: متاحة أخضر · محجوزة برتقالي · مشغولة أحمر · صيانة أصفر #}
-{% set accent = '#16a34a' if avail else ('#eab308' if is_maint else ('#14b8a6' if needs_clean else ('#b45309' if is_overstay else ('#ea580c' if is_await_pay else ('#0ea5e9' if is_extended else ('#f97316' if is_reserved else '#dc2626')))))) %}
+{# ألوان الهوية: متاحة أخضر · محجوزة برتقالي · مشغولة أحمر · صيانة أصفر · تتحرر لاحقاً سماوي #}
+{% set accent = '#16a34a' if avail else ('#0284c7' if soon_avail else ('#eab308' if is_maint else ('#14b8a6' if needs_clean else ('#b45309' if is_overstay else ('#ea580c' if is_await_pay else ('#0ea5e9' if is_extended else ('#f97316' if is_reserved else '#dc2626'))))))) %}
 {% set rooms_n = c.rooms_count if c.rooms_count is defined else 1 %}
 {% set double_n = c.double_beds_count if c.double_beds_count is defined else (c.beds_count if c.beds_count is defined else 1) %}
 {% set single_n = c.single_beds_count if c.single_beds_count is defined else 0 %}
 {% set infant_ok = c.allows_infant if c.allows_infant is defined else false %}
 {% if avail %}
   {% set status_text = 'متاحة' %}
+  {% set status_mod = 'ok' %}
+{% elif soon_avail and c.rentable_from is defined and c.rentable_from %}
+  {% set status_text = 'متاحة من ' ~ (c.rentable_from.strftime('%Y-%m-%d') if c.rentable_from.strftime is defined else c.rentable_from) %}
   {% set status_mod = 'ok' %}
 {% elif is_overstay %}
   {% set status_text = 'منتهي وقت المغادرة' %}
@@ -189,12 +193,12 @@
       {% if _d_in or _d_out %}
       <span class="apt-tile__stay-item apt-tile__stay-item--in">
         <span class="apt-tile__stay-lbl">وصول</span>
-        <span class="apt-tile__stay-val" dir="ltr">{% if _d_in %}{% if _d_in.strftime is defined %}{{ _d_in.strftime('%Y-%m-%d') }}{% else %}{{ _d_in }}{% endif %}{% else %}—{% endif %}</span>
+        <span class="apt-tile__stay-val" dir="ltr">{% if _d_in %}{% if _d_in.strftime is defined %}{{ _d_in.strftime('%Y-%m-%d') }}{% else %}{{ _d_in }}{% endif %}{% if c.check_in_time %} {{ c.check_in_time }}{% endif %}{% else %}—{% endif %}</span>
       </span>
       <span class="apt-tile__stay-arrow" aria-hidden="true">←</span>
       <span class="apt-tile__stay-item apt-tile__stay-item--out">
         <span class="apt-tile__stay-lbl">مغادرة</span>
-        <span class="apt-tile__stay-val" dir="ltr">{% if _d_out %}{% if _d_out.strftime is defined %}{{ _d_out.strftime('%Y-%m-%d') }}{% else %}{{ _d_out }}{% endif %}{% else %}—{% endif %}</span>
+        <span class="apt-tile__stay-val" dir="ltr">{% if _d_out %}{% if _d_out.strftime is defined %}{{ _d_out.strftime('%Y-%m-%d') }}{% else %}{{ _d_out }}{% endif %}{% if c.check_out_time %} {{ c.check_out_time }}{% endif %}{% else %}—{% endif %}</span>
       </span>
       {% else %}
       <span class="apt-tile__stay-item apt-tile__stay-item--in">
@@ -211,14 +215,20 @@
       {% endif %}
     </div>
     {% endif %}
-    {# بيانات النزيل — محجوزة/مشغولة: اسم النزيل الأول + الهاتف + العدد #}
+    {# بيانات النزيل — محجوزة/مشغولة: اسم النزيل الأول (+ الشركة إن وُجدت) + الهاتف + العدد #}
     {% if (is_occupied or is_reserved) and (c.guest_name or c.booking_id) %}
     {% set _gc = (c.guests_count|default(0))|int %}
+    {% set _co = (c.company_name|default('')|string)|trim %}
     <div class="apt-tile__guest" aria-label="بيانات النزيل">
-      {% if c.guest_name %}
-      <div class="apt-tile__guest-name" title="النزيل الأول">
-        <span class="apt-tile__guest-ico" aria-hidden="true">👤</span>
-        <span>{{ c.guest_name }}</span>
+      {% if c.guest_name or _co %}
+      <div class="apt-tile__guest-name" title="{% if _co %}النزيل · الشركة{% else %}النزيل الأول{% endif %}">
+        <span class="apt-tile__guest-ico" aria-hidden="true">{% if _co %}🏢{% else %}👤{% endif %}</span>
+        <span class="apt-tile__guest-who">
+          {% if c.guest_name %}<span class="apt-tile__guest-who-name">{{ c.guest_name }}</span>{% endif %}
+          {% if _co %}
+          <span class="apt-tile__guest-company{% if _co|length > 18 or not c.guest_name %} apt-tile__guest-company--block{% endif %}">{{ _co }}</span>
+          {% endif %}
+        </span>
       </div>
       {% endif %}
       {% if c.guest_phone is defined and c.guest_phone %}
@@ -241,9 +251,16 @@
         <span>{{ c.upcoming_guest_name }}</span>
       </div>
     </div>
+    {% elif soon_avail and c.upcoming_guest_name is defined and c.upcoming_guest_name %}
+    <div class="apt-tile__guest apt-tile__guest--upcoming" aria-label="نزيل الحجز القادم">
+      <div class="apt-tile__guest-name" title="حجز قادم">
+        <span class="apt-tile__guest-ico" aria-hidden="true">📅</span>
+        <span>{{ c.upcoming_guest_name }}</span>
+      </div>
+    </div>
     {% endif %}
     {# مواصفات الشقة (أسرة/غرف) — للشقق المتاحة فقط #}
-    {% if avail %}
+    {% if avail or soon_avail %}
     <div class="apt-tile__amenities" aria-label="مواصفات الشقة">
       <span class="apt-tile__amenity" title="عدد الغرف">{% if img_rooms %}<img class="apt-tile__amenity-ico" src="{{ img_rooms }}" alt="" />{% else %}<span class="apt-tile__amenity-emoji">{{ ic_rooms }}</span>{% endif %} {{ rooms_n }}</span>
       {% if double_n %}<span class="apt-tile__amenity" title="أسرة زوجية">{% if img_double %}<img class="apt-tile__amenity-ico" src="{{ img_double }}" alt="" />{% else %}<span class="apt-tile__amenity-emoji">{{ ic_double }}</span>{% endif %} {{ double_n }}</span>{% endif %}
@@ -253,24 +270,39 @@
     {% endif %}
     {% if is_maint and c.status_detail %}
     <div class="apt-tile__hint apt-tile__hint--maint">{{ c.status_detail }}</div>
-    {% elif avail and c.status_detail %}
+    {% elif (avail or soon_avail) and c.status_detail %}
     <div class="apt-tile__hint apt-tile__hint--upcoming">{{ c.status_detail }}</div>
     {% endif %}
-    {% if c.balance_due > 0 or c.debt_restaurant > 0 or c.debt_stay > 0 or c.debt_laundry > 0 or (c.debt_watch is defined and c.debt_watch) %}
-    <div class="apt-tile__debt" title="مبلغ غير مدفوع — إقامة ومطعم معاً">
-      {% if c.debt_watch is defined and c.debt_watch %}<span aria-hidden="true">🔔</span> {% else %}⚠️ {% endif %}{{ '%.3f'|format(c.balance_due if c.balance_due > 0 else (c.debt_stay + c.debt_laundry + c.debt_restaurant)) }} د.ل
-      {% if c.debt_watch is defined and c.debt_watch %}<span class="apt-tile__debt-rest" style="color:#fee2e2">قيد المطالبة</span>{% endif %}
-      {% if c.debt_restaurant > 0 %}
-      <span class="apt-tile__debt-rest">مطعم {{ '%.3f'|format(c.debt_restaurant) }}</span>
+    {% if (c.balance_due is defined and c.balance_due > 0) or (c.amount_credit is defined and c.amount_credit > 0) or (c.debt_watch is defined and c.debt_watch) %}
+    <div class="apt-tile__balance {% if c.balance_due > 0 %}apt-tile__balance--due{% elif c.amount_credit is defined and c.amount_credit > 0 %}apt-tile__balance--credit{% endif %}"
+         title="{% if c.balance_due > 0 %}مستحق على الحجز{% elif c.amount_credit is defined and c.amount_credit > 0 %}رصيد لصالح الزبون (فائض حجز أو محفظة){% else %}مطالبة بالسداد{% endif %}">
+      {% if c.balance_due > 0 %}
+        {% if c.debt_watch is defined and c.debt_watch %}<span aria-hidden="true">🔔</span> {% endif %}
+        <span>عليه {{ '%.3f'|format(c.balance_due) }} د.ل</span>
+        {% if c.debt_watch is defined and c.debt_watch %}<span class="apt-tile__balance-tag">قيد المطالبة</span>{% endif %}
+      {% elif c.amount_credit is defined and c.amount_credit > 0 %}
+        <span>له رصيد {{ '%.3f'|format(c.amount_credit) }} د.ل</span>
+      {% elif c.debt_watch is defined and c.debt_watch %}
+        <span aria-hidden="true">🔔</span> <span>قيد المطالبة</span>
       {% endif %}
     </div>
     {% endif %}
   </a>
-  {% if c.is_active and (needs_clean or is_reserved or (can_maintain and (avail or is_maint))) %}
+  {% if c.is_active and (needs_clean or is_reserved or is_occupied or (can_maintain and (avail or is_maint))) %}
   <div class="apt-tile__maint-bar">
     <span class="apt-tile__maint-label">إجراء:</span>
     {% if is_reserved and tile_booking_id %}
     <a class="apt-tile__maint-btn apt-tile__maint-btn--checkin" href="/admin/hotel/bookings/{{ tile_booking_id }}#booking-checkin-actions">تسكين</a>
+    {% endif %}
+    {% if is_occupied %}
+    {% set _fb_in = none %}
+    {% if _d_out %}
+      {% set _fb_in = _d_out %}
+    {% endif %}
+    <a class="apt-tile__maint-btn"
+       href="/admin/hotel/bookings/new?room_id={{ c.room_id }}{% if _fb_in %}&amp;check_in={% if _fb_in.strftime is defined %}{{ _fb_in.strftime('%Y-%m-%d') }}{% else %}{{ _fb_in }}{% endif %}{% endif %}"
+       style="text-decoration:none;background:#ecfeff;color:#0e7490;border-color:#67e8f9"
+       title="حجز نزيل آخر بعد مغادرة الحالية">📅 حجز لاحق</a>
     {% endif %}
     {% if needs_clean %}
     <a class="apt-tile__maint-btn" href="/admin/hotel/housekeeping" style="text-decoration:none;background:#fee2e2;color:#b91c1c;border-color:#fecaca">🔔 تعيين تنظيف</a>

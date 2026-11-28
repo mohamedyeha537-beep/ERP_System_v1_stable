@@ -13,6 +13,14 @@ os.environ["DEFAULT_ADMIN_USERNAME"] = "admin"
 os.environ["DEFAULT_ADMIN_PASSWORD"] = "admin123"
 
 from app.main import create_app
+from app.rate_limit import reset_rate_limits_for_tests
+
+
+@pytest.fixture(autouse=True)
+def _clear_rate_limits():
+    reset_rate_limits_for_tests()
+    yield
+    reset_rate_limits_for_tests()
 
 
 @pytest.fixture
@@ -20,6 +28,29 @@ def client():
     app = create_app()
     with TestClient(app) as c:
         yield c
+
+
+def _csrf_from_page(client: TestClient, path: str = "/auth/login") -> str:
+    import re
+
+    page = client.get(path)
+    m = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    if not m:
+        m = re.search(r'name="csrf-token" content="([^"]+)"', page.text)
+    assert m, f"csrf_token missing from {path}"
+    return m.group(1)
+
+
+def _login(client: TestClient, username: str = "admin", password: str = "admin123"):
+    return client.post(
+        "/auth/login",
+        data={
+            "csrf_token": _csrf_from_page(client),
+            "username": username,
+            "password": password,
+        },
+        follow_redirects=False,
+    )
 
 
 def test_health_or_redirect(client: TestClient) -> None:
@@ -34,23 +65,33 @@ def test_login_page_loads(client: TestClient) -> None:
 
 
 def test_login_with_default_admin(client: TestClient) -> None:
-    response = client.post(
-        "/auth/login",
-        data={"username": "admin", "password": "admin123"},
-        follow_redirects=False,
-    )
+    response = _login(client)
     assert response.status_code == 302
     assert response.headers.get("location") == "/"
 
 
 def test_dashboard_after_login(client: TestClient) -> None:
-    client.post("/auth/login", data={"username": "admin", "password": "admin123"})
+    client.post(
+        "/auth/login",
+        data={
+            "csrf_token": _csrf_from_page(client),
+            "username": "admin",
+            "password": "admin123",
+        },
+    )
     response = client.get("/")
     assert response.status_code == 200
 
 
 def test_gl_pages_after_login(client: TestClient) -> None:
-    client.post("/auth/login", data={"username": "admin", "password": "admin123"})
+    client.post(
+        "/auth/login",
+        data={
+            "csrf_token": _csrf_from_page(client),
+            "username": "admin",
+            "password": "admin123",
+        },
+    )
     for path in (
         "/admin/gl/accounts",
         "/admin/gl/journal",
@@ -61,11 +102,23 @@ def test_gl_pages_after_login(client: TestClient) -> None:
 
 
 def test_gl_fiscal_and_opening_balances(client: TestClient) -> None:
-    client.post("/auth/login", data={"username": "admin", "password": "admin123"})
+    client.post(
+        "/auth/login",
+        data={
+            "csrf_token": _csrf_from_page(client),
+            "username": "admin",
+            "password": "admin123",
+        },
+    )
     assert client.get("/admin/gl/fiscal").status_code == 200
     assert client.post(
         "/admin/gl/fiscal",
-        data={"name": "2026", "start_date": "2026-01-01", "end_date": "2026-12-31"},
+        data={
+            "csrf_token": _csrf_from_page(client, "/admin/gl/fiscal"),
+            "name": "2026",
+            "start_date": "2026-01-01",
+            "end_date": "2026-12-31",
+        },
         follow_redirects=False,
     ).status_code == 303
     assert client.get("/admin/gl/opening-balances").status_code == 200

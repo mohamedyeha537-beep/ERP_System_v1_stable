@@ -1,5 +1,6 @@
 /**
  * تنبيه صوتي لطلبات محادثة الويب — تظهر في قسم التوصيل/الاستلام.
+ * حماية: مؤقت واحد، إيقاف عند إخفاء التبويب، لا تداخل طلبات، backoff بعد الفشل.
  */
 (function (global) {
   "use strict";
@@ -8,6 +9,11 @@
   var initialized = false;
   var STORAGE_KEY = "pos_web_chat_known_ids";
   var pollTimer = null;
+  var inFlight = false;
+  var abortCtrl = null;
+  var BASE_MS = 20000;
+  var MAX_MS = 120000;
+  var backoffMs = BASE_MS;
 
   function loadKnownFromStorage() {
     try {
@@ -96,18 +102,59 @@
         var f = document.createElement("form");
         f.method = "post";
         f.action = "/pos/open-order/" + sid;
+        if (global.posEnsureCsrf) global.posEnsureCsrf(f);
+        else {
+          var meta = document.querySelector('meta[name="csrf-token"]');
+          var tok = meta && meta.getAttribute("content");
+          if (tok) {
+            var inp = document.createElement("input");
+            inp.type = "hidden";
+            inp.name = "csrf_token";
+            inp.value = tok;
+            f.appendChild(inp);
+          }
+        }
         document.body.appendChild(f);
         f.submit();
       });
     });
   }
 
+  function clearPollTimer() {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function schedulePoll(ms) {
+    clearPollTimer();
+    pollTimer = setTimeout(pollChatRails, ms);
+  }
+
   function pollChatRails() {
-    if (document.hidden) return;
-    if (!document.getElementById("pos-chat-delivery-incoming")) return;
-    fetch("/pos/web-chat-rails", { credentials: "same-origin" })
+    if (document.hidden) {
+      clearPollTimer();
+      return;
+    }
+    if (!document.getElementById("pos-chat-delivery-incoming")) {
+      schedulePoll(backoffMs);
+      return;
+    }
+    if (inFlight) {
+      schedulePoll(backoffMs);
+      return;
+    }
+    inFlight = true;
+    if (abortCtrl) {
+      try { abortCtrl.abort(); } catch (e) { /* ignore */ }
+    }
+    abortCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var opts = { credentials: "same-origin", cache: "no-store" };
+    if (abortCtrl) opts.signal = abortCtrl.signal;
+    fetch("/pos/web-chat-rails", opts)
       .then(function (r) {
-        if (!r.ok) return null;
+        if (!r.ok) throw new Error("bad status");
         return r.text();
       })
       .then(function (html) {
@@ -123,13 +170,21 @@
           }
         });
         syncKnownIds();
+        backoffMs = BASE_MS;
       })
-      .catch(function () { /* ignore */ });
+      .catch(function (err) {
+        if (err && err.name === "AbortError") return;
+        backoffMs = Math.min(MAX_MS, Math.floor(backoffMs * 1.5));
+      })
+      .finally(function () {
+        inFlight = false;
+        if (!document.hidden) schedulePoll(backoffMs);
+      });
   }
 
   function startPoll() {
     if (pollTimer) return;
-    pollTimer = setInterval(pollChatRails, 20000);
+    schedulePoll(BASE_MS);
   }
 
   function boot() {
@@ -138,6 +193,18 @@
     startPoll();
     document.body.addEventListener("click", unlockAudioOnce, { once: true });
     document.body.addEventListener("keydown", unlockAudioOnce, { once: true });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        clearPollTimer();
+        if (abortCtrl) {
+          try { abortCtrl.abort(); } catch (e) { /* ignore */ }
+        }
+        inFlight = false;
+      } else {
+        backoffMs = BASE_MS;
+        schedulePoll(500);
+      }
+    });
   }
 
   document.body.addEventListener("htmx:afterSwap", function (ev) {

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}بطاقات QR — طاولات وشقق{% endblock %}
+{% block body %}
+<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem">
+  <div>
+    <h1 style="margin:0">بطاقات طلب QR</h1>
+    <p class="muted" style="margin:0.35rem 0 0;font-size:0.9rem">
+      طاولات: <strong>{{ active_tables }}</strong> / {{ table_count }} نشطة ·
+      شقق: <strong>{{ active_rooms }}</strong> / {{ room_count }} نشطة
+    </p>
+    <p class="muted" style="margin:0.25rem 0 0;font-size:0.82rem;dir:ltr">الأساس: {{ base_url }}</p>
+  </div>
+  <div class="row" style="gap:0.5rem;flex-wrap:wrap">
+    <a class="btn" href="/admin/tables">إدارة الطاولات</a>
+    <a class="btn btn-primary" href="/admin/order-qr/download.zip">تحميل ZIP لكل الرموز</a>
+    <button class="btn" type="button" onclick="window.print()">طباعة الصفحة</button>
+  </div>
+</div>
+
+<style>
+  .qr-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(11rem,1fr)); gap:1rem; }
+  .qr-card { border:1px solid #e5e7eb; border-radius:12px; padding:0.85rem; text-align:center; background:#fff; break-inside:avoid; }
+  .qr-card img { width:9rem; height:9rem; object-fit:contain; }
+  .qr-card .lbl { font-weight:700; margin:0.4rem 0 0.15rem; }
+  .qr-card .url { font-size:0.65rem; word-break:break-all; color:#64748b; direction:ltr; }
+  .qr-card.inactive { opacity:0.45; }
+  @media print {
+    .btn, .no-print, nav, .sidebar, header, .topbar { display:none !important; }
+    .qr-card { border-color:#999; }
+  }
+</style>
+
+<div class="card no-print" style="margin-bottom:1rem;background:#eff6ff;border:1px solid #bfdbfe">
+  <p style="margin:0;font-size:0.9rem">
+    ثلاث قنوات تسوق مستقلة:
+    <strong>/shop</strong> توصيل ·
+    <strong>/order/t/…</strong> طاولات (بدون منطقة توصيل) ·
+    <strong>/order/r/…</strong> نزلاء الشقق (على حساب الشقة).
+    تحكم بعرض الفئات من <a href="/catalog/categories">فئات الأصناف</a>
+    (متجر / طاولات / شقق).
+  </p>
+</div>
+
+<h2>الطاولات ({{ table_count }})</h2>
+<div class="qr-grid" style="margin-bottom:2rem">
+  {% for c in tables %}
+  <div class="qr-card {% if not c.active %}inactive{% endif %}">
+    <img src="{{ c.qr }}" alt="QR {{ c.label }}" />
+    <div class="lbl">{{ c.label }}</div>
+    {% if not c.active %}<div class="muted" style="font-size:0.75rem">غير نشطة</div>{% endif %}
+    <div class="url">{{ c.url }}</div>
+  </div>
+  {% else %}
+  <p class="muted">لا توجد طاولات.</p>
+  {% endfor %}
+</div>
+
+<h2>الشقق ({{ room_count }})</h2>
+<div class="qr-grid">
+  {% for c in rooms %}
+  <div class="qr-card {% if not c.active %}inactive{% endif %}">
+    <img src="{{ c.qr }}" alt="QR {{ c.label }}" />
+    <div class="lbl">{{ c.label }}</div>
+    {% if not c.active %}<div class="muted" style="font-size:0.75rem">غير نشطة</div>{% endif %}
+    <div class="url">{{ c.url }}</div>
+  </div>
+  {% else %}
+  <p class="muted">لا توجد شقق.</p>
+  {% endfor %}
+</div>
+{% endblock %}

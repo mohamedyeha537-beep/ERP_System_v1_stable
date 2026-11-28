@@ -25,18 +25,51 @@ def _shift_expense_scope(db: Session, shift_id: int):
     if sh is None:
         return direct
     labels = _known_expense_labels(db)
+    # استرداد محفظة من درج الاستقبال — حتى لو نُسي hotel_shift_id
+    wallet_refund = Purchase.expense_category.like("استرداد محفظة%")
     fallback = [
         Purchase.hotel_shift_id.is_(None),
-        Purchase.created_by_id == sh.user_id,
+        or_(
+            Purchase.created_by_id == sh.user_id,
+            wallet_refund,
+        ),
         or_(
             Purchase.expense_category.like("مصروف وردية%"),
             Purchase.expense_category.in_(labels) if labels else False,
+            wallet_refund,
         ),
     ]
     if sh.opened_at is not None:
         fallback.append(Purchase.created_at >= sh.opened_at)
     fallback.append(Purchase.created_at <= (sh.closed_at or datetime.now(timezone.utc)))
-    return or_(direct, and_(*fallback))
+
+    # أي مصروف على محفظة استقبال الفندق أثناء نافذة الجلسة
+    reception_ids: list[int] = []
+    try:
+        from modules.payments.service import ensure_hotel_reception_payment_methods
+
+        recv = ensure_hotel_reception_payment_methods(db)
+        reception_ids = [int(recv["CASH"].id), int(recv["BANK"].id)]
+    except Exception:  # noqa: BLE001
+        reception_ids = []
+    reception_clause = None
+    if reception_ids and sh.opened_at is not None:
+        reception_clause = and_(
+            Purchase.hotel_shift_id.is_(None),
+            Purchase.payment_method_id.in_(reception_ids),
+            Purchase.created_at >= sh.opened_at,
+            Purchase.created_at <= (sh.closed_at or datetime.now(timezone.utc)),
+            or_(
+                Purchase.business_domain == "hotel",
+                Purchase.business_domain == "HOTEL",
+                wallet_refund,
+            ),
+        )
+
+    parts = [direct, and_(*fallback)]
+    if reception_clause is not None:
+        parts.append(reception_clause)
+    return or_(*parts)
 
 
 def sum_shift_expenses(db: Session, shift_id: int) -> Decimal:
@@ -100,6 +133,66 @@ def list_shift_expenses(db: Session, shift_id: int, *, limit: int = 50) -> list[
         )
         .unique()
         .all()
+    )
+
+
+def is_wallet_refund_expense(purchase: Purchase | None) -> bool:
+    """صرف استرداد محفظة عميل (ليس مصروفاً تشغيلياً عاماً)."""
+    if purchase is None:
+        return False
+    cat = (getattr(purchase, "expense_category", None) or "").strip()
+    note = (getattr(purchase, "note", None) or "").strip()
+    return cat.startswith("استرداد محفظة") or "استرداد محفظة" in note
+
+
+def expense_display_label(purchase: Purchase) -> str:
+    """عنوان واضح للعرض: استرداد لشخص معيّن أو بند المصروف."""
+    if is_wallet_refund_expense(purchase):
+        who = (getattr(purchase, "supplier", None) or "").strip()
+        if who:
+            return f"استرداد محفظة — {who}"
+        return "استرداد محفظة نزيل"
+    cat = (getattr(purchase, "expense_category", None) or "").strip()
+    return cat or "مصروف تشغيلي"
+
+
+def classify_shift_expenses(
+    expenses: list[Purchase],
+) -> tuple[list[Purchase], list[Purchase], Decimal, Decimal, Decimal, Decimal]:
+    """يفصل استرداد المحفظة عن مصروف التشغيل + مجاميع كاش/مصرف.
+
+    يعيد:
+      wallet_refunds, operating_expenses,
+      refund_cash, refund_bank, operating_cash, operating_bank
+    """
+    refunds: list[Purchase] = []
+    operating: list[Purchase] = []
+    ref_c = ref_b = op_c = op_b = Decimal("0")
+    for p in expenses:
+        amt = Decimal(str(p.amount or 0)).quantize(Decimal("0.001"))
+        kind = getattr(getattr(p, "method", None), "kind", None)
+        is_cash = kind == PaymentMethodKind.CASH or (
+            kind is not None and str(getattr(kind, "value", kind)).upper() == "CASH"
+        )
+        if is_wallet_refund_expense(p):
+            refunds.append(p)
+            if is_cash:
+                ref_c += amt
+            else:
+                ref_b += amt
+        else:
+            operating.append(p)
+            if is_cash:
+                op_c += amt
+            else:
+                op_b += amt
+    return (
+        refunds,
+        operating,
+        ref_c.quantize(Decimal("0.001")),
+        ref_b.quantize(Decimal("0.001")),
+        op_c.quantize(Decimal("0.001")),
+        op_b.quantize(Decimal("0.001")),
     )
 
 

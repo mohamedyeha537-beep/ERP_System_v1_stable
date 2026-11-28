@@ -1,0 +1,16 @@
+{# خصم تلقائي من رصيد النزيل — بدون زر يدوي للموظف #}
+{% set _gw_due = (guest_account.amount_due if guest_account is defined and guest_account else 0)|float %}
+{% set _gw_spend = 0 %}
+{% if customer_balance is defined and customer_balance %}
+  {% set _gw_spend = (customer_balance.spendable if customer_balance.spendable is defined else customer_balance.wallet_credit)|float %}
+{% endif %}
+{% if booking.customer_id and _gw_due > 0.0005 and _gw_spend > 0.0005 %}
+<div class="guest-wallet-pay" style="margin:0 0 0.85rem;padding:0.7rem 0.8rem;background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px">
+  <div style="font-weight:800;color:#047857;margin-bottom:0.25rem">خصم تلقائي من رصيد النزيل</div>
+  <p class="muted" style="margin:0;font-size:0.84rem;line-height:1.5">
+    متبقي على الحجز: <strong>{{ '%.3f'|format(_gw_due) }}</strong> د.ل
+    · رصيد قابل للخصم: <strong>{{ '%.3f'|format(_gw_spend) }}</strong> د.ل
+    — يُخصم تلقائياً عند فتح الحجز أو تسجيل المغادرة.
+  </p>
+</div>
+{% endif %}

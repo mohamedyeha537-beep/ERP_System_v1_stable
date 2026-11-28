@@ -179,14 +179,90 @@ def sale_loyalty_discount_total(db: Session, sale_id: int) -> Decimal:
     return loyalty_discount_for_sale(db, sale_id, sale.customer_id)
 
 
+def sale_outstanding_totals(db: Session, sale_ids: list[int]) -> dict[int, Decimal]:
+    """متبقي كل فاتورة دفعة واحدة: الإجمالي − المرتجعات − المدفوعات − خصم الولاء.
+
+    نفس ``sale_outstanding_total`` بدون استعلام لكل فاتورة.
+    """
+    ids = sorted({int(i) for i in sale_ids if i})
+    if not ids:
+        return {}
+    sales = {
+        int(sid): (
+            Decimal(str(total or 0)),
+            int(customer_id) if customer_id else None,
+        )
+        for sid, total, customer_id in db.execute(
+            select(Sale.id, Sale.total, Sale.customer_id).where(Sale.id.in_(ids))
+        ).all()
+    }
+    returned = {
+        int(sid): Decimal(str(amt or 0))
+        for sid, amt in db.execute(
+            select(
+                SaleReturn.original_sale_id,
+                func.coalesce(func.sum(SaleReturn.total), 0),
+            )
+            .where(
+                SaleReturn.original_sale_id.in_(ids),
+                SaleReturn.status == SaleReturnStatus.POSTED,
+            )
+            .group_by(SaleReturn.original_sale_id)
+        ).all()
+        if sid is not None
+    }
+    paid = {
+        int(sid): Decimal(str(amt or 0))
+        for sid, amt in db.execute(
+            select(SalePayment.sale_id, func.coalesce(func.sum(SalePayment.amount), 0))
+            .where(SalePayment.sale_id.in_(ids))
+            .group_by(SalePayment.sale_id)
+        ).all()
+    }
+    points = {
+        int(sid): abs(Decimal(str(pts or 0)))
+        for sid, pts in db.execute(
+            select(
+                LoyaltyTransaction.sale_id,
+                func.coalesce(func.sum(LoyaltyTransaction.points), 0),
+            )
+            .join(Sale, Sale.id == LoyaltyTransaction.sale_id)
+            .where(
+                LoyaltyTransaction.sale_id.in_(ids),
+                LoyaltyTransaction.kind == LoyaltyTxnKind.REDEEM,
+                Sale.customer_id.is_not(None),
+                LoyaltyTransaction.customer_id == Sale.customer_id,
+            )
+            .group_by(LoyaltyTransaction.sale_id)
+        ).all()
+        if sid is not None
+    }
+    rate = Decimal("0")
+    if points:
+        from modules.customers.service import points_to_dinars
+
+        rate = points_to_dinars(db, Decimal("1"))
+    out: dict[int, Decimal] = {}
+    for sid in ids:
+        if sid not in sales:
+            out[sid] = Decimal("0.000")
+            continue
+        gross, _customer_id = sales[sid]
+        remaining = gross - returned.get(sid, Decimal("0"))
+        if remaining < 0:
+            remaining = Decimal("0")
+        loyalty = Decimal("0")
+        if _customer_id and sid in points:
+            loyalty = (points[sid] * rate).quantize(Decimal("0.001"))
+        outstanding = remaining - paid.get(sid, Decimal("0")) - loyalty
+        if outstanding < 0:
+            outstanding = Decimal("0")
+        out[sid] = outstanding.quantize(Decimal("0.001"))
+    return out
+
+
 def sale_outstanding_total(db: Session, sale_id: int) -> Decimal:
-    remaining = sale_remaining_total(db, sale_id)
-    paid = sum_sale_payments(db, sale_id)
-    loyalty = sale_loyalty_discount_total(db, sale_id)
-    outstanding = remaining - paid - loyalty
-    if outstanding < 0:
-        return Decimal("0")
-    return outstanding.quantize(Decimal("0.001"))
+    return sale_outstanding_totals(db, [int(sale_id)]).get(int(sale_id), Decimal("0.000"))
 
 
 def get_open_room_charge(db: Session, sale_id: int):
@@ -537,6 +613,9 @@ def create_sale_return(
     sale = _load_completed_sale(db, sale_id)
     if sale is None:
         raise RefundsError("الفاتورة غير موجودة أو غير مكتملة.")
+    reason_txt = (reason or "").strip()
+    if len(reason_txt) < 3:
+        raise RefundsError("سبب المرتجع إلزامي (3 أحرف على الأقل).")
 
     previous_returned_total = sale_returned_total(db, sale_id)
     returned_qty_map = returned_qty_by_sale_line(db, sale_id)
@@ -590,7 +669,7 @@ def create_sale_return(
         status=SaleReturnStatus.POSTED,
         mode=mode,
         total=total,
-        reason=(reason or "").strip() or None,
+        reason=reason_txt,
         note=(note or "").strip() or None,
         created_by_id=created_by_id,
         approved_by_id=resolved_approved_by_id,

@@ -46,17 +46,17 @@
         {% if pos_is_treasury_clerk is defined and pos_is_treasury_clerk(request) %}
         <optgroup label="خزينة المطعم">
           {% for m in methods if pos_is_main_treasury_wallet(m) %}
-          <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+          <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
           {% endfor %}
         </optgroup>
         <optgroup label="خزينة الفندق">
           {% for m in methods if pos_is_hotel_treasury_wallet(m) %}
-          <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+          <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
           {% endfor %}
         </optgroup>
         {% else %}
         {% for m in methods if pos_is_main_treasury_wallet(m) %}
-        <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+        <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
         {% endfor %}
         {% endif %}
       </select>
@@ -107,6 +107,7 @@
     <div style="flex: 1; min-width: 14rem">
       <label for="note">ملاحظة</label>
       <input id="note" name="note" placeholder="تفاصيل" />
+      <p class="muted" style="margin: 0.25rem 0 0; font-size: 0.82rem">سلفة الموظف تُقبل فقط إذا كان الاسم مسجّلاً في الموظفين، حتى تُخصم من راتبه.</p>
     </div>
     <button class="btn btn-primary" type="submit">تسجيل</button>
   </form>

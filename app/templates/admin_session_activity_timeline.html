@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ session_title }} — حركات{% endblock %}
+{% block body %}
+<p style="margin:0 0 0.5rem">
+  <a href="/admin/session-activity">تتبع الحركات</a>
+  ·
+  <a href="/admin/session-activity/{{ domain }}">{{ domain_label }}</a>
+</p>
+<h1 style="margin-top:0">{{ session_title }}</h1>
+{% if session_meta.opened_at %}
+<p class="muted" style="margin:-0.35rem 0 1rem">
+  فتح: {{ pos_format_dt(session_meta.opened_at) }}
+  {% if session_meta.closed_at %} · إغلاق: {{ pos_format_dt(session_meta.closed_at) }}{% endif %}
+  {% if session_meta.status %} · {{ session_meta.status }}{% endif %}
+</p>
+{% endif %}
+
+<form method="get" class="card" style="margin-bottom:1rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.65rem;align-items:end">
+  <div>
+    <label style="font-size:0.82rem">نوع الإجراء</label>
+    <select name="action">
+      <option value="">— الكل —</option>
+      {% for key, label in action_labels.items() %}
+      <option value="{{ key }}"{% if action_filter == key %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label style="font-size:0.82rem">بحث في الملخص</label>
+    <input type="search" name="q" value="{{ q }}" placeholder="اسم صنف…" />
+  </div>
+  <div>
+    <button class="btn btn-primary" type="submit">تصفية</button>
+  </div>
+</form>
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem">
+    <h2 style="margin:0">سجل الحركات</h2>
+    <span class="muted" style="font-size:0.88rem">{{ total }} حدث</span>
+  </div>
+  <div class="sticky-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>الوقت</th>
+          <th>العامل</th>
+          <th>الإجراء</th>
+          <th>الملخص</th>
+          <th>قبل → بعد</th>
+          <th>روابط</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in event_rows %}
+        {% set ev = row.ev %}
+        <tr>
+          <td dir="ltr" style="white-space:nowrap;font-variant-numeric:tabular-nums">{{ pos_format_dt(ev.created_at, '%Y-%m-%d %H:%M:%S') }}</td>
+          <td>{{ ev.actor_name or '—' }}</td>
+          <td><span class="badge">{{ action_labels.get(ev.action, ev.action) }}</span></td>
+          <td>{{ ev.summary_ar }}</td>
+          <td style="font-size:0.82rem;max-width:280px;word-break:break-word">
+            {% if row.before or row.after %}
+            <span class="muted">{{ row.before or '—' }}</span>
+            →
+            <span>{{ row.after or '—' }}</span>
+            {% else %}—{% endif %}
+          </td>
+          <td style="white-space:nowrap">
+            {% if row.sale_id %}<a href="/pos/receipt/{{ row.sale_id }}">فاتورة #{{ row.sale_id }}</a>{% endif %}
+            {% if row.booking_id %}{% if row.sale_id %} · {% endif %}<a href="/hotel/bookings/{{ row.booking_id }}">حجز #{{ row.booking_id }}</a>{% endif %}
+            {% if not row.sale_id and not row.booking_id %}—{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="muted" style="text-align:center;padding:1.5rem">لا توجد حركات مسجّلة لهذه الجلسة.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if pages > 1 %}
+  <div style="display:flex;gap:0.5rem;margin-top:1rem">
+    {% if page > 1 %}<a class="btn" href="?page={{ page - 1 }}&action={{ action_filter }}&q={{ q }}">السابق</a>{% endif %}
+    <span class="muted" style="align-self:center">صفحة {{ page }} / {{ pages }}</span>
+    {% if page < pages %}<a class="btn" href="?page={{ page + 1 }}&action={{ action_filter }}&q={{ q }}">التالي</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<details class="card" style="margin-top:1rem">
+  <summary style="cursor:pointer;font-weight:600">مقترح تنبيهات السلامة (نقاش فقط)</summary>
+  <p class="muted" style="margin:0.65rem 0;font-size:0.88rem;line-height:1.5">
+    لا تُنفَّذ تنبيهات تلقائية حالياً. الجدول أدناه للاتفاق على القواعد قبل أي OTP أو منع.
+  </p>
+  <ul style="margin:0;padding-inline-start:1.2rem;line-height:1.7;font-size:0.9rem">
+    {% for row in fraud_proposal %}
+    <li><strong>{{ row.signal }}</strong> — {{ row.meaning }}</li>
+    {% endfor %}
+  </ul>
+</details>
+{% endblock %}

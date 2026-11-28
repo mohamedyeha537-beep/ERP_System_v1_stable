@@ -152,7 +152,13 @@ def activity_count_api(request: Request, db: DBSession, user: User = Depends(_pe
     from modules.platform.business_domain import resolve_finance_domain
 
     finance_domain = resolve_finance_domain(user, request.session)
-    return JSONResponse({"count": bell_unread_count(db, user.id, domain=finance_domain)})
+    return JSONResponse(
+        {"count": bell_unread_count(db, user.id, domain=finance_domain)},
+        headers={
+            "Cache-Control": "private, max-age=15",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/mark-seen")

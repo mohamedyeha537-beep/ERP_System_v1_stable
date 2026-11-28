@@ -16,6 +16,7 @@ _PUBLIC_PREFIXES: tuple[str, ...] = (
     "products/",
     "hotel/rooms/",
     "hotel/room_media/",
+    "kds_sounds/",
 )
 
 
@@ -49,6 +50,18 @@ def _is_public_path(relative: str) -> bool:
     return any(rel.startswith(p) for p in _PUBLIC_PREFIXES)
 
 
+def _guess_media_type(path: Path) -> str | None:
+    ext = path.suffix.lower()
+    return {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".aac": "audio/aac",
+        ".webm": "audio/webm",
+    }.get(ext)
+
+
 @router.get("/uploads/{file_path:path}")
 def serve_upload(
     file_path: str,
@@ -60,8 +73,10 @@ def serve_upload(
     if fp is None:
         raise HTTPException(status_code=404, detail="الملف غير موجود.")
 
+    media = _guess_media_type(fp)
+
     if _is_public_path(file_path):
-        return FileResponse(fp)
+        return FileResponse(fp, media_type=media)
 
     if user is None:
         raise HTTPException(status_code=401, detail="يجب تسجيل الدخول لعرض هذا الملف.")
@@ -70,4 +85,4 @@ def serve_upload(
         # 404 وليس 403 لتقليل تسريب وجود الملف
         raise HTTPException(status_code=404, detail="الملف غير موجود.")
 
-    return FileResponse(fp)
+    return FileResponse(fp, media_type=media)

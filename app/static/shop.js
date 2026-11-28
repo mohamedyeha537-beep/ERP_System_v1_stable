@@ -4,13 +4,29 @@
 
 
 
-  var STORAGE_KEY = "pos_shop_token";
-
-  var REF_KEY = "pos_shop_ref";
-
+  var pageCfg = window.__SHOP_PAGE__ || {};
+  var shopHours = pageCfg.hours || {};
+  var orderChannel = String(pageCfg.channel || "delivery").toLowerCase();
+  var isVenueOrder = orderChannel === "table" || orderChannel === "room";
+  var STORAGE_KEY = isVenueOrder
+    ? "pos_order_token_" + orderChannel + "_" + String(pageCfg.locationToken || "")
+    : "pos_shop_token";
   var token = localStorage.getItem(STORAGE_KEY) || "";
-
+  var REF_KEY = "pos_shop_ref";
   var state = null;
+
+  function apiRoot() {
+    return isVenueOrder ? "/api/order" : "/api/shop";
+  }
+
+  function withChannelBody(body) {
+    body = body || {};
+    if (isVenueOrder) {
+      body.channel = orderChannel;
+      body.location_token = pageCfg.locationToken || "";
+    }
+    return body;
+  }
 
   var sections = [];
 
@@ -38,15 +54,10 @@
 
   var shareProductId = null;
 
-  var checkoutDraft = { name: "", phone: "", referral: "" };
+  var checkoutDraft = { name: "", phone: "", referral: "", zoneId: "" };
   var autofilledGuestName = "";
   var lookupPhoneTimer = null;
   var lastLookupPhone = "";
-
-
-
-  var pageCfg = window.__SHOP_PAGE__ || {};
-  var shopHours = pageCfg.hours || {};
 
   function ordersOpen() {
     if (shopHours && shopHours.enforce === true && shopHours.is_open === false) {
@@ -126,19 +137,54 @@
 
     var refEl = document.getElementById("shop-referral");
 
+    var zoneEl = document.getElementById("shop-zone");
+
     if (nameEl && nameEl.value.trim()) checkoutDraft.name = nameEl.value.trim();
 
     if (phoneEl && phoneEl.value.trim()) checkoutDraft.phone = phoneEl.value.trim();
 
     if (refEl && refEl.value.trim()) checkoutDraft.referral = refEl.value.trim();
 
+    if (zoneEl) checkoutDraft.zoneId = zoneEl.value || "";
+
+  }
+
+  function moneyNum(v) {
+    var n = Number(v);
+    return isFinite(n) ? n : 0;
+  }
+
+  /** يحدّث أجرة التوصيل والإجمالي من المنطقة المختارة (معاينة فورية). */
+  function syncDeliveryTotalsPreview(fulfillment, zoneId) {
+    if (!state) return;
+    fulfillment = String(fulfillment || state.fulfillment || "PICKUP").toUpperCase();
+    zoneId = zoneId != null && zoneId !== undefined ? String(zoneId) : "";
+    var fee = 0;
+    if (fulfillment === "DELIVERY" && zoneId) {
+      var zones = state.delivery_zones || [];
+      for (var i = 0; i < zones.length; i++) {
+        if (String(zones[i].id) === zoneId) {
+          fee = moneyNum(zones[i].fee);
+          state.delivery_zone_id = zones[i].id;
+          state.delivery_zone_name = zones[i].name_ar || "";
+          break;
+        }
+      }
+    } else if (fulfillment !== "DELIVERY") {
+      state.delivery_zone_id = null;
+      state.delivery_zone_name = "";
+    }
+    state.fulfillment = fulfillment;
+    state.delivery_fee = fee.toFixed(3);
+    var items = moneyNum(state.payment_amount != null ? state.payment_amount : state.cart_total);
+    state.customer_total = (items + fee).toFixed(3);
   }
 
 
 
   function clearCheckoutDraft() {
 
-    checkoutDraft = { name: "", phone: "", referral: "" };
+    checkoutDraft = { name: "", phone: "", referral: "", zoneId: "" };
     autofilledGuestName = "";
     lastLookupPhone = "";
     if (lookupPhoneTimer) {
@@ -328,13 +374,19 @@
 
     if (token) {
 
-      return api("GET", "/api/shop/session?token=" + encodeURIComponent(token))
+      return api(
+        "GET",
+        apiRoot() +
+          "/session?token=" +
+          encodeURIComponent(token) +
+          (isVenueOrder ? "&channel=" + encodeURIComponent(orderChannel) : "")
+      )
 
         .then(function (res) {
 
           state = res.state;
 
-          referralEnabled = !!state.referral_enabled;
+          referralEnabled = !!(state && state.referral_enabled);
 
           return token;
 
@@ -360,13 +412,19 @@
 
   function createSession() {
 
-    return api("POST", "/api/shop/session").then(function (res) {
+    var req = isVenueOrder
+      ? api("POST", apiRoot() + "/session", withChannelBody({}))
+      : api("POST", apiRoot() + "/session");
+
+    return req.then(function (res) {
 
       token = res.token;
 
       localStorage.setItem(STORAGE_KEY, token);
 
-      return loadState().then(applyStoredReferral);
+      return loadState().then(function () {
+        if (!isVenueOrder) return applyStoredReferral();
+      });
 
     });
 
@@ -376,11 +434,17 @@
 
   function loadState() {
 
-    return api("GET", "/api/shop/session?token=" + encodeURIComponent(token)).then(function (res) {
+    return api(
+      "GET",
+      apiRoot() +
+        "/session?token=" +
+        encodeURIComponent(token) +
+        (isVenueOrder ? "&channel=" + encodeURIComponent(orderChannel) : "")
+    ).then(function (res) {
 
       state = res.state;
 
-      referralEnabled = !!state.referral_enabled;
+      referralEnabled = !!(state && state.referral_enabled);
 
       updateBadge();
 
@@ -440,7 +504,12 @@
       applyCatalogFilter();
       return Promise.resolve();
     }
-    return api("GET", "/api/shop/catalog").then(function (res) {
+    return api(
+      "GET",
+      apiRoot() +
+        "/catalog" +
+        (isVenueOrder ? "?channel=" + encodeURIComponent(orderChannel) : "")
+    ).then(function (res) {
       sections = res.sections || [];
       categoryFilterMap = res.filter_map || {};
       allProducts = res.products || [];
@@ -746,9 +815,11 @@
 
           '<p class="shop-card-price">' +
 
-          esc(p.sell_price) +
+          (p.is_free
+            ? '<span style="color:#15803d;font-weight:700">مجاني</span>'
+            : esc(p.sell_price) + " د.ل") +
 
-          " د.ل</p>" +
+          "</p>" +
 
           rating +
 
@@ -1302,9 +1373,48 @@
 
     captureCheckoutDraft();
 
+    if (isVenueOrder) {
+      var vName = checkoutDraft.name || (state && state.guest_name) || "";
+      var vPhone = checkoutDraft.phone || (state && state.guest_phone) || "";
+      var loc = pageCfg.locationLabel || "";
+      var hint =
+        orderChannel === "room"
+          ? "الطلب يُقيَّد على حساب الشقة ويصل للكاشير وواتساب الموظفين."
+          : "الطلب يُرسل مباشرة إلى جلسة البيع وواتساب الموظفين — بدون توصيل.";
+      drawerBody.innerHTML =
+        '<div class="shop-field" style="background:#eff6ff;padding:0.75rem;border-radius:10px;margin-bottom:0.75rem">' +
+        "<strong>" +
+        esc(loc) +
+        "</strong><p class=\"muted\" style=\"margin:0.35rem 0 0;font-size:0.85rem\">" +
+        esc(hint) +
+        "</p></div>" +
+        '<div class="shop-field"><label>الاسم (اختياري)</label><input id="shop-name" value="' +
+        esc(vName) +
+        '" maxlength="120" autocomplete="name" /></div>' +
+        '<div class="shop-field"><label>الهاتف (اختياري)</label><input id="shop-phone" type="tel" dir="ltr" value="' +
+        esc(vPhone) +
+        '" placeholder="09xxxxxxxx" autocomplete="tel" /></div>';
+      drawerFoot.innerHTML =
+        '<div class="shop-summary">المجموع: <strong>' +
+        money(state && state.cart_total) +
+        "</strong></div>" +
+        (ordersOpen()
+          ? '<button type="button" class="shop-btn-primary" id="shop-place-order">تأكيد الطلب</button>'
+          : '<p class="shop-closed-note">' + esc(closedMessage()) + "</p>") +
+        '<button type="button" class="shop-btn-secondary" id="shop-back-cart">رجوع للسلة</button>';
+      return;
+    }
+
     var zones = (state && state.delivery_zones) || [];
 
     var fulfillment = (state && state.fulfillment) || "PICKUP";
+
+    var selectedZoneId =
+      checkoutDraft.zoneId ||
+      (state && state.delivery_zone_id != null ? String(state.delivery_zone_id) : "") ||
+      "";
+
+    syncDeliveryTotalsPreview(fulfillment, fulfillment === "DELIVERY" ? selectedZoneId : "");
 
     var guestName = checkoutDraft.name || (state && state.guest_name) || "";
 
@@ -1378,7 +1488,7 @@
 
                 '"' +
 
-                (String(state.delivery_zone_id) === String(z.id) ? " selected" : "") +
+                (String(selectedZoneId) === String(z.id) ? " selected" : "") +
 
                 ">" +
 
@@ -1404,7 +1514,11 @@
 
       money(state.payment_amount) +
 
-      (Number(state.delivery_fee) > 0 ? "<br>التوصيل: " + money(state.delivery_fee) : "") +
+      (fulfillment === "DELIVERY"
+
+        ? "<br>التوصيل: " + money(state.delivery_fee || 0)
+
+        : "") +
 
       "<br><strong>الإجمالي: " +
 
@@ -1419,6 +1533,22 @@
       '<button type="button" class="shop-btn-secondary" id="shop-back-cart">رجوع للسلة</button>';
 
     wireGuestPhoneLookup();
+
+    var zoneSelect = document.getElementById("shop-zone");
+
+    if (zoneSelect) {
+
+      zoneSelect.addEventListener("change", function () {
+
+        checkoutDraft.zoneId = zoneSelect.value || "";
+
+        syncDeliveryTotalsPreview("DELIVERY", checkoutDraft.zoneId);
+
+        renderCheckoutStep();
+
+      });
+
+    }
 
   }
 
@@ -1486,7 +1616,11 @@
       return;
     }
 
-    api("POST", "/api/shop/cart/add", { token: token, product_id: pid, qty: "1" })
+    api(
+      "POST",
+      apiRoot() + "/cart/add",
+      withChannelBody({ token: token, product_id: pid, qty: "1" })
+    )
 
       .then(function (res) {
 
@@ -1528,7 +1662,11 @@
       return;
     }
 
-    api("POST", "/api/shop/cart/update", { token: token, product_id: pid, qty: String(qty) })
+    api(
+      "POST",
+      apiRoot() + "/cart/update",
+      withChannelBody({ token: token, product_id: pid, qty: String(qty) })
+    )
 
       .then(function (res) {
 
@@ -1563,6 +1701,47 @@
     captureCheckoutDraft();
 
     checkoutDraft.name = name.trim();
+
+    if (isVenueOrder) {
+      phone = (phone || "").trim();
+      if (phone) {
+        var venuePhoneErr = validateCheckoutPhone(phone);
+        if (venuePhoneErr) {
+          showToast(venuePhoneErr);
+          return;
+        }
+        phone = normalizePhoneInput(phone);
+        checkoutDraft.phone = phone;
+      }
+      api(
+        "POST",
+        apiRoot() + "/checkout/submit",
+        withChannelBody({
+          token: token,
+          name: name.trim() || null,
+          phone: phone || null,
+        })
+      )
+        .then(function (res) {
+          state = state || {};
+          state.sale_id = res.sale_id;
+          state.confirmation_message = res.confirmation_message;
+          state.confirmation_parts = res.confirmation_parts || [
+            res.confirmation_message || "تم إرسال الطلب",
+          ];
+          state.cart = [];
+          state.cart_count = 0;
+          checkoutStep = "done";
+          updateBadge();
+          renderDrawer();
+        })
+        .catch(function (e) {
+          showToast(
+            errorMessage(e, "تعذّر إتمام الطلب — تحقق من البيانات وحاول مرة أخرى")
+          );
+        });
+      return;
+    }
 
     var phoneErr = validateCheckoutPhone(phone);
 
@@ -1917,7 +2096,7 @@
 
     if (e.target.id === "shop-clear-cart") {
 
-      api("POST", "/api/shop/cart/clear", { token: token })
+      api("POST", apiRoot() + "/cart/clear", withChannelBody({ token: token }))
 
         .then(function (res) {
 
@@ -2015,7 +2194,17 @@
 
       captureCheckoutDraft();
 
-      state.fulfillment = ful.getAttribute("data-fulfillment");
+      var nextFul = ful.getAttribute("data-fulfillment") || "PICKUP";
+
+      state.fulfillment = nextFul;
+
+      if (nextFul !== "DELIVERY") {
+
+        checkoutDraft.zoneId = "";
+
+      }
+
+      syncDeliveryTotalsPreview(nextFul, nextFul === "DELIVERY" ? checkoutDraft.zoneId : "");
 
       renderCheckoutStep();
 

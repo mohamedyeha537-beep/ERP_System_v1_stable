@@ -4,7 +4,7 @@
 {% block body %}
 <h1>تقرير تأجير الشقق{% if domain_label %} — {{ domain_label }}{% endif %}</h1>
 <p class="muted" style="margin-top:-0.35rem;margin-bottom:0.75rem">
-  حجوزات تتقاطع مع الفترة — عدد الشقق المؤجّرة، القيمة المالية، المدفوع، والمتبقي.
+  حجوزات تتقاطع مع الفترة — القيمة المالية، <strong>إجمالي المدفوع بكل الوسائل</strong> (كاش/مصرف/محفظة)، والمتبقي.
   <a href="/admin/hotel/reports/bookings">عرض من تقارير الفندق ←</a>
 </p>
 {{ reports_nav('hotel_bookings') }}
@@ -25,7 +25,19 @@
     <div class="stat-card"><div class="label">إجمالي الليالي</div><div class="value">{{ summary.nights_total }}</div></div>
     <div class="stat-card"><div class="label">القيمة المالية</div><div class="value">{{ summary.folio_total }} د.ل</div></div>
     <div class="stat-card"><div class="label">منها إقامة</div><div class="value">{{ summary.accommodation_total }} د.ل</div></div>
-    <div class="stat-card good"><div class="label">المدفوع</div><div class="value">{{ summary.paid_total }} د.ل</div></div>
+    <div class="stat-card good">
+      <div class="label">إجمالي المدفوع (كل الوسائل)</div>
+      <div class="value">{{ summary.paid_total }} د.ل</div>
+      {% if (summary.paid_cash|default(0)) or (summary.paid_bank|default(0)) or (summary.paid_other|default(0)) %}
+      <div class="muted" style="font-size:0.75rem;margin-top:0.25rem;line-height:1.4">
+        كاش {{ summary.paid_cash|default(0) }}
+        · مصرف {{ summary.paid_bank|default(0) }}
+        {% if (summary.paid_other|default(0)) > 0 %}
+        · محفظة/شركات {{ summary.paid_other }}
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
     <div class="stat-card {% if summary.balance_total > 0 %}bad{% else %}good{% endif %}"><div class="label">المتبقي</div><div class="value">{{ summary.balance_total }} د.ل</div></div>
     <div class="stat-card"><div class="label">مسكّن / مغادر</div><div class="value">{{ summary.checked_in_count }} / {{ summary.checked_out_count }}</div></div>
   </div>
@@ -46,7 +58,7 @@
         <th>حالة الحجز</th>
         <th>حالة الدفع</th>
         <th>القيمة</th>
-        <th>مدفوع</th>
+        <th>مدفوع (كل الوسائل)</th>
         <th>متبقي</th>
       </tr>
     </thead>

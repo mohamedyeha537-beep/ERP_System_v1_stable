@@ -121,8 +121,57 @@
 
 <section id="notif-panel-modules" hidden>
 <div class="card pos-guide-panel" style="border-color:#bbf7d0;background:#f0fdf4;margin-bottom:1rem">
-  <p style="margin:0;font-size:0.9rem">أوقف مجموعة كاملة (مثل الموظفين أو المخزون) دون حذف القوالب. يمكن أيضاً إيقاف حدث واحد من تبويب «الأحداث».</p>
+  <p style="margin:0;font-size:0.9rem">
+    أوقف مجموعة كاملة دون حذف القوالب.
+    <strong>مهم:</strong> اختيار n8n بدل TextMeBot لا يوقف الإرسال — يغيّر مسار التوصيل فقط.
+    لإيقاف الفندق أو المطعم كمجال راجع أيضاً
+    <a href="/admin/notifications/delivery">إعدادات الإرسال</a>.
+  </p>
 </div>
+
+{% if module_groups is defined %}
+{% for gkey, glabel, children in module_groups %}
+<div class="card" style="margin-bottom:0.85rem">
+  <div class="row" style="justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.5rem">
+    <h2 style="margin:0;font-size:1.05rem">{{ glabel }}</h2>
+    <div class="row" style="gap:0.35rem">
+      <form method="post" action="/admin/notifications/modules/group-toggle" style="margin:0">
+        <input type="hidden" name="group_key" value="{{ gkey }}" />
+        <input type="hidden" name="enable" value="1" />
+        <button type="submit" class="btn" style="background:#dcfce7;border-color:#86efac;color:#15803d">تفعيل الكل</button>
+      </form>
+      <form method="post" action="/admin/notifications/modules/group-toggle" style="margin:0">
+        <input type="hidden" name="group_key" value="{{ gkey }}" />
+        <input type="hidden" name="enable" value="0" />
+        <button type="submit" class="btn" style="background:#fef2f2;border-color:#fca5a5;color:#b91c1c">إيقاف الكل</button>
+      </form>
+    </div>
+  </div>
+  <table class="table">
+    <thead><tr><th>القسم</th><th>الوصف</th><th>التفعيل</th></tr></thead>
+    <tbody>
+    {% for key, label, _prefixes in modules %}
+    {% if key in children %}
+    {% set on = module_enabled[key] if module_enabled is defined else true %}
+    <tr{% if not on %} style="opacity:0.72"{% endif %}>
+      <td><code>{{ key }}</code></td>
+      <td>{{ label }}</td>
+      <td>
+        <form method="post" action="/admin/notifications/modules/toggle" style="margin:0;display:inline">
+          <input type="hidden" name="module_key" value="{{ key }}" />
+          <button type="submit" class="btn" style="min-width:5.5rem;{% if on %}background:#dcfce7;border-color:#86efac;color:#15803d{% else %}background:#fef2f2;border-color:#fca5a5;color:#b91c1c{% endif %}">
+            {% if on %}مفعّل{% else %}معطّل{% endif %}
+          </button>
+        </form>
+      </td>
+    </tr>
+    {% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endfor %}
+{% else %}
 <table class="table">
   <thead><tr><th>المجموعة</th><th>الوصف</th><th>التفعيل</th></tr></thead>
   <tbody>
@@ -145,6 +194,7 @@
   {% endif %}
   </tbody>
 </table>
+{% endif %}
 </section>
 
 <section id="notif-panel-events" hidden>

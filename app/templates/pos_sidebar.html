@@ -37,6 +37,7 @@
 {% set kitchen_workflow_enabled = _op.get('kitchen_workflow_enabled', true) %}
 
 <form method="post" action="/pos/new-order" style="margin:0 0 0.45rem">
+  {% include "_csrf_field.html" %}
   <button type="submit" class="btn btn-primary" style="width:100%;font-size:0.9rem;padding:0.45rem 0.55rem">
     ＋ طلب جديد
   </button>
@@ -66,11 +67,14 @@
 
 {% if sale.lines %}
 <div class="pos-print-row no-print" style="display:flex;gap:0.35rem;flex-wrap:wrap;margin:0.35rem 0">
+  {# طباعة أوامر المطبخ على جهاز KDS عبر الوكيل — لا زر طباعة يدوي أثناء الطلب المفتوح #}
+  {% if sale.status.value == 'COMPLETED' %}
   <button type="button" class="btn btn-primary pos-receipt-print-btn" data-sale-id="{{ sale.id }}"
-     data-doc-kind="{% if sale.status.value == 'COMPLETED' %}invoice{% else %}prebill{% endif %}"
+     data-doc-kind="invoice"
      style="flex:1;min-width:7rem;font-weight:700;padding:0.4rem 0.55rem">
-    🖨 طباعة
+    🖨 طباعة الفاتورة
   </button>
+  {% endif %}
   <button type="button" class="btn pos-receipt-preview-btn" data-sale-id="{{ sale.id }}"
      data-doc-kind="{% if sale.status.value == 'COMPLETED' %}invoice{% else %}prebill{% endif %}"
      style="flex:1;min-width:7rem;padding:0.4rem 0.55rem">
@@ -107,21 +111,21 @@
   </div>
   {% elif sale_sent_kitchen %}
   <div style="background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px;padding:0.5rem;margin:0.45rem 0;font-size:0.82rem;color:#047857">
-    ✓ تم الإرسال للتجهيز — تُطبَع تذاكر المطبخ تلقائياً (إن كان الوكيل يعمل). يمكنك إعادة الطباعة من زر «طباعة» أعلاه.
-    <br />
-    <a href="/admin/kds/print-sale/{{ sale.id }}?autoprint=1" target="_blank" rel="noopener">ورقة تجميع المطبخ</a>
+    ✓ تم الإرسال للتجهيز — المعجنات/المشويات على جهاز المطبخ؛ المشروبات تُطبَع فوراً على طابعة نقطة البيع كأمر تنفيذ للبار. الفاتورة النهائية عند التحصيل.
     {% if ctx == 'ROOM' and session_room_id and can_charge_room %}
-    · <a href="#charge-room-form" style="font-weight:700;color:#b45309">إتمام قيد الشقة</a>
+    <br /><a href="#charge-room-form" style="font-weight:700;color:#b45309">إتمام قيد الشقة</a>
     {% elif ctx != 'ROOM' and can_pay %}
-    · <button type="button" class="pos-checkout-modal-btn" data-sale-id="{{ sale.id }}" style="font-weight:700;background:none;border:none;padding:0;color:#1d4ed8;cursor:pointer;text-decoration:underline">التحصيل</button>
+    <br /><button type="button" class="pos-checkout-modal-btn" data-sale-id="{{ sale.id }}" style="font-weight:700;background:none;border:none;padding:0;color:#1d4ed8;cursor:pointer;text-decoration:underline">التحصيل</button>
     {% elif ctx == 'ROOM' and can_pay %}
-    · <button type="submit" form="charge-room-form" formaction="/pos/settle-as-pay" formmethod="post" style="font-weight:700;background:none;border:none;padding:0;color:#1d4ed8;cursor:pointer;text-decoration:underline">التحصيل والدفع</button>
+    <br /><button type="submit" form="charge-room-form" formaction="/pos/settle-as-pay" formmethod="post" style="font-weight:700;background:none;border:none;padding:0;color:#1d4ed8;cursor:pointer;text-decoration:underline">التحصيل والدفع</button>
     {% endif %}
   </div>
   {% if can_void_after_kitchen %}
   <div class="no-print" style="margin:0.35rem 0">
     {% if void_supervisor_configured %}
     <button type="button" class="btn pos-void-sale-btn" data-sale-id="{{ sale.id }}"
+      data-sale-amount="{{ '%.3f'|format(sale.total|float) }}"
+      data-full-void="1"
       style="width:100%;font-size:0.82rem;background:#fef2f2;color:#b91c1c;border-color:#fca5a5">
       ✕ إلغاء الفاتورة (بعد المطبخ)
     </button>
@@ -141,8 +145,9 @@
     {% set can_send = (ctx == 'TABLE' and sale.table_id) or (ctx == 'ROOM' and session_room_id) or (ctx == 'EXTERNAL' and customer and ext_delivery_ok) %}
     {% if can_send %}
     <form method="post" action="/pos/send-kitchen" id="send-kitchen-form" style="margin:0.45rem 0">
+      {% include "_csrf_field.html" %}
       <button type="submit" class="btn" style="width:100%;background:#059669;border-color:#047857;color:#fff;font-weight:700">
-        إرسال للتجهيز وطباعة
+        إرسال للتجهيز
       </button>
     </form>
     {% endif %}
@@ -156,6 +161,7 @@
 
 {% elif ctx == 'ROOM' %}
 <form method="post" action="/pos/charge-room" id="charge-room-form" style="margin-top:0.5rem">
+  {% include "_csrf_field.html" %}
   <label style="display:block;font-size:0.78rem;color:var(--muted);margin:0 0 0.2rem">هاتف نزيل رقم 1 (واتساب / ولاء ليبي)</label>
   <input class="input" type="tel" name="room_guest_phone" dir="ltr"
          value="{{ session_room_phone|default('') }}"
@@ -195,7 +201,7 @@
     {% endif %}
   </div>
   <p class="muted" style="font-size:0.72rem;margin:0.45rem 0 0;text-align:center;line-height:1.45">
-    «تسجيل الشقة» يُسجّل على حساب الغرفة. «التحصيل والدفع» إذا غيّر النزيل رأيه ويريد الدفع الآن.
+    «تسجيل الشقة» يُسجّل على حساب الشقة. «التحصيل والدفع» إذا غيّر النزيل رأيه ويريد الدفع الآن.
   </p>
 </form>
 
@@ -205,6 +211,7 @@
 </button>
 {% if can_hotel_charge %}
 <form method="post" action="/pos/settle-as-room" style="margin-top:0.45rem">
+  {% include "_csrf_field.html" %}
   <button type="submit" class="btn" style="width:100%;font-size:0.85rem;background:#fff7ed;color:#9a3412;border-color:#fdba74">
     🏨 تسجيل على حساب الشقة
   </button>
@@ -231,6 +238,7 @@
 </button>
 {% if can_hotel_charge and ctx in ('TABLE', 'EXTERNAL') %}
 <form method="post" action="/pos/settle-as-room" style="margin-top:0.45rem">
+  {% include "_csrf_field.html" %}
   <button type="submit" class="btn" style="width:100%;font-size:0.85rem;background:#fff7ed;color:#9a3412;border-color:#fdba74">
     🏨 تسجيل على حساب الشقة
   </button>
@@ -243,6 +251,7 @@
 </button>
 {% if can_hotel_charge and ctx in ('TABLE', 'EXTERNAL') %}
 <form method="post" action="/pos/settle-as-room" style="margin-top:0.45rem">
+  {% include "_csrf_field.html" %}
   <button type="submit" class="btn" style="width:100%;font-size:0.85rem;background:#fff7ed;color:#9a3412;border-color:#fdba74">
     🏨 تسجيل على حساب الشقة
   </button>
@@ -255,6 +264,7 @@
 </button>
 {% if can_hotel_charge and ctx in ('TABLE', 'EXTERNAL') %}
 <form method="post" action="/pos/settle-as-room" style="margin-top:0.45rem">
+  {% include "_csrf_field.html" %}
   <button type="submit" class="btn" style="width:100%;font-size:0.85rem;background:#fff7ed;color:#9a3412;border-color:#fdba74">
     🏨 تسجيل على حساب الشقة
   </button>
@@ -264,6 +274,7 @@
 
 {% if sale and not sale_sent_kitchen %}
 <form method="post" action="/pos/cancel-draft" style="margin-top: 0.5rem">
+  {% include "_csrf_field.html" %}
   <button class="btn" type="submit" style="width: 100%">
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align: -3px; margin-inline-end: 0.3rem">
       <polyline points="3 6 5 6 21 6"></polyline>

@@ -17,6 +17,7 @@ from modules.sales.order_pipeline import _kitchen_agg, build_pipeline_view
 from modules.settings.service import get_bool, get_int, get_setting, set_setting
 
 KEY_KITCHEN_WORKFLOW_ENABLED = "pos_kitchen_workflow_enabled"
+KEY_KITCHEN_AGENT_PRINT = "pos_kitchen_agent_print_enabled"
 KEY_REQUIRE_SEND_BEFORE_PAY = "pos_require_kitchen_send_before_pay"
 KEY_REQUIRE_SEND_BEFORE_ROOM = "pos_require_kitchen_send_before_room_charge"
 KEY_REQUIRE_READY_TABLE = "pos_require_kds_ready_table"
@@ -31,6 +32,7 @@ KEY_KDS_SOUND = "pos_kds_sound_enabled"
 KEY_KDS_SOUND_REPEAT = "pos_kds_sound_repeat_sec"
 KEY_KDS_SOUND_PROFILE = "pos_kds_sound_profile"
 KEY_KDS_SOUND_VOLUME = "pos_kds_sound_volume"
+KEY_KDS_SOUND_CUSTOM_FILE = "pos_kds_sound_custom_file"
 KEY_KDS_POLL = "pos_kds_poll_sec"
 KEY_UNSENT_REMINDER = "pos_unsent_reminder_sec"
 KEY_TABLE_COMPLIMENTARY_ENABLED = "pos_table_complimentary_enabled"
@@ -39,7 +41,14 @@ KEY_TABLE_COMPLIMENTARY_NAME = "pos_table_complimentary_name"
 
 DEFAULT_TABLE_COMPLIMENTARY_NAME = "ضيافة ترحيبية مجانية"
 
-KDS_SOUND_PROFILES: tuple[str, ...] = ("beep", "chime", "bell", "kitchen", "alert")
+KDS_SOUND_PROFILES: tuple[str, ...] = (
+    "beep",
+    "chime",
+    "bell",
+    "kitchen",
+    "alert",
+    "custom",
+)
 
 KDS_SOUND_PROFILE_LABELS: dict[str, str] = {
     "beep": "نغمة قصيرة (افتراضي)",
@@ -47,10 +56,13 @@ KDS_SOUND_PROFILE_LABELS: dict[str, str] = {
     "bell": "جرس مطبخ",
     "kitchen": "ثلاث نغمات",
     "alert": "تنبيه قوي",
+    "custom": "ملف صوتي مرفوع (خارجي)",
 }
 
 POLICY_DEFAULTS: dict[str, str] = {
     KEY_KITCHEN_WORKFLOW_ENABLED: "1",
+    # طباعة تذاكر المطبخ عبر وكيل الكمبيوتر (عطّله إن طبع الشيف من الهاتف/بلوتوث)
+    KEY_KITCHEN_AGENT_PRINT: "1",
     KEY_REQUIRE_SEND_BEFORE_PAY: "1",
     KEY_REQUIRE_SEND_BEFORE_ROOM: "1",
     KEY_REQUIRE_READY_TABLE: "0",
@@ -65,6 +77,7 @@ POLICY_DEFAULTS: dict[str, str] = {
     KEY_KDS_SOUND_REPEAT: "30",
     KEY_KDS_SOUND_PROFILE: "beep",
     KEY_KDS_SOUND_VOLUME: "80",
+    KEY_KDS_SOUND_CUSTOM_FILE: "",
     KEY_KDS_POLL: "15",
     KEY_UNSENT_REMINDER: "0",
     KEY_TABLE_COMPLIMENTARY_ENABLED: "1",
@@ -76,6 +89,7 @@ POLICY_DEFAULTS: dict[str, str] = {
 @dataclass
 class OrderPolicy:
     kitchen_workflow_enabled: bool = True
+    kitchen_agent_print_enabled: bool = True
     require_kitchen_send_before_pay: bool = True
     require_kitchen_send_before_room_charge: bool = True
     require_kds_ready_table: bool = False
@@ -90,6 +104,7 @@ class OrderPolicy:
     kds_sound_repeat_sec: int = 30
     kds_sound_profile: str = "beep"
     kds_sound_volume: int = 80
+    kds_sound_custom_file: str = ""
     kds_poll_sec: int = 15
     unsent_reminder_sec: int = 0
     table_complimentary_enabled: bool = True
@@ -119,6 +134,13 @@ def _normalize_sound_profile(raw: str | None) -> str:
     return p if p in KDS_SOUND_PROFILES else "beep"
 
 
+def resolve_kds_sound_custom_url(db: Session, policy: OrderPolicy | None = None) -> str | None:
+    """رابط الملف المرفوع إن وُجد — للاستخدام في KDS/الإعدادات."""
+    from modules.kds.sound_upload import custom_sound_url
+
+    return custom_sound_url(db)
+
+
 def load_order_policy(db: Session) -> OrderPolicy:
     min_raw = (get_setting(db, KEY_SEND_CONFIRM_MIN, "0") or "0").strip()
     try:
@@ -132,6 +154,7 @@ def load_order_policy(db: Session) -> OrderPolicy:
         comp_product_id = 0
     return OrderPolicy(
         kitchen_workflow_enabled=get_bool(db, KEY_KITCHEN_WORKFLOW_ENABLED, True),
+        kitchen_agent_print_enabled=get_bool(db, KEY_KITCHEN_AGENT_PRINT, True),
         require_kitchen_send_before_pay=get_bool(
             db, KEY_REQUIRE_SEND_BEFORE_PAY, True
         ),
@@ -156,6 +179,9 @@ def load_order_policy(db: Session) -> OrderPolicy:
             get_setting(db, KEY_KDS_SOUND_PROFILE, "beep")
         ),
         kds_sound_volume=max(5, min(100, get_int(db, KEY_KDS_SOUND_VOLUME, 80))),
+        kds_sound_custom_file=(
+            get_setting(db, KEY_KDS_SOUND_CUSTOM_FILE, "") or ""
+        ).strip(),
         kds_poll_sec=max(5, get_int(db, KEY_KDS_POLL, 15)),
         unsent_reminder_sec=max(0, get_int(db, KEY_UNSENT_REMINDER, 0)),
         table_complimentary_enabled=get_bool(
@@ -176,6 +202,11 @@ def save_order_policy(db: Session, policy: OrderPolicy) -> None:
         db,
         KEY_KITCHEN_WORKFLOW_ENABLED,
         "1" if policy.kitchen_workflow_enabled else "0",
+    )
+    set_setting(
+        db,
+        KEY_KITCHEN_AGENT_PRINT,
+        "1" if policy.kitchen_agent_print_enabled else "0",
     )
     set_setting(
         db,
@@ -223,6 +254,7 @@ def save_order_policy(db: Session, policy: OrderPolicy) -> None:
         KEY_KDS_SOUND_VOLUME,
         str(max(5, min(100, policy.kds_sound_volume))),
     )
+    # ملف الصوت المخصص يُدار عبر modules.kds.sound_upload فقط
     set_setting(db, KEY_KDS_POLL, str(max(5, policy.kds_poll_sec)))
     set_setting(
         db, KEY_UNSENT_REMINDER, str(max(0, policy.unsent_reminder_sec))
@@ -387,6 +419,7 @@ def policy_from_form(form: dict) -> OrderPolicy:
 
     return OrderPolicy(
         kitchen_workflow_enabled=_on("kitchen_workflow_enabled"),
+        kitchen_agent_print_enabled=_on("kitchen_agent_print_enabled"),
         require_kitchen_send_before_pay=_on("require_kitchen_send_before_pay"),
         require_kitchen_send_before_room_charge=_on(
             "require_kitchen_send_before_room_charge"

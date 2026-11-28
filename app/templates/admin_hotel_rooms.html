@@ -1,7 +1,7 @@
 ﻿{% extends "base.html" %}
 {% block title %}إعداد الشقق{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="/static/hotel_dashboard.css?v=41" />
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=49" />
 {% endblock %}
 {% block body %}
 <div class="apt-page-header">
@@ -43,14 +43,14 @@
         <input name="nightly_price" type="number" step="0.001" min="0" placeholder="700" />
       </div>
       <div style="flex:1;min-width:140px">
-        <label>نوع الغرفة</label>
+        <label>نوع الشقة</label>
         <select name="room_type_id">
           <option value="">— اختياري —</option>
           {% for t in room_types %}
           <option value="{{ t.id }}">{{ t.name_ar }} ({{ t.base_price }} د.ل)</option>
           {% endfor %}
         </select>
-        <p class="muted" style="margin:0.2rem 0 0;font-size:0.8rem"><a href="/admin/hotel/room-types">أنواع الغرف</a></p>
+        <p class="muted" style="margin:0.2rem 0 0;font-size:0.8rem"><a href="/admin/hotel/room-types">أنواع الشقق</a></p>
       </div>
       <div style="flex:0.5;min-width:70px">
         <label>الطابق</label>
@@ -127,7 +127,7 @@
         <label>سعر الليلة
           <input name="nightly_price" id="edit-room-price" type="number" step="0.001" min="0" placeholder="سعر الليلة" />
         </label>
-        <label>نوع الغرفة
+        <label>نوع الشقة
           <select name="room_type_id" id="edit-room-type">
             <option value="">— نوع —</option>
             {% for t in room_types %}

@@ -67,7 +67,7 @@
       <input name="number" value="{{ r.number }}" required placeholder="الرقم" />
       <input name="nightly_price" type="number" step="0.001" min="0" value="{{ r.nightly_price if r.nightly_price else '' }}" placeholder="سعر الليلة" />
       <select name="room_type_id">
-        <option value="">— نوع الغرفة —</option>
+        <option value="">— نوع الشقة —</option>
         {% for t in room_types %}
         <option value="{{ t.id }}"{% if r.room_type_id == t.id %} selected{% endif %}>{{ t.name_ar }}</option>
         {% endfor %}

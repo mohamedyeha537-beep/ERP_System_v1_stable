@@ -15,6 +15,9 @@
 *.key
 credentials.json
 keys.txt
+desktop/desktop.env
+desktop/data/
+desktop/اقرأني.txt
 customers-export-*.csv
 _tmp_*
 

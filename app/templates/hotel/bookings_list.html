@@ -204,7 +204,7 @@
 
 <div class="card">
   <table>
-    <thead><tr><th>المرجع</th><th>النزيل</th><th>النوع</th><th>الغرفة</th><th>تاريخ الوصول</th><th>تاريخ المغادرة</th><th>الحالة</th><th>الحساب (كتلة واحدة)</th><th></th></tr></thead>
+    <thead><tr><th>#</th><th>المرجع</th><th>النزيل</th><th>موظف الاستقبال</th><th>الشقة</th><th>الوصول</th><th>المغادرة</th><th>الحالة</th><th>الحساب (كتلة واحدة)</th><th></th></tr></thead>
     <tbody>
     {% for b in items %}
     {% set pay = (booking_pay.get(b.id) if booking_pay is defined and booking_pay else none) %}
@@ -213,19 +213,32 @@
     {% set has_debt = debt_amt is not none and debt_amt > 0 %}
     {% set has_credit = credit_amt is not none and credit_amt > 0 %}
     <tr class="{% if has_debt %}booking-row--debt{% endif %}">
+      <td class="muted" style="font-variant-numeric:tabular-nums;font-weight:700;width:2.2rem">{{ loop.index }}</td>
       <td><strong>{{ b.reference }}</strong></td>
       <td>{% if b.guest_type.value == 'COMPANY' %}🏢{% else %}👤{% endif %} {{ b.display_name if b.display_name is defined else b.guest_name }}<br><span class="muted">{{ b.guest_phone or '' }}</span></td>
-      <td>{{ b.room_type.name_ar if b.room_type else '—' }}</td>
+      <td>{{ b.receptionist_name|default('—') }}</td>
       <td>
         {% if b.room %}#{{ b.room.number }}{% else %}—{% endif %}
         {% if has_debt %}
-        <span class="booking-debt-bell" title="إجمالي متبقي {{ '%.3f'|format(debt_amt) }} د.ل (غرفة + مطعم + خدمات)">
+        <span class="booking-debt-bell" title="إجمالي متبقي {{ '%.3f'|format(debt_amt) }} د.ل (شقة + مطعم + خدمات)">
           <span class="booking-debt-bell__ico" aria-hidden="true">🔔</span>
         </span>
         {% endif %}
       </td>
-      <td style="white-space:nowrap;font-weight:700" dir="ltr">{{ b.check_in }}</td>
-      <td style="white-space:nowrap;font-weight:700" dir="ltr">{{ b.check_out }}</td>
+      <td style="white-space:nowrap;font-weight:700;font-variant-numeric:tabular-nums" dir="ltr">
+        {% if b.checked_in_at %}
+        {{ pos_format_dt(b.checked_in_at, '%Y-%m-%d %H:%M') }}
+        {% else %}
+        {{ b.check_in }} {{ b.check_in_time or default_check_in_time|default('14:00') }}
+        {% endif %}
+      </td>
+      <td style="white-space:nowrap;font-weight:700;font-variant-numeric:tabular-nums" dir="ltr">
+        {% if b.checked_out_at %}
+        {{ pos_format_dt(b.checked_out_at, '%Y-%m-%d %H:%M') }}
+        {% else %}
+        {{ b.check_out }} {{ b.check_out_time or default_check_out_time|default('12:00') }}
+        {% endif %}
+      </td>
       <td>
         {% set st = b.booking_status.value %}
         {% if st == 'CHECKED_IN' %}
@@ -246,22 +259,34 @@
         <span class="booking-status-badge booking-status-badge--other">{{ st }}</span>
         {% endif %}
       </td>
-      <td class="{% if has_debt %}booking-pay--debt{% elif has_credit %}booking-pay--credit{% endif %}">
+      <td class="{% if has_debt %}booking-pay--debt{% elif pay and pay.get('wallet_credit') and pay.get('wallet_credit') > 0 %}booking-pay--credit{% endif %}">
         {% if has_debt %}
-        <span title="إجمالي الدين = إقامة + مطعم + مغسلة + خدمات − المدفوع">
-          🔔 دين {{ '%.3f'|format(debt_amt) }} د.ل
+        <span title="إجمالي المستحق = إقامة + مطعم + مغسلة + خدمات − المدفوع من المحفظة/النقد">
+          🔔 مستحق {{ '%.3f'|format(debt_amt) }} د.ل
         </span>
-        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem;font-weight:600;color:#9a3412">غرفة + مطعم + خدمات</div>
-        {% elif has_credit %}
-        <span style="color:#15803d;font-weight:800" title="{% if pay and pay.get('wallet_credit') and pay.get('wallet_credit') > 0 %}يشمل رصيد محفظة العميل المتاح{% else %}رصيد موجب بعد خصم كل الرسوم من المدفوع{% endif %}">
-          رصيد +{{ '%.3f'|format(credit_amt) }} د.ل
+        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem;font-weight:600;color:#9a3412">شقة + مطعم + خدمات</div>
+        {% elif st == 'CHECKED_IN' and has_credit %}
+        <span style="color:#047857;font-weight:800" title="فائض على الإقامة المفتوحة — لا يُصرف نقداً قبل المغادرة">
+          رصيد دائن {{ '%.3f'|format(credit_amt) }} د.ل
         </span>
-        {% if pay and pay.get('wallet_credit') and pay.get('wallet_credit') > 0 %}
-        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem;font-weight:600;color:#047857">منه محفظة {{ '%.3f'|format(pay.wallet_credit) }}</div>
-        {% endif %}
+        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem">يُسوى عند المغادرة</div>
+        {% elif st == 'CHECKED_IN' and pay and pay.get('wallet_credit') and pay.get('wallet_credit') > 0 %}
+        <span style="color:#047857;font-weight:800" title="رصيد محفظة لنزيل ما زال مقيماً — يُخصم من الإقامة ولا يُصرف قبل المغادرة">
+          محفظة {% if pay.get('wallet_customer_name') %}«{{ pay.wallet_customer_name }}» {% endif %}{{ '%.3f'|format(pay.wallet_credit) }} د.ل
+        </span>
+        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem">يُسوى عند المغادرة</div>
+        {% elif pay and pay.get('wallet_credit') and pay.get('wallet_credit') > 0 %}
+        <span style="color:#047857;font-weight:800" title="رصيد المحفظة فقط — يُخصم منه تلقائياً على الحجوزات. الصرف من أرصدة للصرف.">
+          محفظة {% if pay.get('wallet_customer_name') %}«{{ pay.wallet_customer_name }}» {% endif %}{{ '%.3f'|format(pay.wallet_credit) }} د.ل
+        </span>
+        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem">
+          <a href="/admin/hotel/wallet-credits{% if pay.get('wallet_customer_id') %}?customer_id={{ pay.wallet_customer_id }}{% endif %}">صرف الاسترداد ←</a>
+        </div>
         {% else %}
-          {% if b.payment_status.value == 'REFUNDED' %}
-          <span>مسترد</span>
+          {% if pay and not has_debt and not has_credit %}
+          <span class="booking-status-badge booking-status-badge--checked_out" title="الإقامة والمطعم والمغسلة تساوي المدفوع">مدفوعة</span>
+          {% elif b.payment_status.value == 'REFUNDED' %}
+          <span title="تم استرداد فائض نقداً عند المغادرة — إن وُجد رصيد محفظة يظهر أعلاه">مسترد نقداً</span>
           {% else %}
           {{ pos_pay_status_badge(b.payment_status) }}
           {% endif %}
@@ -270,10 +295,26 @@
       <td><a class="btn" href="/admin/hotel/bookings/{{ b.id }}">تفاصيل</a></td>
     </tr>
     {% else %}
-    <tr><td colspan="9" class="muted">لا توجد حجوزات.</td></tr>
+    <tr><td colspan="10" class="muted">لا توجد حجوزات.</td></tr>
     {% endfor %}
     </tbody>
   </table>
 </div>
+{% if total_count is defined and page_size is defined %}
+{% set _page = page if page is defined else 1 %}
+{% set _ps = page_size %}
+{% set qbase %}{% if status_filter %}status={{ status_filter }}&{% endif %}{% if scope_filter %}scope={{ scope_filter }}&{% endif %}{% if room_filter %}room_id={{ room_filter.id }}&{% endif %}{% if q_name %}q_name={{ q_name | urlencode }}&{% endif %}{% if q_ref %}q_ref={{ q_ref | urlencode }}&{% endif %}{% if q_phone %}q_phone={{ q_phone | urlencode }}&{% endif %}page_size={{ _ps }}{% endset %}
+<div class="card" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;justify-content:space-between">
+  <span class="muted">صفحة {{ _page }} — عرض {{ items|length }} من {{ total_count }}</span>
+  <div style="display:flex;gap:0.5rem">
+    {% if has_prev %}
+    <a class="btn" href="/admin/hotel/bookings?{{ qbase }}&page={{ _page - 1 }}">السابق</a>
+    {% endif %}
+    {% if has_next %}
+    <a class="btn" href="/admin/hotel/bookings?{{ qbase }}&page={{ _page + 1 }}">التالي</a>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 <p class="muted"><a href="/suites" target="_blank">متجر الشقق /suites</a></p>
 {% endblock %}

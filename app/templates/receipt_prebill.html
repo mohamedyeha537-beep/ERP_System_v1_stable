@@ -15,7 +15,7 @@
       }
     </style>
     <link rel="stylesheet" href="/static/app.css" />
-    <link rel="stylesheet" href="/static/receipt_print.css?v=2" />
+    <link rel="stylesheet" href="/static/receipt_print.css?v=5" />
     <style>
       @page {
         size: {{ paper_css.size }};
@@ -41,7 +41,7 @@
         {% set back_label = 'رجوع للكاشير' %}
         {% include "_receipt_nav_button.html" %}
         <a class="btn" href="/pos/checkout">التحصيل عند المغادرة</a>
-        <a class="btn" href="/admin/kds/print-sale/{{ sale.id }}?autoprint=1" target="_blank">ورقة تجميع المطبخ</a>
+        <a class="btn" href="/pos/order/{{ sale.id }}/kitchen-print?autoprint=1" target="_blank">ورقة تجميع المطبخ</a>
       </div>
       {% else %}
       {% include "_receipt_print_actions.html" %}
@@ -57,7 +57,14 @@
         {% endif %}
         <h1 style="margin: 0; font-size: 1.15rem">{{ store_name }}</h1>
         <p style="margin: 0.25rem 0 0; font-size: 0.95rem; font-weight: 700; color: #b45309">أمر تجهيز — غير مدفوع</p>
-        <p style="margin: 0.15rem 0 0; font-size: 0.85rem">رقم الطلب: {{ sale.id }} — {{ pos_format_dt(sale.created_at, '%Y-%m-%d %H:%M') }}</p>
+        <p style="margin: 0.15rem 0 0; font-size: 0.85rem">رقم الطلب: {{ sale.id }}</p>
+        <p style="margin: 0.1rem 0 0; font-size: 0.8rem">فتح الطلب: {{ pos_format_dt(sale.created_at, '%Y-%m-%d %H:%M') }}</p>
+        {% if print_now is defined and print_now %}
+        <p style="margin: 0.1rem 0 0; font-size: 0.8rem; font-weight: 700; color: #9a3412">وقت هذه الطباعة: {{ pos_format_dt(print_now, '%Y-%m-%d %H:%M:%S') }}</p>
+        {% endif %}
+        {% if sale.sent_to_kitchen_at %}
+        <p style="margin: 0.1rem 0 0; font-size: 0.78rem">أُرسل للمطبخ: {{ pos_format_dt(sale.sent_to_kitchen_at, '%Y-%m-%d %H:%M') }}</p>
+        {% endif %}
         {% if cashier_name %}
         <p class="prebill-cashier">الكاشير: <strong>{{ cashier_name }}</strong></p>
         {% endif %}
@@ -88,57 +95,43 @@
         {% endif %}
       </header>
 
-      {% for sec in sections %}
-      <section class="receipt-section">
-        <h2 class="receipt-section-title">{{ sec.root_title }}</h2>
-        {% for sg in sec.subgroups %}
-        {% if sg.title %}
-        <h3 class="receipt-subtitle">{{ sg.title }}</h3>
-        {% endif %}
-        <table class="receipt-table">
-          <thead>
-            <tr>
-              <th>الصنف</th>
-              <th class="num">الكمية</th>
-              <th class="num">السعر</th>
-              <th class="num">الإجمالي</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for line in sg.lines %}
-            <tr>
-              <td>
-                {{ line.product.name_ar }}
-                {% if line.line_note %}
-                <div class="receipt-line-note">↳ {{ line.line_note }}</div>
-                {% endif %}
-              </td>
-              <td class="num">{{ pos_qty(line.quantity) }}</td>
-              <td class="num">{{ pos_money(line.unit_price) }}</td>
-              <td class="num">{{ pos_money(line.line_total) }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-        {% endfor %}
-      </section>
-      {% endfor %}
+      <table class="receipt-table">
+        <thead>
+          <tr>
+            <th>الصنف</th>
+            <th class="num">الكمية</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sec in sections %}
+          <tr class="receipt-section-row">
+            <td colspan="2" class="receipt-section-title-cell">{{ sec.root_title }}</td>
+          </tr>
+          {% for sg in sec.subgroups %}
+          {% if sg.title %}
+          <tr class="receipt-subgroup-row">
+            <td colspan="2" class="receipt-subtitle-cell">{{ sg.title }}</td>
+          </tr>
+          {% endif %}
+          {% for line in sg.lines %}
+          <tr>
+            <td>
+              {{ line.product.name_ar }}
+              {% if line.line_note %}
+              <div class="receipt-line-note">↳ {{ line.line_note }}</div>
+              {% endif %}
+            </td>
+            <td class="num">× {{ pos_qty(line.quantity) }}</td>
+          </tr>
+          {% endfor %}
+          {% endfor %}
+          {% endfor %}
+        </tbody>
+      </table>
 
-      <hr class="receipt-divider" />
-      <div class="receipt-grand">
-        <span>{% if sale.context_type.value == 'EXTERNAL' and sale.external_order_type.value == 'DELIVERY' %}قيمة الطلب{% else %}الإجمالي{% endif %}</span>
-        <span>{{ pos_money(sale.total) }} <span class="money-currency">د.ل</span></span>
-      </div>
-      {% if sale.context_type.value == 'EXTERNAL' and sale.external_order_type.value == 'DELIVERY' %}
-      <div class="receipt-payment">
-        <span>أجرة التوصيل (تُحصَّل عند الدفع):</span>
-        <span><strong>{{ pos_money(sale.delivery_fee) }} <span class="money-currency">د.ل</span></strong></span>
-      </div>
-      <div class="receipt-payment">
-        <span>الإجمالي المتوقع على الزبون:</span>
-        <span><strong>{{ pos_money(sale.total + sale.delivery_fee) }} <span class="money-currency">د.ل</span></strong></span>
-      </div>
-      {% endif %}
+      <p class="muted" style="margin:0.65rem 0 0;text-align:center;font-size:0.85rem;font-weight:700;color:#9a3412">
+        للتنفيذ فقط — بدون أسعار. الفاتورة النهائية بعد التحصيل تجمع كل الأصناف مع الإجمالي.
+      </p>
       </div>{# receipt-capture-root #}
     </div>
   </body>

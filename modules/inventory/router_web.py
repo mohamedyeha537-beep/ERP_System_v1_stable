@@ -68,6 +68,38 @@ def _parse_warehouse_id(db, raw: str | None) -> int:
     return default_inventory_warehouse_id(db)
 
 
+@router.get("/low-stock/export.csv")
+def low_stock_export_csv(
+    db: DBSession,
+    _: User = Depends(require_permission(INVENTORY_VIEW)),
+    w: str | None = Query(None),
+) -> Response:
+    from modules.inventory.export import low_stock_export_csv as build_csv
+
+    warehouse_id = _parse_warehouse_id(db, w)
+    warehouses = list_warehouses(db)
+    current_wh = next(
+        (x for x in warehouses if x.id == warehouse_id), get_main_warehouse(db)
+    )
+    return build_csv(db, warehouse_id, current_wh.name_ar)
+
+
+@router.get("/low-stock/export.xlsx")
+def low_stock_export_xlsx(
+    db: DBSession,
+    _: User = Depends(require_permission(INVENTORY_VIEW)),
+    w: str | None = Query(None),
+) -> Response:
+    from modules.inventory.export import low_stock_export_xlsx as build_xlsx
+
+    warehouse_id = _parse_warehouse_id(db, w)
+    warehouses = list_warehouses(db)
+    current_wh = next(
+        (x for x in warehouses if x.id == warehouse_id), get_main_warehouse(db)
+    )
+    return build_xlsx(db, warehouse_id, current_wh.name_ar)
+
+
 @router.get("/export.csv")
 def inventory_export_csv(
     db: DBSession,
@@ -139,6 +171,33 @@ def inventory_export_xlsx(
     )
 
 
+@router.get("/integrity", response_class=HTMLResponse)
+def inventory_integrity_day(
+    request: Request,
+    db: DBSession,
+    _: User = Depends(require_permission(INVENTORY_VIEW)),
+    day: str | None = Query(None),
+):
+    from datetime import date as date_cls
+
+    from modules.inventory.integrity_report import daily_integrity_summary
+
+    target = None
+    if day:
+        try:
+            target = date_cls.fromisoformat(day.strip())
+        except ValueError:
+            target = None
+    summary = daily_integrity_summary(db, day=target)
+    return templates.TemplateResponse(
+        "inventory_integrity.html",
+        {
+            "request": request,
+            "summary": summary,
+        },
+    )
+
+
 @router.get("", response_class=HTMLResponse)
 def inventory_home(
     request: Request,
@@ -161,6 +220,7 @@ def inventory_home(
     low = low_stock_products(db, warehouse_id)
     stockable_ids = {p.id for p in all_products}
     low = [(p, qty) for (p, qty) in low if p.id in stockable_ids]
+    low.sort(key=lambda row: Decimal(str(row[1] or 0)))
     low_all = low_stock_by_warehouse(db)
     from modules.reporting import queries as report_queries
 
@@ -344,14 +404,17 @@ def inventory_movement(
         return RedirectResponse("/inventory?err=type", status_code=302)
     if mt == StockMovementType.SALE:
         return RedirectResponse("/inventory?err=sale_via_pos", status_code=302)
+    # شراء/مزامنة فقط عبر فاتورة المشتريات الرسمية — يمنع تضخيم المخزون بلا مستند
+    if mt in (StockMovementType.PURCHASE, StockMovementType.ONLINE_SYNC):
+        return RedirectResponse(
+            f"/inventory?w={warehouse_id}&err=purchase_via_invoice",
+            status_code=302,
+        )
     target = db.get(Product, product_id)
     if target is None or not _has_direct_stock(target):
         return RedirectResponse("/inventory?err=composite", status_code=302)
     delta = qty
-    if mt in (StockMovementType.PURCHASE, StockMovementType.ONLINE_SYNC):
-        if delta < 0:
-            delta = -delta
-    elif mt == StockMovementType.ADJUSTMENT:
+    if mt == StockMovementType.ADJUSTMENT:
         pass
     else:
         delta = qty
@@ -424,11 +487,14 @@ def product_ledger_page(
         "warehouse_id": warehouse_id,
         "can_adjust": can_adjust,
         "saved": request.query_params.get("saved") == "1",
-        "error": {
-            "count": "تعذّر حفظ الجرد — تحقّق من الكمية.",
-            "waste": "تعذّر تسجيل الهدر — تحقّق من الكمية والرصيد.",
-            "reason": "سبب الهدر غير صالح — اختر من القائمة.",
-        }.get(request.query_params.get("err") or ""),
+        "error": (
+            {
+                "count": "تعذّر حفظ الجرد — تحقّق من الكمية.",
+                "waste": "تعذّر تسجيل الهدر — تحقّق من الكمية والرصيد.",
+                "reason": "سبب الهدر غير صالح — اختر من القائمة.",
+            }.get(request.query_params.get("err") or "")
+            or (request.query_params.get("err") or "")
+        ),
         "loss_reasons": get_loss_reasons(db),
         "bom_usage": [],
         "ledger_rows": [],
@@ -471,20 +537,40 @@ def product_stock_count(
     user: User = Depends(require_permission(INVENTORY_ADJUST)),
     warehouse_id: int = Form(...),
     counted_qty: str = Form(...),
+    supervisor_pin: str = Form(""),
 ):
+    from modules.inventory.integrity import (
+        InventoryIntegrityError,
+        count_gain_requires_supervisor,
+        require_inventory_supervisor_pin,
+    )
+    from modules.inventory.service import get_balance, resolve_warehouse_id
+
     product = db.get(Product, product_id)
     if product is None or not _has_direct_stock(product):
         return RedirectResponse("/inventory", status_code=302)
     try:
         counted = Decimal((counted_qty or "").strip())
+        wid = resolve_warehouse_id(db, warehouse_id)
+        current = get_balance(db, product_id, wid)
+        gain = counted - current
+        actor_id = user.id
+        if gain > 0 and count_gain_requires_supervisor(db, gain):
+            pin_user = require_inventory_supervisor_pin(db, supervisor_pin)
+            actor_id = pin_user or user.id
         apply_stock_count(
             db,
             product_id=product_id,
             warehouse_id=warehouse_id,
             counted_qty=counted,
-            user_id=user.id,
+            user_id=actor_id,
         )
         db.commit()
+    except InventoryIntegrityError as e:
+        db.rollback()
+        from urllib.parse import quote
+
+        return _ledger_redirect(product_id, warehouse_id, err=quote(str(e)))
     except (LedgerError, Exception):
         db.rollback()
         return _ledger_redirect(product_id, warehouse_id, err="count")
@@ -500,7 +586,14 @@ def product_waste(
     quantity: str = Form(...),
     reason: str = Form(...),
     note: str = Form(""),
+    supervisor_pin: str = Form(""),
 ):
+    from modules.inventory.integrity import (
+        InventoryIntegrityError,
+        require_inventory_supervisor_pin,
+        waste_requires_supervisor,
+    )
+
     product = db.get(Product, product_id)
     if product is None or not _has_direct_stock(product):
         return RedirectResponse("/inventory", status_code=302)
@@ -509,16 +602,26 @@ def product_waste(
     if reason_label not in allowed:
         return _ledger_redirect(product_id, warehouse_id, err="reason")
     try:
+        qty = Decimal((quantity or "").strip())
+        actor_id = user.id
+        if waste_requires_supervisor(db, qty):
+            pin_user = require_inventory_supervisor_pin(db, supervisor_pin)
+            actor_id = pin_user or user.id
         apply_waste(
             db,
             product_id=product_id,
             warehouse_id=warehouse_id,
-            quantity=Decimal((quantity or "").strip()),
+            quantity=qty,
             reason_label=reason_label,
-            user_id=user.id,
+            user_id=actor_id,
             extra_note=note,
         )
         db.commit()
+    except InventoryIntegrityError as e:
+        db.rollback()
+        from urllib.parse import quote
+
+        return _ledger_redirect(product_id, warehouse_id, err=quote(str(e)))
     except (LedgerError, Exception):
         db.rollback()
         return _ledger_redirect(product_id, warehouse_id, err="waste")

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from modules.sales.models import Sale
 
 # إعداد: إذا = 1 تُعامل فواتير الإفطار كتكلفة فندق (مشمولة)
-# إذا = 0 تُعامل مثل باقي وجبات الغرفة (على حساب النزيل)
+# إذا = 0 تُعامل مثل باقي وجبات الشقة (على حساب النزيل)
 BREAKFAST_INCLUDED_SETTING_KEY = "hotel_breakfast_included_enabled"
 
 # كلمات في اسم الصنف أو الفئة تُعتبر إفطاراً مشمولاً
@@ -108,6 +108,56 @@ def list_open_breakfast_charge_ids(
     return ids
 
 
+def split_charges_by_breakfast(
+    charges_by_room: dict[int, list],
+) -> tuple[dict[int, list], dict[int, list], Decimal, Decimal]:
+    """يفصل فواتير الإفطار عن وجبات النزيل المستحقة."""
+    breakfast: dict[int, list] = {}
+    guest: dict[int, list] = {}
+    bf_total = Decimal("0")
+    guest_total = Decimal("0")
+    for rid, rows in (charges_by_room or {}).items():
+        bf_rows: list = []
+        g_rows: list = []
+        for ch in rows or []:
+            amt = Decimal(str(getattr(ch, "outstanding", 0) or 0))
+            if bool(getattr(ch, "is_breakfast", False)):
+                bf_rows.append(ch)
+                bf_total += amt
+            else:
+                g_rows.append(ch)
+                guest_total += amt
+        key = int(rid)
+        if bf_rows:
+            breakfast[key] = bf_rows
+        if g_rows:
+            guest[key] = g_rows
+    return (
+        breakfast,
+        guest,
+        bf_total.quantize(Decimal("0.001")),
+        guest_total.quantize(Decimal("0.001")),
+    )
+
+
+def resolve_settle_tab(
+    raw: str | None,
+    *,
+    breakfast_count: int,
+    guest_count: int,
+    breakfast_enabled: bool,
+) -> str:
+    """يبويب التسوية: guest = مستحق النزيل، breakfast = تكلفة فندق."""
+    tab = (raw or "").strip().lower()
+    if not breakfast_enabled:
+        return "guest"
+    if tab in ("breakfast", "guest"):
+        return tab
+    if breakfast_count > 0 and guest_count <= 0:
+        return "breakfast"
+    return "guest"
+
+
 @dataclass(frozen=True)
 class BreakfastCostRow:
     sale_id: int
@@ -142,115 +192,167 @@ def _sale_items_summary(sale: Sale | None) -> str:
     return " · ".join(parts[:6])
 
 
+def _breakfast_text_sql_match(*columns):
+    """شرط SQL لأسماء/ملاحظات الإفطار (متوافق مع SQLite وMariaDB)."""
+    from sqlalchemy import or_
+
+    clauses = []
+    for col in columns:
+        for tok in ("%افطار%", "%إفطار%", "%فطور%", "%breakfast%", "%تكلفة إفطار%"):
+            clauses.append(col.like(tok))
+    return or_(*clauses)
+
+
+def _period_bounds(date_from: date | None, date_to: date | None) -> tuple[datetime | None, datetime | None]:
+    """حدود الفترة حسب تقويم المتجر المحلي (ليبيا) ثم UTC للاستعلام."""
+    from app.datetime_local import local_day_start_utc
+
+    start = local_day_start_utc(date_from) if date_from is not None else None
+    if date_to is None:
+        end = None
+    else:
+        # نهاية اليوم المحلي = بداية اليوم التالي
+        from datetime import timedelta
+
+        end = local_day_start_utc(date_to + timedelta(days=1))
+    return start, end
+
+
 def list_breakfast_cost_rows(
     db: Session,
     *,
     date_from: date | None = None,
     date_to: date | None = None,
-    limit: int = 500,
+    limit: int = 2000,
+    status: str | None = None,
 ) -> tuple[list[BreakfastCostRow], Decimal, Decimal]:
-    """يجمع فواتير الإفطار (معلّقة + مسوّاة كتكلفة فندق / على النزيل).
+    """يجمع فواتير الإفطار (تكلفة فندق مسجّلة + معلّقة).
 
     يعيد (الصفوف، إجمالي تكلفة الفندق المسجّلة، إجمالي معلّق).
+    ``status``: all | hotel_cost | pending
     """
     from modules.hotel.booking_models import HotelBooking, HotelBookingService
     from modules.hotel.models import RoomCharge
     from modules.refunds.service import sale_outstanding_total
 
+    want = (status or "all").strip().lower()
+    if want not in ("all", "hotel_cost", "pending"):
+        want = "all"
+
     rows: list[BreakfastCostRow] = []
     hotel_cost_total = Decimal("0")
     pending_total = Decimal("0")
+    hotel_sale_ids: set[int] = set()
+    start, end = _period_bounds(date_from, date_to)
 
     # 1) خدمات حجز مسجّلة كتكلفة فندق (بعد تسوية إفطار)
-    svc_q = (
-        select(HotelBookingService)
-        .options(joinedload(HotelBookingService.booking).joinedload(HotelBooking.room))
-        .where(HotelBookingService.charged_to_guest.is_(False))
-        .order_by(HotelBookingService.created_at.desc())
-        .limit(limit)
-    )
-    if date_from is not None:
-        start, _ = _day_bounds_utc(date_from)
-        svc_q = svc_q.where(HotelBookingService.created_at >= start)
-    if date_to is not None:
-        _, end = _day_bounds_utc(date_to)
-        svc_q = svc_q.where(HotelBookingService.created_at <= end)
+    if want in ("all", "hotel_cost"):
+        svc_q = (
+            select(HotelBookingService)
+            .options(
+                joinedload(HotelBookingService.booking).joinedload(HotelBooking.room)
+            )
+            .where(HotelBookingService.charged_to_guest.is_(False))
+            .where(
+                _breakfast_text_sql_match(
+                    HotelBookingService.name_ar,
+                    HotelBookingService.notes,
+                )
+            )
+            .order_by(HotelBookingService.created_at.desc())
+            .limit(limit)
+        )
+        if start is not None:
+            svc_q = svc_q.where(HotelBookingService.created_at >= start)
+        if end is not None:
+            svc_q = svc_q.where(HotelBookingService.created_at < end)
 
-    for svc in db.scalars(svc_q).unique().all():
-        sale = db.get(Sale, int(svc.sale_id)) if svc.sale_id else None
-        note_txt = f"{svc.name_ar or ''} {svc.notes or ''}"
-        if sale is not None:
-            if not sale_looks_like_hotel_breakfast(db, sale) and not text_looks_like_breakfast(
-                note_txt
-            ):
+        for svc in db.scalars(svc_q).unique().all():
+            sale = None
+            if svc.sale_id:
+                sale = db.get(Sale, int(svc.sale_id))
+            note_txt = f"{svc.name_ar or ''} {svc.notes or ''}"
+            if not text_looks_like_breakfast(note_txt):
+                # حماية إضافية إن مرّ شرط SQL بشكل واسع
+                if sale is None or not sale_looks_like_hotel_breakfast(db, sale):
+                    continue
+            booking = svc.booking
+            room = getattr(booking, "room", None) if booking else None
+            amt = Decimal(str(svc.line_total or 0)).quantize(Decimal("0.001"))
+            if amt <= 0 and svc.unit_price is not None:
+                qty = Decimal(str(svc.quantity or 1))
+                amt = (Decimal(str(svc.unit_price)) * qty).quantize(Decimal("0.001"))
+            hotel_cost_total += amt
+            sid = int(svc.sale_id or 0)
+            if sid:
+                hotel_sale_ids.add(sid)
+            rows.append(
+                BreakfastCostRow(
+                    sale_id=sid,
+                    room_number=str(getattr(room, "number", "") or "—"),
+                    booking_ref=getattr(booking, "reference", None) if booking else None,
+                    guest_name=getattr(booking, "guest_name", None) if booking else None,
+                    amount=amt,
+                    status="hotel_cost",
+                    at=svc.created_at,
+                    items_summary=_sale_items_summary(sale) or (svc.name_ar or ""),
+                )
+            )
+
+    # 2) فواتير شقة معلّقة تبدو إفطاراً (لم تُسوَّ كتكلفة بعد)
+    if want in ("all", "pending"):
+        open_q = (
+            select(RoomCharge)
+            .options(
+                joinedload(RoomCharge.sale).joinedload(Sale.lines),
+                joinedload(RoomCharge.room),
+            )
+            .where(RoomCharge.is_settled.is_(False))
+            .order_by(RoomCharge.created_at.desc())
+            .limit(limit)
+        )
+        if start is not None:
+            open_q = open_q.where(RoomCharge.created_at >= start)
+        if end is not None:
+            open_q = open_q.where(RoomCharge.created_at < end)
+
+        for rc in db.scalars(open_q).unique().all():
+            sale = rc.sale or db.get(Sale, int(rc.sale_id))
+            if not sale_looks_like_hotel_breakfast(db, sale):
                 continue
-        elif not text_looks_like_breakfast(note_txt):
-            continue
-        booking = svc.booking
-        room = getattr(booking, "room", None) if booking else None
-        amt = Decimal(str(svc.line_total or 0)).quantize(Decimal("0.001"))
-        if amt <= 0 and svc.unit_price is not None:
-            qty = Decimal(str(svc.quantity or 1))
-            amt = (Decimal(str(svc.unit_price)) * qty).quantize(Decimal("0.001"))
-        hotel_cost_total += amt
-        rows.append(
-            BreakfastCostRow(
-                sale_id=int(svc.sale_id or 0),
-                room_number=str(getattr(room, "number", "") or "—"),
-                booking_ref=getattr(booking, "reference", None) if booking else None,
-                guest_name=getattr(booking, "guest_name", None) if booking else None,
-                amount=amt,
-                status="hotel_cost",
-                at=svc.created_at,
-                items_summary=_sale_items_summary(sale) or (svc.name_ar or ""),
+            sid = int(sale.id)
+            # لا تُظهر كمعلّق إن سُجّلت بالفعل كتكلفة فندق
+            if sid in hotel_sale_ids:
+                continue
+            due = sale_outstanding_total(db, sid).quantize(Decimal("0.001"))
+            if due <= Decimal("0.0005"):
+                continue
+            pending_total += due
+            room = rc.room
+            booking = db.get(HotelBooking, int(rc.booking_id)) if rc.booking_id else None
+            rows.append(
+                BreakfastCostRow(
+                    sale_id=sid,
+                    room_number=str(getattr(room, "number", "") or "—"),
+                    booking_ref=getattr(booking, "reference", None) if booking else None,
+                    guest_name=(
+                        rc.guest_name_snapshot
+                        or (getattr(booking, "guest_name", None) if booking else None)
+                    ),
+                    amount=due,
+                    status="pending",
+                    at=rc.created_at,
+                    items_summary=_sale_items_summary(sale),
+                )
             )
-        )
 
-    # 2) فواتير غرفة معلّقة تبدو إفطاراً
-    open_q = (
-        select(RoomCharge)
-        .options(
-            joinedload(RoomCharge.sale).joinedload(Sale.lines),
-            joinedload(RoomCharge.room),
-        )
-        .where(RoomCharge.is_settled.is_(False))
-        .order_by(RoomCharge.created_at.desc())
-        .limit(limit)
-    )
-    if date_from is not None:
-        start, _ = _day_bounds_utc(date_from)
-        open_q = open_q.where(RoomCharge.created_at >= start)
-    if date_to is not None:
-        _, end = _day_bounds_utc(date_to)
-        open_q = open_q.where(RoomCharge.created_at <= end)
+    # تكلفة الفندق أولاً ثم المعلّق — أوضح للمحاسبة
+    def _sort_key(r: BreakfastCostRow):
+        rank = 0 if r.status == "hotel_cost" else 1
+        at = r.at or datetime.min.replace(tzinfo=timezone.utc)
+        return (rank, -at.timestamp() if at.tzinfo else -at.replace(tzinfo=timezone.utc).timestamp())
 
-    for rc in db.scalars(open_q).unique().all():
-        sale = rc.sale or db.get(Sale, int(rc.sale_id))
-        if not sale_looks_like_hotel_breakfast(db, sale):
-            continue
-        due = sale_outstanding_total(db, int(sale.id)).quantize(Decimal("0.001"))
-        if due <= Decimal("0.0005"):
-            continue
-        pending_total += due
-        room = rc.room
-        booking = db.get(HotelBooking, int(rc.booking_id)) if rc.booking_id else None
-        rows.append(
-            BreakfastCostRow(
-                sale_id=int(sale.id),
-                room_number=str(getattr(room, "number", "") or "—"),
-                booking_ref=getattr(booking, "reference", None) if booking else None,
-                guest_name=(
-                    rc.guest_name_snapshot
-                    or (getattr(booking, "guest_name", None) if booking else None)
-                ),
-                amount=due,
-                status="pending",
-                at=rc.created_at,
-                items_summary=_sale_items_summary(sale),
-            )
-        )
-
-    rows.sort(key=lambda r: r.at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    rows.sort(key=_sort_key)
     return rows[:limit], hotel_cost_total.quantize(Decimal("0.001")), pending_total.quantize(
         Decimal("0.001")
     )

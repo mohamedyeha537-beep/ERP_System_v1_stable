@@ -12,7 +12,8 @@
 <h1>العجوزات والزيادات</h1>
 <p class="muted" style="max-width:46rem;line-height:1.65">
   كل فرق عهدة أو خزينة يبقى معلّقاً هنا. النظام <strong>لا يخصم من الراتب تلقائياً</strong>
-  ولا يعدّل مبلغ المسلِّم. الأدمن يقرّر: تحميل الموظف، تسوية إدارية، أو إلغاء بعد التحقيق.
+  ولا يعدّل مبلغ المسلِّم. الأدمن يقرّر: تحميل الموظف، تسوية إدارية، إلغاء بعد التحقيق،
+  أو <strong>إعادة العجز إلى الخزينة</strong> عند خطأ العدّ (كتب صفراً بدل المحصّل).
   السجلات لا تُحذف.
 </p>
 <p style="display:flex;flex-wrap:wrap;gap:0.45rem;margin:0.75rem 0">
@@ -21,7 +22,9 @@
   <a class="btn" href="/pos/shift/shortages">عجز جلسات المطعم</a>
   <a class="btn" href="/admin/deductions">خصومات الموظفين</a>
 </p>
-{% if saved %}
+{% if saved == 'restored' %}
+<p class="muted" style="color:#15803d">تم إيداع مبلغ العجز في الخزينة وإغلاق السجل.</p>
+{% elif saved %}
 <p class="muted" style="color:#15803d">تم حفظ القرار.</p>
 {% endif %}
 {% if err %}
@@ -87,7 +90,32 @@
         <td dir="ltr">{{ '%.3f'|format(r.claimed) }}</td>
         <td dir="ltr">{{ '%.3f'|format(r.received) }}</td>
         <td dir="ltr" style="font-weight:800;color:{% if r.is_shortage %}#b91c1c{% else %}#15803d{% endif %}">
+          {% if r.can_resolve and r.is_shortage %}
+          <details style="display:inline-block;text-align:start">
+            <summary style="cursor:pointer;list-style:none;font-weight:800;color:#b91c1c"
+                     title="انقر لإعادة المبلغ إلى الخزينة">
+              {{ '%.3f'|format(r.difference) }} ↩
+            </summary>
+            <form method="post" action="/admin/shift-variances/{{ r.id }}/restore-to-treasury"
+                  style="margin-top:0.4rem;padding:0.55rem;border:1px solid #fecaca;border-radius:8px;background:#fff7ed;min-width:14rem"
+                  onsubmit="return confirm('إيداع {{ '%.3f'|format(r.abs_difference) }} د.ل في الخزينة المختارة وإغلاق سجل العجز؟\nلا يُسحب من أي خزينة — تصحيح لعدّ خاطئ.');">
+              <div style="font-size:0.78rem;color:#9a3412;margin-bottom:0.35rem;line-height:1.4">
+                تصحيح عدّ خاطئ: إيداع العجز حيث يفترض أن يكون
+              </div>
+              <label style="display:block;font-size:0.78rem;margin-bottom:0.3rem">
+                الوجهة
+                <select name="destination" required style="width:100%;margin-top:0.15rem">
+                  <option value="reception" selected>خزينة الاستقبال ({{ r.kind_ar }})</option>
+                  <option value="main">الخزينة الرئيسية ({{ r.kind_ar }})</option>
+                </select>
+              </label>
+              <input name="note" placeholder="ملاحظة (اختياري)" style="width:100%;margin-bottom:0.3rem;font-size:0.8rem" />
+              <button class="btn btn-primary" type="submit" style="font-size:0.8rem;width:100%">إيداع وإغلاق العجز</button>
+            </form>
+          </details>
+          {% else %}
           {{ '%.3f'|format(r.difference) }}
+          {% endif %}
         </td>
         <td>
           {{ r.status_ar }}

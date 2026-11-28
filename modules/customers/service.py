@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
 
 from sqlalchemy import delete, func, or_, select, update
@@ -159,6 +159,13 @@ def normalize_phone(raw: str | None) -> str:
     return digits
 
 
+def phones_equivalent(a: str | None, b: str | None) -> bool:
+    """مقارنة هواتف بعد توحيد الصيغة (09… / +218…)."""
+    na = normalize_phone(a)
+    nb = normalize_phone(b)
+    return bool(na) and bool(nb) and na == nb
+
+
 def require_valid_phone(raw: str | None) -> str:
     """رقم هاتف صالح للتخزين — 10 أرقام محلية بدون مفتاح دولة."""
     p = normalize_phone(raw)
@@ -224,15 +231,14 @@ def _migrate_phone_to_canonical(db: Session, customer: Customer, canonical: str)
 # CRUD
 # ============================================================
 
-def list_customers(
-    db: Session,
+def _customers_filter_stmt(
     *,
     only_active: bool = False,
     search: str | None = None,
     customer_type: str | None = None,
     business_domain: CustomerBusinessDomain | str | None = None,
-    limit: int = 500,
-) -> list[Customer]:
+):
+    """بناء استعلام قائمة العملاء المشترك (فلاتر بدون ترتيب/حد)."""
     from modules.customers.models import CustomerType
 
     stmt = select(Customer)
@@ -259,15 +265,14 @@ def list_customers(
         # وللفندق: أيضاً أي عميل مربوط بحجز فندقي (إصلاح بيانات قديمة بمجال مطعم)
         if dom == CustomerBusinessDomain.HOTEL:
             from modules.hotel.booking_models import HotelBooking
+            from sqlalchemy import exists
 
-            booked_ids = select(HotelBooking.customer_id).where(
-                HotelBooking.customer_id.is_not(None)
-            )
+            booked = exists().where(HotelBooking.customer_id == Customer.id)
             stmt = stmt.where(
                 Customer.business_domain.in_(
                     (dom, CustomerBusinessDomain.SHARED)
                 )
-                | Customer.id.in_(booked_ids)
+                | booked
             )
         else:
             stmt = stmt.where(
@@ -275,8 +280,90 @@ def list_customers(
                     (dom, CustomerBusinessDomain.SHARED)
                 )
             )
-    stmt = stmt.order_by(Customer.last_visit_at.is_(None), Customer.last_visit_at.desc(), Customer.id.desc()).limit(limit)
+    return stmt
+
+
+DEFAULT_CUSTOMERS_PAGE_SIZE = 50
+MAX_CUSTOMERS_PAGE_SIZE = 100
+
+
+def count_customers(
+    db: Session,
+    *,
+    only_active: bool = False,
+    search: str | None = None,
+    customer_type: str | None = None,
+    business_domain: CustomerBusinessDomain | str | None = None,
+) -> int:
+    """عدد العملاء المطابقين للفلاتر — للترقيم."""
+    base = _customers_filter_stmt(
+        only_active=only_active,
+        search=search,
+        customer_type=customer_type,
+        business_domain=business_domain,
+    )
+    cnt = db.scalar(select(func.count()).select_from(base.subquery()))
+    return int(cnt or 0)
+
+
+def list_customers(
+    db: Session,
+    *,
+    only_active: bool = False,
+    search: str | None = None,
+    customer_type: str | None = None,
+    business_domain: CustomerBusinessDomain | str | None = None,
+    limit: int = 500,
+    offset: int = 0,
+) -> list[Customer]:
+    stmt = _customers_filter_stmt(
+        only_active=only_active,
+        search=search,
+        customer_type=customer_type,
+        business_domain=business_domain,
+    )
+    stmt = stmt.order_by(
+        Customer.last_visit_at.is_(None),
+        Customer.last_visit_at.desc(),
+        Customer.id.desc(),
+    )
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    stmt = stmt.limit(limit)
     return list(db.scalars(stmt))
+
+
+def list_customers_page(
+    db: Session,
+    *,
+    only_active: bool = False,
+    search: str | None = None,
+    customer_type: str | None = None,
+    business_domain: CustomerBusinessDomain | str | None = None,
+    page: int = 1,
+    page_size: int = DEFAULT_CUSTOMERS_PAGE_SIZE,
+) -> tuple[list[Customer], int, int, int]:
+    """ترقيم خادم: (customers, total_count, page, page_size)."""
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or DEFAULT_CUSTOMERS_PAGE_SIZE), MAX_CUSTOMERS_PAGE_SIZE))
+    total = count_customers(
+        db,
+        only_active=only_active,
+        search=search,
+        customer_type=customer_type,
+        business_domain=business_domain,
+    )
+    offset = (page - 1) * page_size
+    rows = list_customers(
+        db,
+        only_active=only_active,
+        search=search,
+        customer_type=customer_type,
+        business_domain=business_domain,
+        limit=page_size,
+        offset=offset,
+    )
+    return rows, total, page, page_size
 
 
 def get_customer(db: Session, customer_id: int) -> Customer | None:
@@ -368,6 +455,9 @@ def create_customer(
         business_domain=dom,
         is_active=True,
     )
+    from modules.customers.company_credit import apply_default_company_credit
+
+    apply_default_company_credit(c)
     db.add(c)
     db.flush()
     from modules.customers.referral_service import ensure_referral_code
@@ -411,22 +501,46 @@ def ensure_company_customer(
     company_customer_id: int | None = None,
 ) -> Customer:
     """يربط/ينشئ حساب شركة للحجز — يدعم الشركة الجديدة من أول حجز."""
+    from modules.customers.company_credit import apply_default_company_credit
     from modules.customers.models import CustomerType
 
     if company_customer_id:
         c = get_customer(db, int(company_customer_id))
         if c is None or not c.is_active:
             raise CustomersError("حساب الشركة المختار غير صالح.")
-        if c.customer_type != CustomerType.COMPANY:
-            c.customer_type = CustomerType.COMPANY
-        cname = (company_name or "").strip()
-        if cname:
-            c.company_name = cname
-            if not (c.name or "").strip():
-                c.name = cname
-        apply_customer_domain(c, CustomerBusinessDomain.HOTEL)
-        db.flush()
-        return c
+        phone_raw = (phone or "").strip()
+        if phone_raw:
+            try:
+                p = require_valid_phone(phone_raw)
+            except CustomersError as exc:
+                raise CustomersError(f"هاتف الشركة: {exc}") from exc
+            if not phones_equivalent(c.phone, p):
+                # معرف شركة عالق من مسودة/اختيار سابق — تجاهله وابنِ بالهاتف
+                company_customer_id = None
+            else:
+                if c.customer_type != CustomerType.COMPANY:
+                    c.customer_type = CustomerType.COMPANY
+                cname = (company_name or "").strip()
+                if cname:
+                    c.company_name = cname
+                    if not (c.name or "").strip():
+                        c.name = cname
+                apply_customer_domain(c, CustomerBusinessDomain.HOTEL)
+                apply_default_company_credit(c)
+                db.flush()
+                return c
+        else:
+            if c.customer_type != CustomerType.COMPANY:
+                c.customer_type = CustomerType.COMPANY
+            cname = (company_name or "").strip()
+            if cname:
+                c.company_name = cname
+                if not (c.name or "").strip():
+                    c.name = cname
+            apply_customer_domain(c, CustomerBusinessDomain.HOTEL)
+            apply_default_company_credit(c)
+            db.flush()
+            return c
 
     cname = (company_name or "").strip()
     if not cname:
@@ -448,6 +562,7 @@ def ensure_company_customer(
             if email and not (existing.email or "").strip():
                 existing.email = email.strip()
             apply_customer_domain(existing, CustomerBusinessDomain.HOTEL)
+            apply_default_company_credit(existing)
             db.flush()
             return existing
         return create_customer(
@@ -473,6 +588,7 @@ def ensure_company_customer(
     )
     if existing is not None:
         apply_customer_domain(existing, CustomerBusinessDomain.HOTEL)
+        apply_default_company_credit(existing)
         db.flush()
         return existing
 
@@ -482,7 +598,11 @@ def ensure_company_customer(
 
 
 def sync_customer_from_hotel_booking(db: Session, booking) -> Customer | None:
-    """يربط الحجز بعميل فندق ويحدّث الاسم/الشركة/المجال حتى يظهر في قائمة عملاء الفندق."""
+    """يربط الحجز بعميل فندق ويحدّث الاسم/الشركة/المجال حتى يظهر في قائمة عملاء الفندق.
+
+    مهم: لا نثق بـ customer_id المخزّن إن لم يطابق هاتف الحجز — يمنع ربط فائض المحفظة
+    بعميل قديم عالق في حقل مخفي (مسودة / اختيار سابق).
+    """
     from modules.customers.models import CustomerType
     from modules.hotel.booking_models import GuestType
 
@@ -503,8 +623,13 @@ def sync_customer_from_hotel_booking(db: Session, booking) -> Customer | None:
     )
 
     cust = None
-    if getattr(booking, "customer_id", None):
-        cust = get_customer(db, int(booking.customer_id))
+    linked_id = getattr(booking, "customer_id", None)
+    if linked_id:
+        cust = get_customer(db, int(linked_id))
+        # حقل مخفي قديم أو مسودة: الاسم/الهاتف تغيّرا لكن customer_id بقي لعميل آخر
+        if cust is not None and phone and not phones_equivalent(cust.phone, phone):
+            cust = None
+            booking.customer_id = None
     if cust is None and phone:
         try:
             if display_name:
@@ -536,6 +661,24 @@ def sync_customer_from_hotel_booking(db: Session, booking) -> Customer | None:
         booking.company_customer_id = int(cust.id)
     db.flush()
     return cust
+
+
+def resolve_customer_id_for_phone(
+    db: Session,
+    *,
+    customer_id: int | None,
+    phone: str | None,
+) -> int | None:
+    """يُسقط customer_id إن لم يطابق الهاتف — حماية من الحقل المخفي العالق."""
+    if not customer_id:
+        return None
+    cust = get_customer(db, int(customer_id))
+    if cust is None:
+        return None
+    phone_n = normalize_phone(phone)
+    if phone_n and not phones_equivalent(cust.phone, phone_n):
+        return None
+    return int(cust.id)
 
 
 def backfill_hotel_customers_from_bookings(db: Session, *, limit: int = 500) -> int:
@@ -677,6 +820,9 @@ def update_customer(
         c.company_default_notify_to = normalize_notify_to(
             company_default_notify_to, default=NOTIFY_TO_COMPANY
         )
+    from modules.customers.company_credit import apply_default_company_credit
+
+    apply_default_company_credit(c)
     db.flush()
     return c
 
@@ -692,13 +838,11 @@ def company_spendable_balance(customer) -> Decimal:
     is_company = ct == CustomerType.COMPANY or str(
         getattr(ct, "value", ct) or ""
     ).upper() == "COMPANY"
-    if not is_company or not bool(getattr(customer, "allow_company_credit", False)):
+    from modules.customers.company_credit import effective_company_credit
+
+    enabled, limit = effective_company_credit(customer)
+    if not is_company or not enabled:
         return max(Decimal("0"), bal)
-    limit = Decimal(str(getattr(customer, "company_credit_limit", 0) or 0)).quantize(
-        Decimal("0.001")
-    )
-    if limit < 0:
-        limit = Decimal("0")
     return (bal + limit).quantize(Decimal("0.001"))
 
 
@@ -710,12 +854,10 @@ def company_wallet_floor(customer) -> Decimal:
     is_company = ct == CustomerType.COMPANY or str(
         getattr(ct, "value", ct) or ""
     ).upper() == "COMPANY"
-    if not is_company or not bool(getattr(customer, "allow_company_credit", False)):
-        return Decimal("0")
-    limit = Decimal(str(getattr(customer, "company_credit_limit", 0) or 0)).quantize(
-        Decimal("0.001")
-    )
-    if limit <= 0:
+    from modules.customers.company_credit import effective_company_credit
+
+    enabled, limit = effective_company_credit(customer)
+    if not is_company or not enabled or limit <= 0:
         return Decimal("0")
     return (-limit).quantize(Decimal("0.001"))
 
@@ -742,10 +884,13 @@ def adjust_wallet(
     if delta == 0:
         raise CustomersError("المبلغ صفر.")
     new_bal = (Decimal(str(c.wallet_balance or 0)) + delta).quantize(Decimal("0.001"))
-    if new_bal < 0:
+    if new_bal < 0 and delta < 0:
+        from modules.customers.company_credit import effective_company_credit
+
         is_company = c.customer_type == CustomerType.COMPANY
+        credit_on, _credit_limit = effective_company_credit(c)
         floor = company_wallet_floor(c) if is_company else Decimal("0")
-        if not (is_company and allow_company_debt and bool(c.allow_company_credit)):
+        if not (is_company and allow_company_debt and credit_on):
             raise CustomersError("رصيد المحفظة لا يمكن أن يكون سالباً.")
         if new_bal < floor - Decimal("0.0005"):
             raise CustomersError(
@@ -770,16 +915,185 @@ def adjust_wallet(
 
 
 def list_wallet_transactions(db: Session, customer_id: int, *, limit: int = 100):
+    """توافق قديم — أحدث الحركات فقط."""
+    page = list_wallet_transactions_page(
+        db, customer_id, page=1, page_size=max(1, int(limit or 100)), period="all"
+    )
+    return page["items"]
+
+
+def _wallet_period_bounds(period: str) -> tuple[datetime | None, datetime | None]:
+    """حدود فترة العرض (شامل البداية، غير شامل النهاية إن وُجدت).
+
+    period:
+      recent — آخر 365 يوماً (الافتراضي للعرض النشط)
+      all — كل الحركات
+      year-2025
+      half-2025-1 | half-2025-2
+      quarter-2025-1 .. quarter-2025-4
+    """
+    raw = (period or "recent").strip().lower()
+    now = datetime.now(timezone.utc)
+    if raw in ("", "recent", "current", "active"):
+        return now - timedelta(days=365), None
+    if raw == "all":
+        return None, None
+    if raw.startswith("year-"):
+        try:
+            y = int(raw.split("-", 1)[1])
+        except (TypeError, ValueError):
+            return now - timedelta(days=365), None
+        start = datetime(y, 1, 1, tzinfo=timezone.utc)
+        end = datetime(y + 1, 1, 1, tzinfo=timezone.utc)
+        return start, end
+    if raw.startswith("half-"):
+        parts = raw.split("-")
+        try:
+            y, h = int(parts[1]), int(parts[2])
+        except (IndexError, TypeError, ValueError):
+            return now - timedelta(days=365), None
+        if h == 1:
+            return datetime(y, 1, 1, tzinfo=timezone.utc), datetime(
+                y, 7, 1, tzinfo=timezone.utc
+            )
+        return datetime(y, 7, 1, tzinfo=timezone.utc), datetime(
+            y + 1, 1, 1, tzinfo=timezone.utc
+        )
+    if raw.startswith("quarter-"):
+        parts = raw.split("-")
+        try:
+            y, q = int(parts[1]), int(parts[2])
+        except (IndexError, TypeError, ValueError):
+            return now - timedelta(days=365), None
+        if q not in (1, 2, 3, 4):
+            return now - timedelta(days=365), None
+        start_month = 1 + (q - 1) * 3
+        end_month = start_month + 3
+        start = datetime(y, start_month, 1, tzinfo=timezone.utc)
+        if end_month > 12:
+            end = datetime(y + 1, 1, 1, tzinfo=timezone.utc)
+        else:
+            end = datetime(y, end_month, 1, tzinfo=timezone.utc)
+        return start, end
+    return now - timedelta(days=365), None
+
+
+def list_wallet_archive_periods(db: Session, customer_id: int) -> list[dict]:
+    """فترات أرشفة متاحة من بيانات الحركات الفعلية (سنة / نصف / ربع)."""
     from modules.customers.models import CustomerWalletTransaction
 
-    return list(
+    rows = list(
         db.scalars(
-            select(CustomerWalletTransaction)
-            .where(CustomerWalletTransaction.customer_id == customer_id)
-            .order_by(CustomerWalletTransaction.id.desc())
-            .limit(limit)
+            select(CustomerWalletTransaction.created_at).where(
+                CustomerWalletTransaction.customer_id == int(customer_id)
+            )
         ).all()
     )
+    years: set[int] = set()
+    halves: set[tuple[int, int]] = set()
+    quarters: set[tuple[int, int]] = set()
+    for created in rows:
+        if created is None:
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        y = int(created.year)
+        m = int(created.month)
+        years.add(y)
+        halves.add((y, 1 if m <= 6 else 2))
+        quarters.add((y, 1 + (m - 1) // 3))
+
+    # مجمّعة للواجهة: عرض نشط ثم سنوات ثم أنصاف ثم أرباع
+    active = [
+        {
+            "key": "recent",
+            "label": "الحركات الحالية (آخر 365 يوماً)",
+            "group": "active",
+        },
+        {"key": "all", "label": "كل الحركات (بدون أرشفة)", "group": "active"},
+    ]
+    year_opts: list[dict] = []
+    half_opts: list[dict] = []
+    quarter_opts: list[dict] = []
+    for y in sorted(years, reverse=True):
+        year_opts.append(
+            {"key": f"year-{y}", "label": f"أرشيف سنة {y}", "group": "year"}
+        )
+        for h in (1, 2):
+            if (y, h) in halves:
+                half_opts.append(
+                    {
+                        "key": f"half-{y}-{h}",
+                        "label": f"النصف {'الأول' if h == 1 else 'الثاني'} {y}",
+                        "group": "half",
+                    }
+                )
+        for q in (1, 2, 3, 4):
+            if (y, q) in quarters:
+                quarter_opts.append(
+                    {
+                        "key": f"quarter-{y}-{q}",
+                        "label": f"الربع {q} / {y}",
+                        "group": "quarter",
+                    }
+                )
+    return active + year_opts + half_opts + quarter_opts
+
+
+def list_wallet_transactions_page(
+    db: Session,
+    customer_id: int,
+    *,
+    page: int = 1,
+    page_size: int = 25,
+    period: str = "recent",
+) -> dict:
+    """صفحة حركات محفظة مع ترقيم وفترة أرشفة (عرض فقط — لا حذف)."""
+    from modules.customers.models import CustomerWalletTransaction
+
+    page = max(1, int(page or 1))
+    page_size = min(100, max(1, int(page_size or 25)))
+    period_key = (period or "recent").strip().lower() or "recent"
+    start, end = _wallet_period_bounds(period_key)
+
+    filters = [CustomerWalletTransaction.customer_id == int(customer_id)]
+    if start is not None:
+        filters.append(CustomerWalletTransaction.created_at >= start)
+    if end is not None:
+        filters.append(CustomerWalletTransaction.created_at < end)
+
+    total = int(
+        db.scalar(select(func.count()).select_from(CustomerWalletTransaction).where(*filters))
+        or 0
+    )
+    pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    if page > pages:
+        page = pages
+    offset = (page - 1) * page_size
+    items = list(
+        db.scalars(
+            select(CustomerWalletTransaction)
+            .where(*filters)
+            .order_by(
+                CustomerWalletTransaction.created_at.desc(),
+                CustomerWalletTransaction.id.desc(),
+            )
+            .offset(offset)
+            .limit(page_size)
+        ).all()
+    )
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+        "period": period_key,
+        "period_start": start,
+        "period_end": end,
+        "has_prev": page > 1,
+        "has_next": page < pages,
+    }
 
 
 def _staff_label(db: Session, *, user_id: int | None, employee_id: int | None = None) -> str:
@@ -793,6 +1107,18 @@ def _staff_label(db: Session, *, user_id: int | None, employee_id: int | None = 
         except Exception:  # noqa: BLE001
             pass
     if user_id:
+        try:
+            from modules.hr.models import Employee
+
+            emp = db.scalar(
+                select(Employee).where(Employee.user_id == int(user_id)).limit(1)
+            )
+            if emp is not None:
+                name = (emp.full_name_ar or "").strip()
+                if name:
+                    return name
+        except Exception:  # noqa: BLE001
+            pass
         from modules.authz.models import User
 
         u = db.get(User, int(user_id))
@@ -1319,12 +1645,36 @@ def points_redeemed_on_sale(
     return pts
 
 
-def format_loyalty_points_display(pts: Decimal) -> str:
-    dec = Decimal(str(pts or 0)).quantize(Decimal("0.001"))
-    text = format(dec.normalize(), "f")
+def format_loyalty_points_display(pts: Decimal | int | float | str | None) -> str:
+    """عرض النقاط كعدد صحيح بلا أصفار عشرية (1.000 → 1) حتى لا تُقرأ كألف."""
+    from decimal import ROUND_HALF_UP
+
+    try:
+        dec = Decimal(str(pts if pts is not None else 0))
+    except Exception:  # noqa: BLE001
+        dec = Decimal("0")
+    whole = dec.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    text = format(whole, "f")
     if "." in text:
-        text = text.rstrip("0").rstrip(".")
+        text = text.split(".", 1)[0]
     return text if text not in ("", "-0") else "0"
+
+
+def format_loyalty_points_signed(pts: Decimal | int | float | str | None) -> str:
+    """مثل format_loyalty_points_display مع إشارة + للكسب."""
+    text = format_loyalty_points_display(pts)
+    try:
+        n = int(text)
+    except ValueError:
+        return text
+    if n > 0:
+        return f"+{n}"
+    return str(n)
+
+
+def format_loyalty_money_display(value) -> str:
+    """قيمة النقاط بالدينار بلا أصفار زائدة (0.100 → 0.1 ، 1.000 → 1)."""
+    return format_money_plain(value)
 
 
 def loyalty_discount_for_sale(

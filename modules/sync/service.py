@@ -52,6 +52,18 @@ TRACKED_TABLES = {
     "hotel_room_charges",
 }
 
+# الحجوزات تُدار من الاستقبال المحلي وتُدفع إلى اللايف. سحب اللايف لا يكتب فوقها.
+_LOCAL_BOOKING_TABLES = {
+    "hotel_bookings",
+    "hotel_booking_guests",
+    "hotel_booking_room_assignments",
+    "hotel_booking_services",
+    "hotel_booking_payments",
+    "hotel_booking_debts",
+    "hotel_invoices",
+    "hotel_invoice_items",
+}
+
 # ربط المفاتيح الأجنبية الشائعة عند تطبيق أحداث بعيدة
 _FK_TABLE_HINTS: dict[tuple[str, str], str] = {
     ("products", "category_id"): "product_categories",
@@ -349,6 +361,112 @@ def _incoming_is_stale(
     return local >= remote
 
 
+# حقول السعر تُدمج من اللايف حتى لو دفعة محلية أحدث جعلت الصف «أحدث».
+_BOOKING_PRICE_FIELDS = (
+    "nightly_rate",
+    "stay_rate_slices",
+    "discount_amount",
+    "accommodation_total",
+)
+# ما حصّله الاستقبال محلياً لا يُمسحه الأونلاين.
+_BOOKING_MONEY_FIELDS = ("paid_amount", "deposit_amount", "payment_status")
+_BOOKING_STATUS_FIELDS = (
+    "booking_status",
+    "checked_in_at",
+    "checked_in_by_id",
+    "checked_out_at",
+    "checked_out_by_id",
+    "room_id",
+    "guest_name",
+)
+
+
+def _as_decimal(value: Any) -> Decimal:
+    if value is None or value == "":
+        return Decimal("0")
+    try:
+        return Decimal(str(value))
+    except Exception:
+        return Decimal("0")
+
+
+def _merge_booking_payload(
+    obj: Any,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """يدمج حجزاً بعيداً دون مسح ما تم محلياً.
+
+    - المدفوعات المحلية الأكبر تبقى.
+    - إن كان المحلي أحدث: لا تُرجَع الحالة/المغادرة، وتُنسخ حقول السعر فقط.
+    - إن كان البعيد أحدث: يُطبَّق مع الإبقاء على المبلغ المحصّل محلياً إن كان أكبر.
+    """
+    if obj is None:
+        return payload, None
+    stale = _incoming_is_stale(obj, event, payload)
+    merged = dict(payload)
+    local_paid = _as_decimal(getattr(obj, "paid_amount", None))
+    remote_paid = _as_decimal(payload.get("paid_amount"))
+    if local_paid >= remote_paid:
+        for name in _BOOKING_MONEY_FIELDS:
+            merged.pop(name, None)
+    if stale:
+        for name in _BOOKING_STATUS_FIELDS:
+            merged.pop(name, None)
+        price_only = {
+            key: merged[key]
+            for key in _BOOKING_PRICE_FIELDS
+            if key in merged and merged[key] is not None
+        }
+        if not price_only:
+            return None, "skipped stale remote event"
+        if "id" in payload:
+            price_only["id"] = payload["id"]
+        return price_only, "merged live prices into newer local booking"
+    return merged, None
+
+
+def _ensure_sale_for_room_charge(
+    db: ORMSession,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """قيد شقة من اللايف قد يشير لفاتورة غير موجودة محلياً (مطعم/مغسلة على السحابة)."""
+    remote_sale = payload.get("sale_id")
+    if remote_sale is None:
+        return payload
+    from modules.sales.models import Sale, SaleSource, SaleStatus
+
+    mapped = _map_fk(db, event.site_id, "sales", remote_sale)
+    sale = db.get(Sale, int(mapped)) if mapped is not None else None
+    if sale is None:
+        try:
+            sale = db.get(Sale, int(remote_sale))
+        except (TypeError, ValueError):
+            sale = None
+    if sale is None:
+        ext = f"{event.site_id}:sale:{remote_sale}"
+        sale = db.scalar(select(Sale).where(Sale.external_order_id == ext))
+    if sale is None:
+        total = (
+            _as_decimal(payload.get("guest_amount"))
+            + _as_decimal(payload.get("company_amount"))
+            + _as_decimal(payload.get("amount"))
+        )
+        sale = Sale(
+            status=SaleStatus.COMPLETED,
+            total=total,
+            source=SaleSource.ONLINE,
+            external_order_id=f"{event.site_id}:sale:{remote_sale}",
+        )
+        db.add(sale)
+        db.flush()
+    _set_map(db, event.site_id, "sales", str(remote_sale), sale.id)
+    updated = dict(payload)
+    updated["sale_id"] = sale.id
+    return updated
+
+
 def _protect_checked_out_booking(obj: Any, payload: dict[str, Any]) -> dict[str, Any]:
     """حماية إضافية: لا تُلغى المغادرة بحالة أقدم إن تساوت الأزمنة تقريباً."""
     local_status = _status_value(getattr(obj, "booking_status", None))
@@ -424,16 +542,29 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
     except Exception as exc:
         return False, f"invalid payload json: {exc}"
 
+    # قبل إضافة القيد: إنشاء فاتورة اللايف. flush هنا لا يجب أن يكتب قيداً فارغاً.
+    if event.table_name == "hotel_room_charges":
+        payload = _ensure_sale_for_room_charge(db, event, payload)
+
     pk_col = _pk_column(model)
     remote_id = payload.get(pk_col.name) if pk_col is not None else event.record_id
-    if remote_id is None:
+    if remote_id is None or str(remote_id) in ("", "None"):
         remote_id = event.record_id
+    lookup_id = remote_id
+    if remote_id is None or str(remote_id) in ("", "None"):
+        # قيود اللايف أحياناً بلا مفتاح. كل حدث يُحفظ لوحده حتى لا يكتب فوق قيد آخر.
+        remote_id = event.event_id
+        lookup_id = None
 
     m = _get_map(db, event.site_id, event.table_name, str(remote_id))
 
     if event.action == SyncEventAction.DELETE.value:
         target_id = m.local_record_id if m else str(remote_id)
-        obj = db.get(model, _cast_pk(target_id, pk_col)) if pk_col is not None else None
+        obj = (
+            db.get(model, _cast_pk(target_id, pk_col))
+            if pk_col is not None and target_id is not None
+            else None
+        )
         if obj is not None:
             db.delete(obj)
         if m:
@@ -446,9 +577,16 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
         obj = None
 
     found_existing = obj is not None
+    if obj is None and event.table_name == "hotel_bookings" and payload.get("reference"):
+        obj = db.scalar(select(model).where(model.reference == str(payload["reference"])))
+        found_existing = obj is not None
     if obj is None:
         # محاولة إنشاء باستخدام نفس المعرّف إن كان متاحاً
-        obj = db.get(model, _cast_pk(remote_id, pk_col)) if pk_col is not None else None
+        obj = (
+            db.get(model, _cast_pk(lookup_id, pk_col))
+            if pk_col is not None and lookup_id is not None
+            else None
+        )
         found_existing = obj is not None
         if obj is None:
             obj = model()
@@ -462,13 +600,30 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
     # (حتى لا يمنع تحديث السعر بسبب updated_at بعد مغادرة محلية)
     is_bootstrap = (event.site_id or "") == "desktop-bootstrap"
 
-    # الأحدث يفوز في الاتجاهين: محلي أحدث → تجاهل البعيد؛ بعيد أحدث → طبّق
+    merge_note = None
+    if event.table_name == "hotel_bookings" and found_existing and not is_bootstrap:
+        payload, merge_note = _merge_booking_payload(obj, event, payload)
+        if payload is None:
+            return True, merge_note or "skipped stale remote event"
+
+    # الأحدث يفوز في الاتجاهين — الحجوزات مُستثناة لأن الدمج أعلاه يحميها
     if (
         found_existing
         and not is_bootstrap
+        and event.table_name != "hotel_bookings"
         and _incoming_is_stale(obj, event, payload)
     ):
         return True, "skipped stale remote event"
+
+    if (
+        event.table_name == "customers"
+        and not found_existing
+        and not str(payload.get("phone") or "").strip()
+    ):
+        payload = dict(payload)
+        payload["phone"] = f"sync-{remote_id}"[:40]
+        # يُكتب قبل أي استعلام حتى لا يحفظ autoflush عميلاً بلا هاتف
+        obj.phone = payload["phone"]
 
     # هاتف عميل مكرر محلياً على صف آخر — لا تكسر المزامنة
     if event.table_name == "customers" and payload.get("phone"):
@@ -478,19 +633,27 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
             phone_stmt = select(model).where(model.phone == phone)
             if local_pk is not None:
                 phone_stmt = phone_stmt.where(model.id != local_pk)
-            clash = db.scalar(phone_stmt)
+            with db.no_autoflush:
+                clash = db.scalar(phone_stmt)
             if clash is not None:
                 payload = dict(payload)
-                payload.pop("phone", None)
+                payload["phone"] = f"sync-{remote_id}-{str(event.event_id)[:8]}"[:40]
+                obj.phone = payload["phone"]
 
     if event.table_name == "hotel_bookings" and not is_bootstrap:
         payload = _protect_checked_out_booking(obj, payload)
 
     _apply_columns(db, obj, payload, event.site_id, event.table_name)
+    if event.table_name == "hotel_room_charges" and not found_existing:
+        if getattr(obj, "sale_id", None) is None or getattr(obj, "room_id", None) is None:
+            db.expunge(obj)
+            return True, "skipped room charge without local sale or room"
     db.flush()
 
     pk_val = getattr(obj, pk_col.name) if pk_col is not None else remote_id
     _set_map(db, event.site_id, event.table_name, str(remote_id), pk_val)
+    if merge_note:
+        return True, merge_note
     return True, f"applied {event.action}"
 
 
@@ -532,7 +695,19 @@ def apply_sale_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, st
     return True, f"sale {sale.id} created"
 
 
+def _incoming_bookings_stay_local() -> bool:
+    """الاستقبال فقط يتجاهل حجوزات اللايف. المركزي يطبّق ما يدفعه المحلي."""
+    mode = (get_settings().sync_booking_authority or "").strip().lower()
+    return mode in {"local", "reception", "push"}
+
+
 def apply_remote_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, str]:
+    if event.table_name in _LOCAL_BOOKING_TABLES and _incoming_bookings_stay_local():
+        return True, "skipped remote booking; local reception is pushed to live"
+    if event.table_name == "sale_payments":
+        # دفعات نقاط البيع من اللايف غالباً بلا طريقة دفع محلية وتُفشل الصفحة كلها.
+        # رصيد المطعم/المغسلة يصل عبر hotel_room_charges.
+        return True, "skipped remote sale payment; folio uses room charges"
     if event.table_name == "sales":
         if event.action == SyncEventAction.INSERT.value:
             return apply_sale_event(db, event)

@@ -93,6 +93,7 @@ class Employee(Base):
     )
     is_pos_cashier: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     is_hotel_front: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    is_laundry_staff: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     is_pos_supervisor: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     pos_pin_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     zk_emp_code: Mapped[str | None] = mapped_column(

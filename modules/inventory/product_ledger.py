@@ -49,6 +49,8 @@ class LedgerRow:
     sale_id: int | None
     purchase_id: int | None
     warehouse_name: str | None
+    user_id: int | None = None
+    user_label: str | None = None
 
 
 def movement_type_label(mt: StockMovementType) -> str:
@@ -106,7 +108,10 @@ def build_product_ledger(
         prefix = sum((mv.quantity for mv in movements[:-limit]), Decimal("0"))
         movements = movements[-limit:]
 
+    from modules.authz.models import User
+
     wh_names: dict[int, str] = {}
+    user_labels: dict[int, str] = {}
     running = prefix
     rows: list[LedgerRow] = []
     for mv in movements:
@@ -117,6 +122,15 @@ def build_product_ledger(
                 w = db.get(Warehouse, mv.warehouse_id)
                 wh_names[mv.warehouse_id] = w.name_ar if w else ""
             wh_name = wh_names.get(mv.warehouse_id)
+        user_label = None
+        uid = getattr(mv, "user_id", None)
+        if uid:
+            if int(uid) not in user_labels:
+                u = db.get(User, int(uid))
+                user_labels[int(uid)] = (
+                    (getattr(u, "username", None) or f"#{uid}") if u else f"#{uid}"
+                )
+            user_label = user_labels.get(int(uid))
         detail = None
         if mv.movement_type == StockMovementType.SALE and mv.sale_id:
             detail = _sale_detail_for_component(db, mv.sale_id, product_id)
@@ -138,6 +152,8 @@ def build_product_ledger(
                 sale_id=mv.sale_id,
                 purchase_id=mv.purchase_id,
                 warehouse_name=wh_name,
+                user_id=int(uid) if uid else None,
+                user_label=user_label,
             )
         )
     rows.reverse()

@@ -132,7 +132,7 @@
         <select id="pm" name="payment_method_id" required>
           <option value="">— اختر —</option>
           {% for m in methods %}
-          <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+          <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
           {% endfor %}
         </select>
       </div>

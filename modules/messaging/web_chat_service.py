@@ -46,6 +46,18 @@ def web_chat_enabled(db: Session) -> bool:
     return get_bool(db, "web_chat_enabled", False)
 
 
+def online_guest_orders_on_pos(db: Session) -> bool:
+    """طلبات الأونلاين (/shop أو /chat) تظهر في شريط الكاشير والتنبيه الصوتي."""
+    if web_chat_enabled(db):
+        return True
+    try:
+        from modules.shop.service import shop_enabled
+
+        return bool(shop_enabled(db))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 

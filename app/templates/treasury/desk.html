@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}لوحة أمين الخزينة{% endblock %}
 {% block head_extra %}
-<link rel="stylesheet" href="/static/treasury_desk.css?v=3" />
+<link rel="stylesheet" href="/static/treasury_desk.css?v=4" />
 {% endblock %}
 {% block body %}
 <div class="tdesk">
@@ -18,6 +18,58 @@
   {% if ok == 'closed' %}<div class="tdesk-banner ok">تم إقفال يوم الخزينة. إن وُجد فرق سيظهر في العجوزات والزيادات.</div>{% endif %}
   {% if ok == 'received' %}<div class="tdesk-banner ok">تم الاستلام والتحويل إلى الخزينة.</div>{% endif %}
   {% if ok == 'reception_repaired' %}<div class="tdesk-banner ok">تمت تسوية عجز محافظ استقبال الفندق — الأرصدة السالبة صُفّرت من خزينة الفندق.</div>{% endif %}
+
+  {% set _mode = pos_view_mode(request) %}
+  {% set _debts = debts_alert if debts_alert is defined else pos_treasury_debts_alert(request) %}
+  <div class="tdesk-debts-panel {% if not _debts.has_alert %}is-clear{% endif %}" id="treasury-debts">
+    <h2>
+      {% if _debts.has_alert %}⚠ الديون والذمم — يوجد مستحق{% else %}الديون والذمم{% endif %}
+      {% if _debts.has_alert %}<span class="badge-count" style="margin-inline-start:0.35rem">{{ _debts.badge }}</span>{% endif %}
+    </h2>
+    <p class="tdesk-debts-hint">
+      {% if _debts.has_alert %}
+      {{ _debts.badge }} حالة بانتظار التحصيل
+      {% if _debts.hotel_total and _debts.hotel_total > 0 %}
+      · إجمالي ذمم الحجوزات المسجّلة ≈ <strong dir="ltr">{{ pos_money(_debts.hotel_total) }} د.ل</strong>
+      {% endif %}
+      — افتح البطاقة المناسبة للتحصيل فوراً.
+      {% else %}
+      لا مستحقات حجوزات ظاهرة حالياً. الروابط أدناه للمتابعة والتحصيل عند الحاجة.
+      {% endif %}
+    </p>
+    <div class="tdesk-kpis" style="margin:0">
+      {% if _mode != 'restaurant' %}
+      <a class="tdesk-kpi {% if _debts.has_alert %}alert{% endif %}" href="/admin/hotel/debts">
+        <div class="lbl">ذمم الحجوزات{% if _debts.has_alert %}<span class="badge-count">{{ _debts.badge }}</span>{% endif %}</div>
+        <div class="val" style="font-size:1.15rem">{% if _debts.has_alert %}{{ pos_money(_debts.hotel_total) }} <span class="money-currency">د.ل</span>{% else %}تحصيل{% endif %}</div>
+        <div class="sub">إقامة وخدمات الفندق — النزيل أو الشركة</div>
+      </a>
+      {% endif %}
+      {% if _mode != 'hotel' %}
+      <a class="tdesk-kpi" href="/reports/receivables?balance_only=1">
+        <div class="lbl">ديون العملاء</div>
+        <div class="val" style="font-size:1.1rem">تحصيل</div>
+        <div class="sub">ذمم المبيعات ومتابعة أرصدة الزبائن</div>
+      </a>
+      <a class="tdesk-kpi" href="/reports/payables?balance_only=1">
+        <div class="lbl">ذمم دائنة</div>
+        <div class="val" style="font-size:1.1rem">سداد</div>
+        <div class="sub">موردون ومبالغ معتمدة للدفع</div>
+      </a>
+      {% endif %}
+      <a class="tdesk-kpi" href="/hotel/settle">
+        <div class="lbl">تسوية الغرف</div>
+        <div class="val" style="font-size:1.1rem">مطعم ↔ فندق</div>
+        <div class="sub">
+          {% if _mode == 'restaurant' %}
+          عرض الدين المطلوب من الفندق — التحويل من وضع الفندق فقط
+          {% else %}
+          تحويل معتمد عبر الخزينة إلى المطعم
+          {% endif %}
+        </div>
+      </a>
+    </div>
+  </div>
 
   {% if reception_deficits %}
   <div class="tdesk-banner err">
@@ -58,6 +110,13 @@
   {% endif %}
 
   <div class="tdesk-kpis">
+    {% if finance_domain != 'restaurant' %}
+    <a class="tdesk-kpi {% if actions and actions|selectattr('kind','equalto','wallet_refund')|list %}alert{% endif %}" href="/pos/treasury/wallet-refunds">
+      <div class="lbl">طلبات استرداد</div>
+      <div class="val" style="font-size:1.15rem">تنفيذ</div>
+      <div class="sub">استرداد محفظة من خزينة الفندق عند نقص الاستقبال</div>
+    </a>
+    {% endif %}
     <a class="tdesk-kpi" href="/pos/treasury?kind=cash">
       <div class="lbl">💵 النقدية — {{ domain_label or 'مطعم' }}</div>
       <div class="val">{{ pos_money(bals.hotel_cash if finance_domain == 'hotel' else bals.restaurant_cash) }} <span class="money-currency">د.ل</span></div>

@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}أوامر الشراء{% endblock %}
+{% block body %}
+<div class="row" style="justify-content: space-between; align-items: center">
+  <div>
+    <h1 style="margin: 0">أوامر الشراء</h1>
+    <p class="muted" style="margin: 0.35rem 0 0">مسودة → إصدار → استلام (فاتورة مخزون لا تتجاوز الكمية المطلوبة)</p>
+  </div>
+  <div class="row" style="gap: 0.5rem">
+    <a class="btn btn-primary" href="/admin/purchase-orders/new">أمر شراء جديد</a>
+    <a class="btn" href="/admin/purchases">فواتير الشراء</a>
+  </div>
+</div>
+
+{% if error %}<div class="alert">{{ error }}</div>{% endif %}
+{% if saved %}
+<div class="card" style="border-color: #86efac; background: #f0fdf4">
+  <p style="margin: 0">تم الحفظ.</p>
+</div>
+{% endif %}
+
+<div class="card" style="margin-top: 1rem">
+  <form method="get" action="/admin/purchase-orders" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:flex-end;margin-bottom:0.85rem">
+    <label>الحالة
+      <select name="status">
+        <option value="">الكل</option>
+        {% for s in statuses %}
+        <option value="{{ s }}" {% if filter_status == s %}selected{% endif %}>{{ s }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn" type="submit">تصفية</button>
+  </form>
+
+  {% if not orders %}
+  <p class="muted">لا توجد أوامر بعد. أنشئ أمراً ثم أصدره قبل الاستلام.</p>
+  {% else %}
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>المورد</th>
+          <th>المخزن</th>
+          <th>الحالة</th>
+          <th>البنود</th>
+          <th>التاريخ</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in orders %}
+        <tr>
+          <td>{{ o.id }}</td>
+          <td>{{ o.supplier }}</td>
+          <td>{% if o.warehouse %}{{ o.warehouse.name_ar }}{% else %}#{{ o.warehouse_id }}{% endif %}</td>
+          <td><strong>{{ o.status.value }}</strong></td>
+          <td>{{ o.lines|length }}</td>
+          <td dir="ltr">{{ pos_format_dt(o.created_at, '%Y-%m-%d %H:%M') if o.created_at else '—' }}</td>
+          <td><a class="btn" href="/admin/purchase-orders/{{ o.id }}" style="padding:0.2rem 0.5rem;font-size:0.85rem">عرض</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

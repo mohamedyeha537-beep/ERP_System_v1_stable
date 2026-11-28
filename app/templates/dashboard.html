@@ -120,10 +120,14 @@
   .kpi.kpi-ap .kpi-icon { background: linear-gradient(135deg,#ea580c,#c2410c); }
   .kpi.kpi-shortage-cash .kpi-icon { background: linear-gradient(135deg,#b91c1c,#7f1d1d); }
   .kpi.kpi-shortage-bank .kpi-icon { background: linear-gradient(135deg,#9f1239,#881337); }
-  /* نفس توزيع kpi-grid — يملأ عرض البلوك بالكامل */
+  /* نفس توزيع kpi-grid — يملأ عرض البلوك؛ لا يتمدد كرت واحد لنصف الشاشة */
   .kpi-grid-treasury {
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     width: 100%;
+  }
+  .kpi-grid-treasury > .kpi {
+    width: 100%;
+    max-width: 100%;
   }
 
   /* ============== Two-column area ============== */
@@ -453,6 +457,12 @@
       {{ dash_badge(badge_counts, 'reports') }}
       <div class="qicon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="20" x2="12" y2="10"></line><line x1="18" y1="20" x2="18" y2="4"></line><line x1="6" y1="20" x2="6" y2="16"></line></svg></div>
       <div><div class="qtitle">مركز التقارير</div><div class="qhint">مبيعات/أرباح/مخزون</div></div>
+    </a>
+    {% endif %}
+    {% if perm('reports:view') or perm('hotel:booking:manage') or perm('hotel:finance:close_day') %}
+    <a class="qlink" href="/admin/session-activity" style="--accent:#6366f1" title="سجل إضافة وحذف وتعديل الكمية عبر جلسات المطعم والفندق والمغسلة">
+      <div class="qicon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></div>
+      <div><div class="qtitle">تتبع حركات الجلسات</div><div class="qhint">مطعم · فندق · مغسلة</div></div>
     </a>
     {% endif %}
     {% if perm('inventory:view') and nav_sales and pos_ui_show(request, 'ui_inventory') %}
@@ -790,20 +800,18 @@
 <details class="dash-section">
   <summary>الخزينة والذمم <span class="section-meta">أرصدة الخزائن — نفس رقم التحويل</span></summary>
   <div class="dash-section-body">
+  <div class="kpi-grid kpi-grid-treasury">
 {% if stats.treasury_source == 'gl' %}
   {% if stats.gl_treasury_cards %}
   {% with cards=stats.gl_treasury_cards %}
-  {% include "_treasury_kpi_cards.html" %}
+  {% include "_treasury_kpi_card_items.html" %}
   {% endwith %}
   {% else %}
-  <div class="kpi-grid kpi-grid-treasury">
   <div class="card" style="grid-column:1/-1">
     <p style="margin:0">لا حسابات GL معروضة — فعّل GL وحدّد الحسابات من <a href="/admin/gl/accounts">شجرة الحسابات</a>.</p>
   </div>
-  </div>
   {% endif %}
-  {% else %}
-  <div class="kpi-grid kpi-grid-treasury">
+{% else %}
   {% for card in stats.treasury_cards %}
   <div class="kpi {% if card.kind == 'BANK' %}kpi-bank{% else %}kpi-cash{% endif %}" title="عرض حركة {{ card.name_ar }}">
     <a class="kpi-link" href="/pos/treasury?pm={{ card.method_id }}">
@@ -846,10 +854,8 @@
   </div>
   {% endif %}
   {% endfor %}
-  </div>
-  {% endif %}
+{% endif %}
 
-  <div class="kpi-grid kpi-grid-treasury">
   {% set gl_dash_codes = stats.gl_treasury_cards|map(attribute='code')|list if stats.treasury_source == 'gl' else [] %}
   {% set gl_has_ar = stats.treasury_source == 'gl' and (stats.gl_treasury_cards|selectattr('card_kind', 'equalto', 'ar')|list|length > 0) %}
   {% set show_pos_ar = pos_reports_show_pos_sections(request) %}
@@ -857,7 +863,7 @@
   {# كرت ذمم الزبائن — دائماً في الخزينة والذمم (ما لم يظهر حساب AR من GL) #}
   {% if not gl_has_ar and (perm('reports:view') or perm('hotel:debts:view') or perm('hotel:debts:collect')) and (show_pos_ar or show_hotel_ar) %}
   {% if show_hotel_ar and not show_pos_ar %}
-  <div class="kpi kpi-ar" title="ذمم الزبائن — عرض الديون وتحصيل كامل أو جزئي">
+  <div class="kpi kpi-ar" title="ذمم الزبائن — عرض المستحقات وتحصيل كامل أو جزئي">
     <a class="kpi-link" href="/admin/hotel/debts">
       <div class="kpi-icon">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -870,12 +876,12 @@
       <div class="kpi-label">ذمم الزبائن</div>
       <div class="kpi-value">{{ stats.hotel_ar_outstanding_total }} <span style="font-size:0.65em;color:var(--muted)">د.ل</span></div>
       <div class="kpi-sub">
-        {% if stats.hotel_ar_debt_count %}{{ stats.hotel_ar_debt_count }} دين مفتوح — اضغط للتحصيل (كامل / جزئي){% else %}لا ديون مفتوحة — اضغط للمتابعة{% endif %}
+        {% if stats.hotel_ar_debt_count %}{{ stats.hotel_ar_debt_count }} مستحق مفتوح — اضغط للتحصيل (كامل / جزئي){% else %}لا مستحقات مفتوحة — اضغط للمتابعة{% endif %}
       </div>
     </a>
   </div>
   {% elif show_pos_ar %}
-  <div class="kpi kpi-ar" title="ذمم الزبائن — عرض الديون وتحصيل كامل أو جزئي">
+  <div class="kpi kpi-ar" title="ذمم الزبائن — عرض المستحقات وتحصيل كامل أو جزئي">
     <a class="kpi-link" href="/reports/receivables?balance_only=1">
       <div class="kpi-icon">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -889,8 +895,8 @@
       <div class="kpi-value">{% if show_hotel_ar %}{{ (stats.ar_outstanding_total + stats.hotel_ar_outstanding_total) }}{% else %}{{ stats.ar_outstanding_total }}{% endif %} <span style="font-size:0.65em;color:var(--muted)">د.ل</span></div>
       <div class="kpi-sub">
         {{ stats.ar_invoice_count }} فاتورة برصيد
-        {% if show_hotel_ar and stats.hotel_ar_debt_count %} · {{ stats.hotel_ar_debt_count }} دين حجز{% endif %}
-        — اضغط لعرض الديون ثم السداد كامل أو جزئي
+        {% if show_hotel_ar and stats.hotel_ar_debt_count %} · {{ stats.hotel_ar_debt_count }} مستحق حجز{% endif %}
+        — اضغط لعرض المستحقات ثم السداد كامل أو جزئي
       </div>
     </a>
   </div>
@@ -905,7 +911,7 @@
       </div>
       <div class="kpi-label">ذمم الحجوزات</div>
       <div class="kpi-value">{{ stats.hotel_ar_outstanding_total }} <span style="font-size:0.65em;color:var(--muted)">د.ل</span></div>
-      <div class="kpi-sub">{% if stats.hotel_ar_debt_count %}{{ stats.hotel_ar_debt_count }} دين — تحصيل كامل / جزئي{% else %}لا ديون مفتوحة{% endif %}</div>
+      <div class="kpi-sub">{% if stats.hotel_ar_debt_count %}{{ stats.hotel_ar_debt_count }} مستحق — تحصيل كامل / جزئي{% else %}لا مستحقات مفتوحة{% endif %}</div>
     </a>
   </div>
   {% endif %}

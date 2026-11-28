@@ -5,21 +5,23 @@
 <a class="btn" href="/admin/printing">رجوع</a>
 <a class="btn" href="/admin/kds">شاشة المطبخ</a>
 
-<div class="card pos-guide-panel" data-guide-title="ℹ️ الأقسام الأربعة الافتراضية" style="margin-top:1rem;background:#f0f9ff;border:1px solid #bae6fd">
-  <h2 style="margin:0 0 0.5rem;font-size:1rem">الأقسام الأربعة (افتراضي)</h2>
+<div class="card pos-guide-panel" data-guide-title="ℹ️ الأقسام الثلاثة الافتراضية" style="margin-top:1rem;background:#f0f9ff;border:1px solid #bae6fd">
+  <h2 style="margin:0 0 0.5rem;font-size:1rem">أقسام الطباعة (3 نشطة)</h2>
   <p class="muted" style="margin:0 0 0.65rem;font-size:0.88rem">
-    المقهى = <strong>مشروبات</strong> قسم واحد. عند إرسال الطلب للمطبخ تُطبع ورقة منفصلة لكل قسم فيه بنود.
+    المقهى → <strong>مشروبات</strong> · البيتزا/باقيت → <strong>معجنات</strong> · الباقي → <strong>مشويات</strong>.
+    عند إرسال الطلب للمطبخ تُطبع ورقة منفصلة لكل قسم فيه بنود.
   </p>
   <table class="table" style="font-size:0.88rem;margin:0">
     <thead>
-      <tr><th>القسم</th><th>الرمز</th><th>مفتاح الوكيل (config.json)</th></tr>
+      <tr><th>القسم</th><th>الرمز</th><th>مفتاح الوكيل</th><th>الحالة</th></tr>
     </thead>
     <tbody>
-    {% for name, code, agent_key in default_sections %}
+    {% for name, code, agent_key, is_active in default_sections %}
     <tr>
       <td>{{ name }}</td>
       <td><code>{{ code }}</code></td>
       <td><code>{{ agent_key }}</code></td>
+      <td>{% if is_active %}نشط{% else %}معطّل{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody>

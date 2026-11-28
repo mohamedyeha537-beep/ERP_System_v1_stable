@@ -96,13 +96,61 @@ def _maybe_send_kitchen_supplement(
     return None
 
 
-def _receipt_silent_print_ctx(db: DBSession) -> dict:
-    from modules.printing.service import get_receipt_printer, receipt_silent_print_available
+def _receipt_silent_print_ctx(db: DBSession, *, for_prep: bool = False) -> dict:
+    from modules.printing.service import (
+        get_prep_printer,
+        get_receipt_printer,
+        receipt_silent_print_available,
+    )
 
-    printer = get_receipt_printer(db)
+    printer = get_prep_printer(db) if for_prep else get_receipt_printer(db)
     return {
-        "silent_print_enabled": receipt_silent_print_available(db),
+        "silent_print_enabled": receipt_silent_print_available(db, for_prep=for_prep),
         "receipt_printer_name": printer.name if printer else None,
+    }
+
+
+def _prep_audit_ctx(
+    db: DBSession,
+    sale: Sale,
+    *,
+    capture: bool = False,
+    source: str = "prebill_print",
+    user_id: int | None = None,
+) -> dict:
+    """لقطة أمر التجهيز + فرق البنود + سجل تعديلات السلة (للتحقق)."""
+    from app.datetime_local import now_local
+    from modules.sales.prep_snapshot import (
+        ensure_prep_snapshot,
+        list_sale_cart_events,
+        sale_prep_divergence,
+        source_label_ar,
+    )
+
+    captured = False
+    if capture:
+        try:
+            captured = ensure_prep_snapshot(
+                db, sale, source=source, user_id=user_id
+            )
+            if captured:
+                db.commit()
+                db.refresh(sale)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            captured = False
+    div = sale_prep_divergence(sale)
+    events = []
+    try:
+        events = list_sale_cart_events(db, int(sale.id))
+    except Exception:  # noqa: BLE001
+        events = []
+    return {
+        "print_now": now_local(),
+        "prep_div": div,
+        "prep_events": events,
+        "prep_source_label": source_label_ar(div.snapshot_source),
+        "prep_snapshot_captured_now": captured,
     }
 
 
@@ -225,13 +273,37 @@ def _room_hint_for_sale(db: DBSession, sale: Sale, request: Request | None = Non
     return None
 
 
-def _prebill_cashier_name(db: DBSession, user: User) -> str:
+def _receipt_cashier_display_name(
+    db: DBSession,
+    *,
+    user_id: int | None = None,
+    user: User | None = None,
+) -> str:
+    """اسم الموظف للطباعة — يفضّل full_name_ar ثم اسم مستخدم النظام."""
+    from modules.customers.service import _staff_label
     from modules.pos_shifts.service import get_open_shift_for_user
 
-    sh = get_open_shift_for_user(db, user.id)
-    if sh is not None and getattr(sh, "employee", None) is not None:
-        return sh.employee.full_name_ar
-    return user.username
+    uid = int(user_id) if user_id else (int(user.id) if user is not None else None)
+    if uid:
+        # جلسة كاشير مفتوحة مرتبطة بموظف
+        try:
+            sh = get_open_shift_for_user(db, uid)
+            if sh is not None and getattr(sh, "employee", None) is not None:
+                name = (sh.employee.full_name_ar or "").strip()
+                if name:
+                    return name
+        except Exception:  # noqa: BLE001
+            pass
+        label = (_staff_label(db, user_id=uid) or "").strip()
+        if label and label != "—":
+            return label
+    if user is not None:
+        return (user.username or "").strip()
+    return ""
+
+
+def _prebill_cashier_name(db: DBSession, user: User) -> str:
+    return _receipt_cashier_display_name(db, user=user)
 
 
 def _draft_prebill_allowed(sale: Sale) -> bool:
@@ -535,8 +607,7 @@ def _pos_orders_hub_ctx(
     current_sale_id: int | None = None,
 ) -> dict:
     from modules.payments.service import (
-        is_treasury_wallet_method,
-        list_payment_methods_for_pay,
+        list_payment_methods_for_sale_correction,
     )
     from modules.sales.pos_orders_hub import (
         list_pos_hub_shift_options,
@@ -552,9 +623,9 @@ def _pos_orders_hub_ctx(
     web_chat_pending: list = []
     try:
         from modules.messaging.chat_order_service import list_pending_chat_orders
-        from modules.messaging.web_chat_service import web_chat_enabled
+        from modules.messaging.web_chat_service import online_guest_orders_on_pos
 
-        if web_chat_enabled(db):
+        if online_guest_orders_on_pos(db):
             web_chat_pending = list_pending_chat_orders(db)
     except Exception:
         web_chat_pending = []
@@ -569,12 +640,13 @@ def _pos_orders_hub_ctx(
             user_id=user.id,
             current_sale_id=current_sale_id,
         )
-    treasury_pay_methods = [
-        m
-        for m in list_payment_methods_for_pay(db, only_active=True)
-        if is_treasury_wallet_method(m)
-    ]
+    treasury_pay_methods = list_payment_methods_for_sale_correction(
+        db, only_active=True, user=None
+    )
     pos_otp_required = otp_purpose_required(db, PURPOSE_POS_REFUND)
+    from modules.hotel.room_charge_admin import user_can_fix_room_invoice
+    from modules.hotel.service import list_occupied_rooms_for_pos
+
     return {
         "orders_hub_rows": orders_hub,
         "web_chat_pending_orders": web_chat_pending,
@@ -597,6 +669,8 @@ def _pos_orders_hub_ctx(
         ),
         "pos_refund_otp_required": pos_otp_required,
         "treasury_pay_methods": treasury_pay_methods,
+        "can_fix_room_invoice": user_can_fix_room_invoice(user),
+        "occupied_rooms_for_transfer": list_occupied_rooms_for_pos(db),
     }
 
 
@@ -666,13 +740,18 @@ def _pos_sidebar_ctx(
 
     from modules.authz.permissions import HOTEL_CHARGE, SALES_VOID_AFTER_KITCHEN
     from modules.sales.void_service import void_supervisor_configured
+    from modules.security.supervisor_otp import (
+        PURPOSE_POS_VOID,
+        otp_purpose_required,
+        void_otp_min_amount,
+    )
 
     web_chat_pending: list = []
     try:
         from modules.messaging.chat_order_service import list_pending_chat_orders
-        from modules.messaging.web_chat_service import web_chat_enabled
+        from modules.messaging.web_chat_service import online_guest_orders_on_pos
 
-        if web_chat_enabled(db):
+        if online_guest_orders_on_pos(db):
             web_chat_pending = list_pending_chat_orders(db)
     except Exception:
         web_chat_pending = []
@@ -690,6 +769,8 @@ def _pos_sidebar_ctx(
         "can_hotel_charge": user_has_permission(user, HOTEL_CHARGE),
         "can_void_after_kitchen": user_has_permission(user, SALES_VOID_AFTER_KITCHEN),
         "void_supervisor_configured": void_supervisor_configured(db),
+        "pos_void_otp_required": otp_purpose_required(db, PURPOSE_POS_VOID),
+        "void_otp_min_amount": str(void_otp_min_amount(db)),
         "order_status_rows": (
             list_order_status_rows(
                 db,
@@ -842,8 +923,13 @@ def _active_rooms(db) -> list:
     return list_occupied_rooms_for_pos(db)
 
 
-def _get_current_draft(request: Request, db, user: User) -> Sale | None:
-    """المسودة النشطة في الجلسة فقط — بدون إنشاء تلقائي."""
+def _get_current_draft(
+    request: Request, db, user: User, *, allow_migrate: bool = True
+) -> Sale | None:
+    """المسودة النشطة في الجلسة فقط — بدون إنشاء تلقائي.
+
+    allow_migrate=False لمسارات GET للاستطلاع حتى لا تُكتب قاعدة البيانات.
+    """
     raw = request.session.get("draft_sale_id")
     if raw is None:
         return None
@@ -856,6 +942,8 @@ def _get_current_draft(request: Request, db, user: User) -> Sale | None:
     if sale is None:
         request.session.pop("draft_sale_id", None)
         return None
+    if not allow_migrate:
+        return sale
     sr = request.session.get("pos_shift_id")
     if sr is not None:
         try:
@@ -1132,6 +1220,110 @@ def pos_orders_hub_panel(
     )
 
 
+@router.post("/room-charges/{charge_id}/transfer", response_class=HTMLResponse)
+async def pos_transfer_room_charge(
+    request: Request,
+    charge_id: int,
+    db: DBSession,
+    user: User = Depends(require_permission(SALES_CREATE)),
+    target_room_id: int = Form(...),
+    reason: str = Form(""),
+    shift_id: int | None = Form(None),
+):
+    """نقل فاتورة شقة خاطئة إلى شقة أخرى — من نافذة جميع الطلبات."""
+    from modules.hotel.room_charge_admin import (
+        RoomChargeAdminError,
+        transfer_restaurant_room_charge,
+        user_can_fix_room_invoice,
+    )
+
+    if not user_can_fix_room_invoice(user):
+        return RedirectResponse(
+            _pos_orders_redirect_url(
+                shift_id=str(shift_id) if shift_id else "",
+                ctx_err="ليست لديك صلاحية نقل فاتورة الشقة.",
+            ),
+            status_code=302,
+        )
+    try:
+        transfer_restaurant_room_charge(
+            db,
+            charge_id=int(charge_id),
+            target_room_id=int(target_room_id),
+            user_id=getattr(user, "id", None),
+            reason=reason,
+            actor_name=getattr(user, "username", None),
+        )
+        db.commit()
+    except (RoomChargeAdminError, Exception) as exc:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            _pos_orders_redirect_url(
+                shift_id=str(shift_id) if shift_id else "",
+                ctx_err=str(exc),
+            ),
+            status_code=302,
+        )
+    return RedirectResponse(
+        _pos_orders_redirect_url(
+            shift_id=str(shift_id) if shift_id else "",
+            ok="transferred",
+        ),
+        status_code=302,
+    )
+
+
+@router.post("/room-charges/{charge_id}/void", response_class=HTMLResponse)
+async def pos_void_room_charge(
+    request: Request,
+    charge_id: int,
+    db: DBSession,
+    user: User = Depends(require_permission(SALES_CREATE)),
+    reason: str = Form(...),
+    shift_id: int | None = Form(None),
+):
+    """حذف فاتورة شقة خاطئة — من نافذة جميع الطلبات."""
+    from modules.hotel.room_charge_admin import (
+        RoomChargeAdminError,
+        user_can_fix_room_invoice,
+        void_restaurant_room_charge,
+    )
+
+    if not user_can_fix_room_invoice(user):
+        return RedirectResponse(
+            _pos_orders_redirect_url(
+                shift_id=str(shift_id) if shift_id else "",
+                ctx_err="ليست لديك صلاحية حذف فاتورة الشقة.",
+            ),
+            status_code=302,
+        )
+    try:
+        void_restaurant_room_charge(
+            db,
+            charge_id=int(charge_id),
+            user_id=getattr(user, "id", None),
+            reason=reason,
+            actor_name=getattr(user, "username", None),
+        )
+        db.commit()
+    except (RoomChargeAdminError, Exception) as exc:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            _pos_orders_redirect_url(
+                shift_id=str(shift_id) if shift_id else "",
+                ctx_err=str(exc),
+            ),
+            status_code=302,
+        )
+    return RedirectResponse(
+        _pos_orders_redirect_url(
+            shift_id=str(shift_id) if shift_id else "",
+            ok="voided",
+        ),
+        status_code=302,
+    )
+
+
 def _kds_rejected_ticket_rows(db: DBSession, user: User, request: Request, *, limit: int = 10):
     from modules.sales.models import KitchenTicket, TicketStatus
 
@@ -1258,18 +1450,33 @@ def pos_web_chat_rails(
     db: DBSession,
     user: User = Depends(require_permission(SALES_CREATE)),
 ):
-    """تحديث طلبات الشات في أقسام التوصيل/الاستلام."""
+    """تحديث طلبات الشات فقط — بدون بناء لوحة الطاولات/الفاتورة الكاملة."""
     gr = _active_pos_shift_or_redirect(request, db, user)
     if isinstance(gr, RedirectResponse):
         return HTMLResponse("", status_code=401)
-    sale = _get_current_draft(request, db, user)
-    ctx = _pos_sidebar_ctx(db, user, request, sale)
+    web_chat_pending: list = []
+    try:
+        from modules.messaging.chat_order_service import list_pending_chat_orders
+        from modules.messaging.web_chat_service import online_guest_orders_on_pos
+
+        if online_guest_orders_on_pos(db):
+            web_chat_pending = list_pending_chat_orders(db, limit=30)
+    except Exception:
+        web_chat_pending = []
+    delivery = [
+        o for o in web_chat_pending if (o.fulfillment or "").upper() == "DELIVERY"
+    ]
+    pickup = [
+        o
+        for o in web_chat_pending
+        if (o.fulfillment or "PICKUP").upper() != "DELIVERY"
+    ]
     return templates.TemplateResponse(
         "pos_web_chat_rails_fragment.html",
         {
             "request": request,
-            "web_chat_delivery_pending": ctx.get("web_chat_delivery_pending") or [],
-            "web_chat_pickup_pending": ctx.get("web_chat_pickup_pending") or [],
+            "web_chat_delivery_pending": delivery,
+            "web_chat_pickup_pending": pickup,
         },
     )
 
@@ -1301,16 +1508,12 @@ def pos_live_poll(
     db: DBSession,
     user: User = Depends(require_permission(SALES_CREATE)),
 ):
-    """تحديث تلقائي للفاتورة وشريط الطلبات عند تغيّر حالة المطبخ."""
+    """تحديث تلقائي للقراءة فقط — بدون migrate/commit على GET."""
     gr = _active_pos_shift_or_redirect(request, db, user)
     if isinstance(gr, RedirectResponse):
         return HTMLResponse("", status_code=401)
-    shift_id = _session_pos_shift_id(request)
-    from modules.sales.order_pipeline import migrate_user_stale_shift_drafts
-
-    if migrate_user_stale_shift_drafts(db, user_id=user.id, pos_shift_id=shift_id):
-        db.commit()
-    sale = _get_current_draft(request, db, user)
+    # لا ترحيل مسودات هنا: GET يجب ألا يكتب. الترحيل يبقى عند فتح /pos.
+    sale = _get_current_draft(request, db, user, allow_migrate=False)
     if sale is not None:
         loaded = load_sale_with_lines(db, sale.id)
         if loaded:
@@ -2047,6 +2250,7 @@ def pos_void_sent_line(
     user: User = Depends(require_permission(SALES_VOID_AFTER_KITCHEN)),
     void_reason: str = Form(""),
     supervisor_pin: str = Form(""),
+    void_otp: str = Form(""),
 ):
     gr = _active_pos_shift_or_redirect(request, db, user)
     if isinstance(gr, RedirectResponse):
@@ -2068,6 +2272,39 @@ def pos_void_sent_line(
     sale_cancelled = False
     try:
         supervisor = authenticate_void_supervisor(db, supervisor_pin)
+        loaded_pre = load_sale_with_lines(db, sale.id)
+        line_amt = Decimal("0")
+        if loaded_pre is not None:
+            for ln in loaded_pre.lines or []:
+                if int(ln.id) == int(line_id):
+                    from modules.sales.service import line_kitchen_sent_qty
+
+                    sent_q = line_kitchen_sent_qty(ln)
+                    line_amt = (Decimal(str(ln.unit_price or 0)) * sent_q).quantize(
+                        Decimal("0.001")
+                    )
+                    break
+        from modules.platform.business_domain import BusinessDomain
+        from modules.security.supervisor_otp import (
+            PURPOSE_POS_VOID,
+            SupervisorOtpError,
+            require_otp_or_skip,
+            void_otp_required_for,
+        )
+
+        if void_otp_required_for(db, is_full_sale=False, amount=line_amt):
+            try:
+                require_otp_or_skip(
+                    db,
+                    purpose=PURPOSE_POS_VOID,
+                    domain=BusinessDomain.RESTAURANT,
+                    ref_type="sale",
+                    ref_id=int(sale.id),
+                    code=void_otp,
+                    sale_id=int(sale.id),
+                )
+            except SupervisorOtpError as exc:
+                raise VoidError(str(exc)) from exc
         void_sent_line(
             db,
             sale_id=sale.id,
@@ -2136,6 +2373,7 @@ def pos_void_sent_sale(
     user: User = Depends(require_permission(SALES_VOID_AFTER_KITCHEN)),
     void_reason: str = Form(""),
     supervisor_pin: str = Form(""),
+    void_otp: str = Form(""),
 ):
     gr = _active_pos_shift_or_redirect(request, db, user)
     if isinstance(gr, RedirectResponse):
@@ -2157,6 +2395,29 @@ def pos_void_sent_sale(
     table_id = sale.table_id
     try:
         supervisor = authenticate_void_supervisor(db, supervisor_pin)
+        from modules.platform.business_domain import BusinessDomain
+        from modules.security.supervisor_otp import (
+            PURPOSE_POS_VOID,
+            SupervisorOtpError,
+            require_otp_or_skip,
+            void_otp_required_for,
+        )
+
+        if void_otp_required_for(
+            db, is_full_sale=True, amount=Decimal(str(sale.total or 0))
+        ):
+            try:
+                require_otp_or_skip(
+                    db,
+                    purpose=PURPOSE_POS_VOID,
+                    domain=BusinessDomain.RESTAURANT,
+                    ref_type="sale",
+                    ref_id=int(sale.id),
+                    code=void_otp,
+                    sale_id=int(sale.id),
+                )
+            except SupervisorOtpError as exc:
+                raise VoidError(str(exc)) from exc
         void_sent_sale(
             db,
             sale_id=sale.id,
@@ -2504,7 +2765,70 @@ def pos_order_change_payment(
             "/pos?orders=1&ctx_err=" + quote(str(exc)),
             status_code=302,
         )
-    return RedirectResponse("/pos", status_code=302)
+    return RedirectResponse(
+        "/pos?orders=1&ctx_ok=" + quote("تم تصحيح وسيلة الدفع."),
+        status_code=302,
+    )
+
+
+@router.post("/void-otp/request")
+def pos_void_otp_request(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(require_permission(SALES_VOID_AFTER_KITCHEN)),
+    sale_id: str = Form(""),
+):
+    from fastapi.responses import JSONResponse
+
+    gr = _active_pos_shift_or_redirect(request, db, user)
+    if isinstance(gr, RedirectResponse):
+        return JSONResponse({"ok": False, "error": "لا توجد وردية نشطة."}, status_code=401)
+    try:
+        sid = int((sale_id or "").strip())
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "رقم الطلب غير صالح."}, status_code=400)
+    draft = _get_current_draft(request, db, user)
+    if draft is None or int(draft.id) != sid:
+        return JSONResponse(
+            {"ok": False, "error": "الفاتورة ليست النشطة في جلستك."},
+            status_code=400,
+        )
+    loaded = load_sale_with_lines(db, sid)
+    if (
+        loaded is None
+        or loaded.status != SaleStatus.DRAFT
+        or loaded.sent_to_kitchen_at is None
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "الطلب غير قابل للإلغاء من المطبخ."},
+            status_code=400,
+        )
+    from modules.platform.business_domain import BusinessDomain
+    from modules.security.supervisor_otp import (
+        PURPOSE_POS_VOID,
+        SupervisorOtpError,
+        request_refund_otp,
+    )
+
+    try:
+        result = request_refund_otp(
+            db,
+            purpose=PURPOSE_POS_VOID,
+            domain=BusinessDomain.RESTAURANT,
+            ref_type="sale",
+            ref_id=sid,
+            ref_label=f"إلغاء مطبخ #{sid}",
+            requested_by_user_id=getattr(user, "id", None),
+        )
+    except SupervisorOtpError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse(
+        {
+            "ok": True,
+            "sent_to": result.get("sent_to") or 1,
+            "expires_in": result.get("expires_in"),
+        }
+    )
 
 
 @router.post("/refund-otp/request", response_class=HTMLResponse)
@@ -2637,6 +2961,9 @@ def pos_refund_page(
             + "&orders=1",
             status_code=302,
         )
+    from modules.authz.permissions import SALES_REFUND_OVERRIDE
+    from modules.authz.service import user_has_permission
+
     methods = list_payment_methods_for_pay(db, only_active=True)
     return templates.TemplateResponse(
         "pos_refund.html",
@@ -2646,6 +2973,7 @@ def pos_refund_page(
             "methods": methods,
             "error": request.query_params.get("error"),
             "saved_return_id": request.query_params.get("saved"),
+            "can_skip_restock": user_has_permission(user, SALES_REFUND_OVERRIDE),
             **(_shift_template_kwargs(gr, db) if gr else {}),
         },
     )
@@ -2670,15 +2998,22 @@ async def pos_refund_create(
         )
     from modules.refunds.service import RefundsError, create_sale_return
 
+    from modules.authz.permissions import SALES_REFUND_OVERRIDE
+    from modules.authz.service import user_has_permission
+
     form = await request.form()
     items: list[tuple[int, Decimal]] = []
     line_restock: dict[int, bool] = {}
+    skip_requested = False
+    can_skip_restock = user_has_permission(user, SALES_REFUND_OVERRIDE)
     for key, value in form.items():
         sk = str(key)
         if sk.startswith("skip_restock_"):
             tail = sk[len("skip_restock_") :]
             if tail.isdigit() and str(value).strip().lower() in ("1", "on", "true", "yes"):
-                line_restock[int(tail)] = False
+                skip_requested = True
+                if can_skip_restock:
+                    line_restock[int(tail)] = False
             continue
         if not sk.startswith("qty_"):
             continue
@@ -2691,6 +3026,13 @@ async def pos_refund_create(
             qty = Decimal("0")
         if qty > 0:
             items.append((int(sale_line_id), qty))
+
+    if skip_requested and not can_skip_restock:
+        return RedirectResponse(
+            f"/pos/refund/{sale_id}?error="
+            + quote("تجاوز إرجاع المخزون يتطلب صلاحية مدير/محاسب."),
+            status_code=302,
+        )
 
     try:
         refund_method_raw = str(form.get("refund_payment_method_id") or "").strip()
@@ -2761,6 +3103,9 @@ def pos_refund_receipt(
             "/pos?orders=1&ctx_err=" + quote("سند الاسترداد غير موجود."),
             status_code=302,
         )
+    from modules.branding.service import apply_restaurant_branding_to_request
+
+    apply_restaurant_branding_to_request(request, db)
     return templates.TemplateResponse(
         "refund_receipt.html",
         {
@@ -2862,6 +3207,13 @@ def pos_order_kitchen_print(
             "/pos?ctx_err=" + quote("لا يمكن طباعة أمر تجهيز لهذا الطلب."),
             status_code=302,
         )
+    _prep_audit_ctx(
+        db,
+        sale,
+        capture=True,
+        source="kitchen_print",
+        user_id=user.id,
+    )
     psid = _session_pos_shift_id(request)
     if psid is not None and sale.pos_shift_id not in (None, psid):
         return RedirectResponse(
@@ -3008,10 +3360,23 @@ def pos_prebill_print(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="الفاتورة غير موجودة أو غير متاحة.",
         )
+    prep_ctx = _prep_audit_ctx(
+        db,
+        sale,
+        capture=True,
+        source="prebill_print",
+        user_id=user.id,
+    )
     sections = build_receipt_sections(db, sale)
     chosen_paper = _pos_receipt_paper(db, user)
     paper_css = get_paper_css(chosen_paper)
-    store_name = get_setting(db, "store_name", "نقطة البيع")
+    from modules.branding.service import (
+        apply_restaurant_branding_to_request,
+        restaurant_display_name,
+    )
+
+    apply_restaurant_branding_to_request(request, db)
+    store_name = restaurant_display_name(db)
     cart_lines = sort_sale_lines_for_display(db, list(sale.lines))
     room_hint = None
     if sale.context_type == SaleContext.ROOM:
@@ -3043,10 +3408,11 @@ def pos_prebill_print(
             "cashier_name": _prebill_cashier_name(db, user),
             "silent_print_url": f"/pos/prebill/{sale.id}/silent-print",
             "return_kitchen_sent": True,
+            **prep_ctx,
             **guest_ctx,
             **delivery_ctx,
             **loyalty_ctx,
-            **_receipt_silent_print_ctx(db),
+            **_receipt_silent_print_ctx(db, for_prep=True),
         },
     )
 
@@ -3093,56 +3459,88 @@ def _silent_print_sale(
     image_png_b64: str | None = None,
 ) -> JSONResponse:
     try:
+        # أمر التجهيز: تذاكر أقسام (مشروبات/مشويات/معجنات…) بلا أسعار —
+        # لا نطبع صورة الفاتورة المسعّرة على طابعة التنفيذ.
+        if is_prebill:
+            try:
+                from modules.sales.prep_snapshot import ensure_prep_snapshot
+
+                ensure_prep_snapshot(
+                    db, sale, source="prebill_print", user_id=getattr(user, "id", None)
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            from modules.printing.service import enqueue_prep_section_prints
+
+            jobs = enqueue_prep_section_prints(db, sale)
+            db.commit()
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "job_id": jobs[0].id if jobs else None,
+                    "job_ids": [j.id for j in jobs],
+                    "mode": "kitchen_sections",
+                    "sections": len(jobs),
+                }
+            )
+
         if image_png_b64:
             raw = (image_png_b64 or "").strip()
             if len(raw) < 100:
                 raise ValueError("صورة الفاتورة غير صالحة.")
             if len(raw) > 2_800_000:
                 raise ValueError("حجم صورة الفاتورة كبير جداً — حدّث الصفحة وحاول مجدداً.")
-            job = enqueue_receipt_print(db, sale=sale, text="", image_b64=raw)
+            job = enqueue_receipt_print(
+                db,
+                sale=sale,
+                text="",
+                image_b64=raw,
+                for_prep=False,
+            )
             db.commit()
             return JSONResponse({"ok": True, "job_id": job.id, "mode": "raster"})
 
-        store_name = get_setting(db, "store_name", "نقطة البيع")
+        from modules.branding.service import (
+            apply_sale_receipt_branding_to_request,
+            get_branding,
+            resolve_active_branding,
+            sale_uses_hotel_receipt_branding,
+        )
+        from modules.customers.service import build_receipt_loyalty_context
+        from modules.gl.wallet_labels import label_from_info_map, wallet_gl_info_map
+        from modules.payments.service import list_sale_payments
+        from modules.platform.business_domain import BusinessDomain
+        from modules.printing.doc_kind_resolve import restaurant_sale_doc_title
+
+        _brand, store_name, _identity = apply_sale_receipt_branding_to_request(
+            request, db, sale
+        )
         room_hint = _room_hint_for_sale(db, sale, request)
         guest = _prebill_guest_fields(request, db, sale)
+        sp = get_sale_payment(db, sale.id)
+        sale_payments = list_sale_payments(db, sale.id)
+        gl_info = wallet_gl_info_map(db)
+        method_names = [
+            label_from_info_map(gl_info, p.method)
+            for p in sale_payments
+            if p.method is not None and p.amount > 0
+        ]
         payment_method_name = None
-        loyalty_ctx: dict = {}
-        sp = None
-        if not is_prebill:
-            sp = get_sale_payment(db, sale.id)
-            from modules.payments.service import list_sale_payments
-
-            sale_payments = list_sale_payments(db, sale.id)
-            from modules.gl.wallet_labels import label_from_info_map, wallet_gl_info_map
-
-            gl_info = wallet_gl_info_map(db)
-            method_names = [
-                label_from_info_map(gl_info, p.method)
-                for p in sale_payments
-                if p.method is not None and p.amount > 0
-            ]
-            if method_names:
-                payment_method_name = " + ".join(dict.fromkeys(method_names))
-            elif sp is not None and sp.method is not None:
-                payment_method_name = label_from_info_map(gl_info, sp.method)
-            from modules.customers.service import build_receipt_loyalty_context
-
-            loyalty_ctx = build_receipt_loyalty_context(db, sale, sp)
-        if is_prebill:
-            cashier_name = _prebill_cashier_name(db, user)
-            doc_title = "أمر تجهيز - غير مدفوع"
-        else:
-            from modules.printing.doc_kind_resolve import restaurant_sale_doc_title
-
-            cu = db.get(User, sale.created_by_id) if sale.created_by_id else None
-            cashier_name = cu.username if cu else ""
-            room_ctx_sp = _room_receipt_context(db, sale)
-            doc_title = restaurant_sale_doc_title(
-                sale,
-                room_hint=room_hint or room_ctx_sp.get("room_hint"),
-                is_room_receipt=bool(room_ctx_sp.get("is_room_receipt")),
-            )
+        if method_names:
+            payment_method_name = " + ".join(dict.fromkeys(method_names))
+        elif sp is not None and sp.method is not None:
+            payment_method_name = label_from_info_map(gl_info, sp.method)
+        loyalty_ctx = build_receipt_loyalty_context(db, sale, sp)
+        cu = db.get(User, sale.created_by_id) if sale.created_by_id else None
+        cashier_name = _receipt_cashier_display_name(
+            db, user_id=sale.created_by_id, user=cu
+        )
+        room_ctx_sp = _room_receipt_context(db, sale)
+        doc_title = restaurant_sale_doc_title(
+            sale,
+            room_hint=room_hint or room_ctx_sp.get("room_hint"),
+            is_room_receipt=bool(room_ctx_sp.get("is_room_receipt")),
+        )
         printer = get_receipt_printer(db)
         paper_w = printer.paper_width if printer else 80
         text = build_sale_receipt_text(
@@ -3150,7 +3548,7 @@ def _silent_print_sale(
             sale,
             store_name=store_name,
             title=doc_title,
-            is_prebill=is_prebill,
+            is_prebill=False,
             cashier_name=cashier_name,
             room_hint=room_hint,
             guest_name=guest.get("prebill_guest_name"),
@@ -3184,12 +3582,17 @@ def _silent_print_sale(
             ),
             paper_width=paper_w,
         )
-        from modules.branding.service import get_branding
-
-        brand = get_branding(db)
+        if sale_uses_hotel_receipt_branding(db, sale):
+            brand = resolve_active_branding(db, domain=BusinessDomain.HOTEL)
+        else:
+            brand = get_branding(db)
         logo_url = (brand.get("print_logo_url") or brand.get("logo_url") or "").strip()
         job = enqueue_receipt_print(
-            db, sale=sale, text=text, logo_url=logo_url or None
+            db,
+            sale=sale,
+            text=text,
+            logo_url=logo_url or None,
+            for_prep=False,
         )
         db.commit()
         return JSONResponse({"ok": True, "job_id": job.id})
@@ -3263,12 +3666,20 @@ def print_receipt(
     if chosen_paper in ("80mm", "58mm"):
         orient = "portrait"
     paper_css = get_paper_css(chosen_paper, orient)
-    store_name = get_setting(db, "store_name", "نقطة البيع")
+    from modules.branding.service import (
+        apply_sale_receipt_branding_to_request,
+    )
+
+    brand, store_name, _identity = apply_sale_receipt_branding_to_request(
+        request, db, sale
+    )
     sale_payment = get_sale_payment(db, sale.id)
     delivery_ctx = _receipt_delivery_context(db, sale, sale_payment)
     room_ctx = _room_receipt_context(db, sale)
     cashier = db.get(User, sale.created_by_id) if sale.created_by_id else None
-    cashier_name = cashier.username if cashier else ""
+    cashier_name = _receipt_cashier_display_name(
+        db, user_id=sale.created_by_id, user=cashier
+    )
     from modules.receipt_whatsapp.service import sale_phone_hint, whatsapp_receipt_ctx
 
     from modules.printing.doc_numbers import DOC_KIND_PREFIX, next_doc_number
@@ -3301,10 +3712,7 @@ def print_receipt(
     if sale.booking_id and not user_has_permission(user, SALES_CREATE):
         default_back = f"/admin/hotel/bookings/{sale.booking_id}"
     back_href = _safe_receipt_back_href(back, default=default_back)
-    brand = getattr(request.state, "brand", None) or {}
-    pos_label = (
-        brand.get("pos_label") if isinstance(brand, dict) else None
-    ) or "نقطة البيع"
+    pos_label = store_name or (brand.get("pos_label") if isinstance(brand, dict) else None) or "نقطة البيع"
     back_label = _receipt_back_label(back_href, pos_label=pos_label)
     preserve = {"doc": getattr(doc_kind, "value", str(doc_kind))}
     if embed:
@@ -3332,6 +3740,7 @@ def print_receipt(
             "whatsapp_receipt_phone": "",
             "whatsapp_send_url": "",
         }
+    prep_ctx = _prep_audit_ctx(db, sale, capture=False)
     return templates.TemplateResponse(
         "receipt_print.html",
         {
@@ -3362,6 +3771,7 @@ def print_receipt(
             **room_ctx,
             **silent_ctx,
             **wa_ctx,
+            **prep_ctx,
         },
     )
 
@@ -3763,7 +4173,6 @@ def pos_charge_room(
     الحساب لاحقاً عبر `/hotel/settle` (يحتاج صلاحية HOTEL_SETTLE).
     """
     from modules.authz.permissions import HOTEL_CHARGE
-    from modules.hotel.service import HotelError, open_room_charge
     from modules.hotel.models import HotelRoom
     from modules.sales.models import SaleContext
 
@@ -3857,18 +4266,18 @@ def pos_charge_room(
             )
         except CustomersError:
             pass
-        complete_sale(db, sale.id, user.id, pos_shift_id=open_shift.id)
         sale.context_type = SaleContext.ROOM
-        open_room_charge(
+        complete_sale(
             db,
-            sale_id=sale.id,
+            sale.id,
+            user.id,
+            pos_shift_id=open_shift.id,
             room_id=room_id,
             guest_name=guest or None,
             note=note,
-            user_id=user.id,
         )
         db.commit()
-    except (SalesError, HotelError) as e:
+    except SalesError as e:
         db.rollback()
         return RedirectResponse(f"/pos?ctx_err={e}", status_code=302)
     except InsufficientStock as e:

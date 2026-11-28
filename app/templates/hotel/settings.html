@@ -21,11 +21,15 @@
   <a class="btn" href="#hotel-cancel-no-show" style="background:#fff;font-size:0.88rem">No Show وإلغاء</a>
   <a class="btn" href="#hotel-supervisor-otp" style="background:#fff;font-size:0.88rem">رموز OTP</a>
   <a class="btn" href="/admin/hotel/tourism-agencies" style="background:#fff;font-size:0.88rem">وكالات السياحة</a>
+  <a class="btn" href="#hotel-company-banks" style="background:#fff;font-size:0.88rem">حسابات التحويل</a>
+  <a class="btn" href="#hotel-company-costs" style="background:#fff;font-size:0.88rem">تكلفة الشركة</a>
   <a class="btn" href="#hotel-debt-claim" style="background:#fff;font-size:0.88rem">مطالبة المديونية</a>
   <a class="btn" href="#hotel-breakfast" style="background:#fff;font-size:0.88rem">إفطار مشمول</a>
   <a class="btn" href="#hotel-apt-icons" style="background:#fff;font-size:0.88rem">أيقونات الشقق</a>
   <a class="btn" href="#hotel-amenity-icons" style="background:#fff;font-size:0.88rem">رموز المحتويات</a>
-  <a class="btn" href="#hotel-extra-services" style="background:#fff;font-size:0.88rem">خدمات إضافية</a>
+  <a class="btn" href="#hotel-extra-services" style="background:#fff;font-size:0.88rem">خدمات أخرى</a>
+  <a class="btn" href="/admin/hotel/laundry" style="background:#fff;font-size:0.88rem">أصناف المغسلة</a>
+  <a class="btn" href="/laundry" style="background:#ecfdf5;font-size:0.88rem">جلسة المغسلة</a>
 </nav>
 
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
@@ -51,6 +55,10 @@
 <div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تم حفظ إعدادات مطالبة المديونية ✓</div>
 {% elif saved == 'welcome' %}
 <div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تم حفظ رسالة الترحيب بعد التسكين ✓</div>
+{% elif saved == 'company_banks' %}
+<div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تم حفظ حسابات التحويل للشركات ✓</div>
+{% elif saved == 'company_costs' %}
+<div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تم حفظ فئات تكلفة الشركة ✓</div>
 {% elif saved == 'breakfast' %}
 <div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تم حفظ إعدادات الإفطار ✓</div>
 {% elif saved == 'apt_icons' %}
@@ -153,12 +161,15 @@
   <div class="card" id="hotel-checkin-stay" style="border-color:#93c5fd;background:linear-gradient(180deg,#eff6ff 0%,#fff 42%)">
     <h2 style="margin-top:0;font-size:1.05rem">تسكين ويوم التشغيل الفندقي</h2>
     <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem;line-height:1.55">
-      للأدمن: <strong>نهاية يوم التشغيل</strong> (افتراضياً 12:00 ظهراً) تفصل «ليلة العمل» عن منتصف الليل التقويمي.
-      وصول بعد منتصف الليل وقبل هذا الوقت يُحتسب <strong>ليلة الأمس كاملة</strong> (كأن النزيل جاء أمس).
-      من وقت الإغلاق إلى نفس الساعة في اليوم التالي = ليلة واحدة. يُطبَّق أيضاً عند إنشاء الحجز وليس فقط عند التسكين.
+      للأدمن: <strong>نهاية يوم التشغيل</strong> (افتراضياً 12:00 ظهراً).
+      ليلة سابقة تُحتسب فقط إن وصل النزيل قبل حد يُحسب كـ
+      <strong>نهاية اليوم ناقص عدد الساعات أدناه</strong>
+      (مثال: 4 ساعات → قبل 08:00 = ليلة؛ من 08:00 حتى 12:00 = بلا ليلة سابقة).
+      نصف الليلة ملغى — الاحتساب ليالٍ كاملة فقط.
     </p>
     <form method="post" action="/admin/hotel/settings">
       <input type="hidden" name="section" value="checkin_stay" />
+      <input type="hidden" name="hotel_half_night_hours" value="0" />
       <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.85rem">
         <input
           type="checkbox"
@@ -170,7 +181,7 @@
         <span>
           تفعيل سياسة يوم التشغيل واحتساب الإقامة
           <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
-            عند الإلغاء: الليالي = مغادرة − وصول تقويمياً فقط (بدون نصف ليلة وبدون ليلة بعد منتصف الليل).
+            عند الإلغاء: الليالي = مغادرة − وصول تقويمياً فقط (بدون ليلة سابقة حسب الساعات).
           </span>
         </span>
       </label>
@@ -185,7 +196,7 @@
             dir="ltr"
             style="max-width:140px"
           />
-          <span class="muted" style="font-size:0.78rem">من 00:00 حتى هذا الوقت = ليلة الأمس. للظهيرة ضع 12:00</span>
+          <span class="muted" style="font-size:0.78rem">للظهيرة ضع 12:00</span>
         </label>
         <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.88rem">
           وقت بدء التسكين الرسمي
@@ -199,32 +210,21 @@
           />
         </label>
         <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.88rem">
-          ساعات ليلة كاملة
+          ساعات قبل الظهر لاحتساب ليلة سابقة
           <input
             type="number"
             name="hotel_full_night_hours"
             value="{{ hotel_full_night_hours }}"
-            min="1"
-            max="48"
-            required
-            dir="ltr"
-            style="max-width:100px"
-          />
-          <span class="muted" style="font-size:0.78rem">تُستخدم في نموذج الحجز عند حساب المدة بالساعات</span>
-        </label>
-        <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.88rem">
-          ساعات نصف ليلة
-          <input
-            type="number"
-            name="hotel_half_night_hours"
-            value="{{ hotel_half_night_hours }}"
             min="0"
             max="48"
             required
             dir="ltr"
             style="max-width:100px"
           />
-          <span class="muted" style="font-size:0.78rem">إقامة نفس اليوم بعد نهاية يوم التشغيل: إن بلغت المدة هذا الحد = نصف ليلة</span>
+          <span class="muted" style="font-size:0.78rem">
+            مع قطع 12:00 وقيمة 4: الوصول 07:59 = ليلة؛ 08:01 = لا ليلة حتى الظهر.
+            الحد الحالي تقريباً: <strong dir="ltr">{{ hotel_previous_night_deadline_hint|default('08:00') }}</strong>
+          </span>
         </label>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.75rem;margin-top:0.85rem">
@@ -233,8 +233,7 @@
           <select name="hotel_early_checkin_policy" style="max-width:220px">
             {% set ep = hotel_early_checkin_policy|default('FREE') %}
             <option value="FREE" {% if ep == 'FREE' %}selected{% endif %}>مجاني (بدون رسوم)</option>
-            <option value="FULL_NIGHT" {% if ep == 'FULL_NIGHT' %}selected{% endif %}>ليلة كاملة إضافية</option>
-            <option value="HALF" {% if ep == 'HALF' %}selected{% endif %}>نصف ليلة (رسوم)</option>
+            <option value="FULL_NIGHT" {% if ep == 'FULL_NIGHT' or ep == 'HALF' %}selected{% endif %}>ليلة كاملة إضافية</option>
             <option value="FIXED" {% if ep == 'FIXED' %}selected{% endif %}>مبلغ ثابت</option>
             <option value="PERCENT" {% if ep == 'PERCENT' %}selected{% endif %}>نسبة من سعر الليلة</option>
             <option value="BLOCK" {% if ep == 'BLOCK' %}selected{% endif %}>منع (يلزم مدير)</option>
@@ -267,9 +266,10 @@
         </label>
       </div>
       <p class="muted" style="font-size:0.82rem;margin:0.75rem 0 0;line-height:1.5">
-        مثال: نهاية يوم التشغيل 12:00 — وصول 14 الساعة 02:00 ومغادرة 15 الساعة 12:00 = ليلتان.
-        وصول 14 الساعة 15:00 ومغادرة 14 الساعة 21:00 (6 ساعات) = نصف ليلة إذا كان إعداد النصف 6.
-        وصول 14 الساعة 15:00 ومغادرة 15 الساعة 12:00 = ليلة واحدة. غيّر الساعات أعلاه ثم احفظ ليظهر الأثر فوراً في نموذج الحجز.
+        مثال مع نهاية اليوم 12:00 وساعات = 4:
+        وصول 28 الساعة 07:59 ومغادرة 29 الساعة 12:00 = <strong>ليلتان</strong>؛
+        وصول 28 الساعة 08:01 ومغادرة 29 الساعة 12:00 = <strong>ليلة واحدة</strong>.
+        غيّر الساعات أعلاه ثم احفظ ليظهر الأثر فوراً في نموذج الحجز.
       </p>
       <button class="btn btn-primary" type="submit" style="margin-top:0.85rem">حفظ إعدادات التسكين</button>
     </form>
@@ -278,10 +278,15 @@
   <div class="card" id="hotel-late-checkout">
     <h2 style="margin-top:0;font-size:1.05rem">مغادرة واحتساب ليلة متأخرة</h2>
     <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem;line-height:1.55">
-      تسلسل PMS: الساعة المحددة → حالة <strong>منتهي وقت المغادرة (Overstay)</strong> دون رسوم ←
-      فترة سماح (سياسة رسوم عند المغادرة) → بعد السماح يُضيف النظام
-      <strong>ليلة تلقائية</strong> (Automatic Overstay Charge) عبر الجدولة.
-      إلغاء الليلة التلقائية للمدير فقط مع سبب إلزامي (يبقى السجل في التدقيق).
+      <strong>سياسة بيتك:</strong> موعد المغادرة <strong>12:00</strong>، ثم فترة سماح
+      <strong>مجانية حتى 15:00</strong> (3 ساعات) لتجهيز الشقة واستقبال نزيل جديد.
+      <strong>لا تُحتسب ليلة جديدة</strong> قبل الساعة الثالثة عصراً.
+      بعد 15:00 يضيف النظام ليلة تلقائية إن لم يغادر النزيل.
+    </p>
+    <p class="muted" style="font-size:0.88rem;margin:0 0 0.85rem;line-height:1.55">
+      تسلسل PMS: الساعة المحددة → حالة منتهي وقت المغادرة دون ليلة جديدة ←
+      فترة السماح (رسوم عند المغادرة حسب السياسة؛ الموصى به: مجاني) →
+      بعد السماح: ليلة تلقائية. إلغاء الليلة التلقائية للمدير فقط مع سبب.
     </p>
     <form method="post" action="/admin/hotel/settings">
       <input type="hidden" name="section" value="late_checkout" />
@@ -302,7 +307,7 @@
       </label>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.75rem">
         <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.88rem">
-          ساعة المغادرة
+          ساعة المغادرة (بداية السماح)
           <input
             type="time"
             name="hotel_default_check_out_time"
@@ -311,9 +316,10 @@
             dir="ltr"
             style="max-width:140px"
           />
+          <span class="muted" style="font-size:0.78rem">الموصى به: 12:00</span>
         </label>
         <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.88rem">
-          ساعات السماح بعد المغادرة
+          ساعات السماح (حتى قبل احتساب ليلة)
           <input
             type="number"
             name="hotel_late_checkout_grace_hours"
@@ -324,6 +330,7 @@
             dir="ltr"
             style="max-width:100px"
           />
+          <span class="muted" style="font-size:0.78rem">الموصى به: 3 ← حتى 15:00</span>
         </label>
         <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.88rem">
           التنبيه قبل ساعة المغادرة (ساعات)
@@ -346,6 +353,7 @@
             <option value="FULL" {% if hotel_late_checkout_grace_fee == 'FULL' %}selected{% endif %}>ليلة كاملة</option>
             <option value="FIXED" {% if hotel_late_checkout_grace_fee == 'FIXED' %}selected{% endif %}>مبلغ ثابت</option>
           </select>
+          <span class="muted" style="font-size:0.78rem">الموصى به: مجاني</span>
         </label>
         <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.88rem">
           المبلغ الثابت (د.ل) — عند اختيار «ثابت»
@@ -381,6 +389,23 @@
       <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.85rem">
         <input
           type="checkbox"
+          name="hotel_auto_check_in_enabled"
+          value="on"
+          {% if hotel_auto_check_in_enabled|default(true) %}checked{% endif %}
+          style="margin-top:0.25rem"
+        />
+        <span>
+          تسكين تلقائي عند حلول موعد الوصول (مؤكد → مسكّن)
+          <span class="muted" style="display:block;font-size:0.82rem;font-weight:500;margin-top:0.25rem">
+            إذا نسي الموظف زر التسكين: بعد وقت الدخول الافتراضي ({{ hotel_default_check_in_time|default('14:00') }})
+            يُسكَّن الحجز المؤكد تلقائياً — بشرط أن الشقة جاهزة وغير مشغولة.
+            يُنفَّذ قبل No Show حتى لا يُحوَّل نزيل حضر إلى «لم يحضر».
+          </span>
+        </span>
+      </label>
+      <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.85rem">
+        <input
+          type="checkbox"
           name="hotel_auto_no_show_enabled"
           value="on"
           {% if hotel_auto_no_show_enabled %}checked{% endif %}
@@ -388,6 +413,9 @@
         />
         <span>
           تحويل تلقائي إلى No Show إذا لم يحضر حتى وقت الإغلاق
+          <span class="muted" style="display:block;font-size:0.82rem;font-weight:500;margin-top:0.25rem">
+            لا يُطبَّق تلقائياً إذا وُجد دفع على الحجز أو الغرفة مشغولة أو سُجّل تسكين.
+          </span>
           <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
             الجدولة كل ~5 دقائق — الشقة تُحرَّر للبيع ويُحتسب الرسم حسب السياسة.
           </span>
@@ -444,7 +472,7 @@
       </div>
       <p class="muted" style="font-size:0.82rem;margin:0.75rem 0 0;line-height:1.5">
         مثال PDF: إلغاء قبل الدخول = استرجاع كامل · بعد ساعة الدخول أو No Show عند 23:59 =
-        خصم أول ليلة فقط (لا تُحسب الليالي التالية) · الغرفة متاحة للبيع. الاسترداد النقدي يُنفَّذ من
+        خصم أول ليلة فقط (لا تُحسب الليالي التالية) · الشقة متاحة للبيع. الاسترداد النقدي يُنفَّذ من
         «إيصال صرف» إن زاد المدفوع عن الرسوم المحتسبة.
       </p>
       <button class="btn btn-primary" type="submit" style="margin-top:0.85rem">حفظ سياسة الإلغاء / No Show</button>
@@ -470,8 +498,8 @@
         <strong>ترجيع مبلغ النزيل</strong> (مغادرة أو إيصال صرف) لا يطلب رمز مشرف — اختر وسيلة الصرف ونفّذ.
       </p>
       <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.75rem">
-        <input type="checkbox" name="otp_require_pos_refund" value="on"
-          {% if otp_require_pos_refund|default(true) %}checked{% endif %} style="margin-top:0.25rem" />
+        <input type="checkbox" name="otp_require_pos_refund" value="1"
+          {% if otp_require_pos_refund %}checked{% endif %} style="margin-top:0.25rem" />
         <span>
           ترجيع وجبات المطعم
           <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
@@ -480,12 +508,23 @@
         </span>
       </label>
       <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.35rem">
-        <input type="checkbox" name="otp_require_hotel_cancel" value="on"
-          {% if otp_require_hotel_cancel|default(true) %}checked{% endif %} style="margin-top:0.25rem" />
+        <input type="checkbox" name="otp_require_hotel_cancel" value="1"
+          {% if otp_require_hotel_cancel %}checked{% endif %} style="margin-top:0.25rem" />
         <span>
           رمز OTP لإلغاء الحجز (قديم)
           <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
             إلغاء الموظف يتم الآن بزرّي واتساب الأدمن أعلاه. هذا الخيار للرمز السداسي إن لزم لاحقاً.
+          </span>
+        </span>
+      </label>
+      <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.35rem">
+        <input type="checkbox" name="otp_require_hotel_price_override" value="1"
+          {% if otp_require_hotel_price_override|default(true) %}checked{% endif %} style="margin-top:0.25rem" />
+        <span>
+          رمز OTP لتغيير سعر/إعفاء الحجز
+          <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
+            عند إنشاء حجز بخصم أدمن، أو تصحيح/إلغاء إعفاء على حجز قائم: الموظف يطلب الرمز → يُرسل لواتساب مشرف الفندق → يُدخله ثم ينفّذ.
+            مدير النظام يتجاوز الرمز.
           </span>
         </span>
       </label>
@@ -496,9 +535,11 @@
   <div class="card" id="hotel-debt-claim" style="border-color:#fca5a5;background:linear-gradient(180deg,#fef2f2 0%,#fff 45%)">
     <h2 style="margin-top:0;font-size:1.05rem">مطالبة المديونية يومياً</h2>
     <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem;line-height:1.55;max-width:46rem">
-      لمنع تراكم الدين: كل نزيل (أو مغادر) عليه <strong>متبقٍ &gt; 0</strong> ولا يملك رصيداً دائناً
-      يستلم مطالبة واتساب <strong>مرة كل يوم</strong> حتى السداد.
-      بعد التمديد التلقائي لليلة المتأخرة تُرسل مطالبة فورية بالرصيد الجديد.
+      لمنع تراكم المستحق: كل نزيل <strong>مسكّن</strong> عليه <strong>متبقٍ &gt; 0</strong>
+      (إقامة/مطعم/مغسلة على حساب النزيل — وليس إفطار الفندق الداخلي)
+      يستلم مطالبة واتساب حسب الجدول حتى السداد.
+      <strong>المغادِرون لا تُرسل لهم مطالبات تلقائية</strong>.
+      بعد التمديد التلقائي لليلة المتأخرة تُرسل مطالبة فورية بالرصيد الجديد إن وُجد متبقٍ حقيقي.
     </p>
     <form method="post" action="/admin/hotel/settings">
       <input type="hidden" name="section" value="debt_claim" />
@@ -518,7 +559,7 @@
         <span>
           مطالبة يومية تلقائية لكل من عليه متبقٍ
           <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
-            بدون انتظار تفعيل «تتبّع الدين» يدوياً على كل حجز. يُوقف عند تصفير الرصيد.
+            بدون انتظار تفعيل «تتبّع المستحق» يدوياً على كل حجز. يُوقف عند تصفير الرصيد.
           </span>
         </span>
       </label>
@@ -535,7 +576,7 @@
     <h2 style="margin-top:0;font-size:1.05rem">إفطار مشمول / تكلفة فندق</h2>
     <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem">
       عند التفعيل: فواتير الإفطار فقط تُسوَّى كتكلفة على الفندق (لا تُضاف على النزيل)،
-      ويُحوَّل المبلغ للمطعم. عند الإلغاء: تُعامل مثل باقي وجبات الغرفة (دين على النزيل).
+      ويُحوَّل المبلغ للمطعم. عند الإلغاء: تُعامل مثل باقي وجبات الشقة (مستحق على النزيل).
       راجع أيضاً تقرير
       <a href="/admin/hotel/reports/breakfast">تكلفة الإفطار</a>
       وعلَم «إفطار مشمول» على الصنف من بطاقة المنتج.
@@ -597,11 +638,17 @@
       </label>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0.85rem;margin-bottom:0.85rem">
         <div>
-          <label for="hotel_reception_phone">رقم واتساب الاستقبال</label>
+          <label for="hotel_reception_phone">رقم هاتف / واتساب الاستقبال</label>
           <input id="hotel_reception_phone" name="hotel_reception_phone" dir="ltr"
                  value="{{ hotel_reception_phone }}" placeholder="0912345678"
                  style="width:100%;margin-top:0.3rem" />
-          <p class="muted" style="font-size:0.8rem;margin:0.3rem 0 0">يُدرج في الرسالة مكان {reception_phone}</p>
+          <p class="muted" style="font-size:0.8rem;margin:0.3rem 0 0">يظهر على إيصالات المحفظة ورسالة الترحيب</p>
+        </div>
+        <div>
+          <label for="hotel_address">عنوان الفندق (للإيصالات)</label>
+          <input id="hotel_address" name="hotel_address"
+                 value="{{ hotel_address|default('') }}" placeholder="مثال: طرابلس — حي …"
+                 style="width:100%;margin-top:0.3rem" maxlength="240" />
         </div>
         <div>
           <label for="hotel_checkin_welcome_title">عنوان الحدث (لوحة التحكم)</label>
@@ -639,19 +686,47 @@
   <div class="hotel-settings-stack">
     <div class="card" id="hotel-prepay">
       <h2 style="margin-top:0;font-size:1.05rem">الحد الأدنى للدفع عند الحجز</h2>
-      <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem">
-        يُطبَّق على الحجز من الاستقبال وتحويل عروض الأسعار.
-        حجز الزوار أونلاين عبر <a href="/suites" target="_blank">/suites</a>.
-        <strong>طلبات المتجر الأونلاين</strong> تبقى معلّقة حتى يؤكدها الموظف بعد التواصل.
+      <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem;line-height:1.55">
+        يُطبَّق على حجز الاستقبال وتحويل عروض الأسعار.
+        إن دُفع الحد الأدنى فقط يُكتمل الحجز ويُسجَّل <strong>المتبقي ديناً على الشقة</strong>.
+        حالياً: <strong>{{ prepayment_policy_label|default('دفع كامل') }}</strong>
       </p>
-      <form method="post" action="/admin/hotel/settings">
+      <form method="post" action="/admin/hotel/settings" id="prepay-policy-form">
         <input type="hidden" name="section" value="prepay" />
-        <label for="prepayment_percent">نسبة الدفع المطلوبة</label>
-        <select id="prepayment_percent" name="prepayment_percent" style="min-width:100%;display:block;margin-top:0.25rem">
-          {% for pct, label in prepayment_choices %}
-          <option value="{{ pct }}" {% if prepayment_percent == pct %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
+        <fieldset style="border:1px solid #e2e8f0;border-radius:10px;padding:0.75rem 0.85rem;margin:0 0 0.85rem">
+          <legend style="font-size:0.88rem;font-weight:700;padding:0 0.35rem">طريقة الحساب</legend>
+          <label style="display:flex;gap:0.45rem;align-items:flex-start;margin:0.35rem 0;cursor:pointer">
+            <input type="radio" name="prepayment_mode" value="percent" {% if prepayment_mode|default('percent') != 'shortfall_fixed' %}checked{% endif %}
+                   onchange="document.getElementById('prepay-pct-wrap').hidden=false;document.getElementById('prepay-fixed-wrap').hidden=true" />
+            <span>
+              <strong>نسبة حد أدنى من قيمة الإقامة</strong>
+              <div class="muted" style="font-size:0.8rem;margin-top:0.15rem">مثال: 90% → شقة 690 تقبل من 621 والمتبقي دين</div>
+            </span>
+          </label>
+          <label style="display:flex;gap:0.45rem;align-items:flex-start;margin:0.55rem 0 0.2rem;cursor:pointer">
+            <input type="radio" name="prepayment_mode" value="shortfall_fixed" {% if prepayment_mode|default('percent') == 'shortfall_fixed' %}checked{% endif %}
+                   onchange="document.getElementById('prepay-pct-wrap').hidden=true;document.getElementById('prepay-fixed-wrap').hidden=false" />
+            <span>
+              <strong>أقصى نقص مسموح بمبلغ ثابت (د.ل)</strong>
+              <div class="muted" style="font-size:0.8rem;margin-top:0.15rem">مثال: 70 د.ل → شقة 690 تقبل من 620 والمتبقي دين</div>
+            </span>
+          </label>
+        </fieldset>
+        <div id="prepay-pct-wrap" {% if prepayment_mode|default('percent') == 'shortfall_fixed' %}hidden{% endif %}>
+          <label for="prepayment_percent">نسبة الدفع المطلوبة (حد أدنى)</label>
+          <select id="prepayment_percent" name="prepayment_percent" style="min-width:100%;display:block;margin-top:0.25rem">
+            {% for pct, label in prepayment_choices %}
+            <option value="{{ pct }}" {% if prepayment_percent == pct %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <p class="muted" style="font-size:0.8rem;margin:0.35rem 0 0">لقبول نقص 10% اختر <strong>90%</strong>.</p>
+        </div>
+        <div id="prepay-fixed-wrap" {% if prepayment_mode|default('percent') != 'shortfall_fixed' %}hidden{% endif %} style="margin-top:0.65rem">
+          <label for="prepayment_shortfall_fixed">أقصى نقص مسموح (د.ل)</label>
+          <input id="prepayment_shortfall_fixed" name="prepayment_shortfall_fixed" type="number" min="0" step="0.001"
+                 value="{{ prepayment_shortfall_fixed|default(0) }}"
+                 style="min-width:100%;display:block;margin-top:0.25rem" />
+        </div>
         <button class="btn btn-primary" type="submit" style="margin-top:0.85rem">حفظ سياسة العربون</button>
       </form>
     </div>
@@ -692,6 +767,151 @@
       </form>
     </div>
   </div>
+
+<div class="card card--wide" id="hotel-company-banks" style="grid-column:1 / -1">
+  <h2 style="margin-top:0;font-size:1.05rem">حسابات التحويل للشركات</h2>
+  <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem;line-height:1.55">
+    أضف اسم المصرف ورقم الحساب (واحد أو أكثر). عند طباعة عرض السعر يمكن اختيار إدراجها في ملف PDF عبر تشيك بوكس «طباعة أرقام حسابات المصارف».
+    شعار الفندق يُرفع من
+    <a href="/admin/branding?tab=hotel">هوية الفندق</a>
+    (شعار الطباعة أو شعار الواجهة).
+  </p>
+  <form method="post" action="/admin/hotel/settings/company-bank-accounts" id="company-banks-form">
+    <table style="width:100%;border-collapse:collapse;font-size:0.9rem">
+      <thead>
+        <tr style="background:#ecfdf5;text-align:right">
+          <th style="padding:0.4rem">اسم المصرف</th>
+          <th style="padding:0.4rem">رقم الحساب</th>
+          <th style="padding:0.4rem"></th>
+        </tr>
+      </thead>
+      <tbody id="company-banks-body">
+        {% for acc in company_bank_accounts|default([]) %}
+        <tr>
+          <td style="padding:0.35rem"><input name="bank_name" value="{{ acc.bank_name }}" required style="width:100%;min-width:10rem" /></td>
+          <td style="padding:0.35rem"><input name="account_number" value="{{ acc.account_number }}" dir="ltr" required style="width:100%;min-width:12rem" /></td>
+          <td style="padding:0.35rem"><button type="button" class="btn bank-row-remove" style="color:#b91c1c;padding:0.2rem 0.45rem">حذف</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div style="margin-top:0.65rem;display:flex;gap:0.5rem;flex-wrap:wrap">
+      <button type="button" class="btn" id="company-bank-add">+ إضافة حساب</button>
+      <button class="btn btn-primary" type="submit">حفظ الحسابات</button>
+    </div>
+  </form>
+</div>
+<script>
+(function () {
+  var body = document.getElementById('company-banks-body');
+  var addBtn = document.getElementById('company-bank-add');
+  if (!body || !addBtn) return;
+  function bindRemove(btn) {
+    btn.addEventListener('click', function () {
+      var tr = btn.closest('tr');
+      if (tr) tr.remove();
+    });
+  }
+  body.querySelectorAll('.bank-row-remove').forEach(bindRemove);
+  addBtn.addEventListener('click', function () {
+    var tr = document.createElement('tr');
+    tr.innerHTML = '<td style="padding:0.35rem"><input name="bank_name" value="" required style="width:100%;min-width:10rem" placeholder="اسم المصرف" /></td>'
+      + '<td style="padding:0.35rem"><input name="account_number" value="" dir="ltr" required style="width:100%;min-width:12rem" placeholder="رقم الحساب" /></td>'
+      + '<td style="padding:0.35rem"><button type="button" class="btn bank-row-remove" style="color:#b91c1c;padding:0.2rem 0.45rem">حذف</button></td>';
+    body.appendChild(tr);
+    bindRemove(tr.querySelector('.bank-row-remove'));
+  });
+})();
+</script>
+
+<div class="card card--wide" id="hotel-company-costs" style="grid-column:1 / -1">
+  <h2 style="margin-top:0;font-size:1.05rem">ما تتحمّله الشركة عند الحجز</h2>
+  <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem;line-height:1.55">
+    هذه الفئات تظهر كخيارات داخل «إتمام الحجز والتسجيل على حساب الشركة».
+    كل فئة مربوطة بأكواد خدمة فعّالة (إقامة، مخالفات، المطعم، مغسلة…).
+    احذف صفاً لإزالته، أو أضف صفاً جديداً في الأسفل. الفئة غير المفعّلة لا تظهر للاستقبال.
+  </p>
+  <form method="post" action="/admin/hotel/settings/company-cost-categories" id="company-cost-cats-form">
+    <table style="width:100%;border-collapse:collapse;font-size:0.9rem">
+      <thead>
+        <tr style="background:#eff6ff;text-align:right">
+          <th style="padding:0.4rem">مفعّل</th>
+          <th style="padding:0.4rem">الكود</th>
+          <th style="padding:0.4rem">الاسم بالعربية</th>
+          <th style="padding:0.4rem">أكواد الخدمات (مسافات)</th>
+          <th style="padding:0.4rem">ترتيب</th>
+          <th style="padding:0.4rem"></th>
+        </tr>
+      </thead>
+      <tbody id="company-cost-cats-body">
+        {% for cat in company_cost_categories|default([]) %}
+        <tr>
+          <td style="padding:0.35rem;text-align:center">
+            <input type="checkbox" name="cat_active" value="{{ cat.code }}" {% if cat.is_active %}checked{% endif %} />
+          </td>
+          <td style="padding:0.35rem"><input name="cat_code" value="{{ cat.code }}" dir="ltr" required style="width:9rem" /></td>
+          <td style="padding:0.35rem"><input name="cat_name" value="{{ cat.name_ar }}" required style="width:11rem" /></td>
+          <td style="padding:0.35rem"><input name="cat_services" value="{{ cat.service_codes|join(' ') }}" dir="ltr" style="width:100%;min-width:12rem" /></td>
+          <td style="padding:0.35rem"><input name="cat_sort" type="number" value="{{ cat.sort_order }}" style="width:4rem" /></td>
+          <td style="padding:0.35rem"><button type="button" class="btn cat-row-remove" style="color:#b91c1c;padding:0.2rem 0.45rem">حذف</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div style="margin-top:0.65rem;display:flex;gap:0.5rem;flex-wrap:wrap">
+      <button type="button" class="btn" id="company-cost-cat-add">+ إضافة فئة</button>
+      <button class="btn btn-primary" type="submit">حفظ الفئات</button>
+    </div>
+  </form>
+  <p class="muted" style="margin:0.65rem 0 0;font-size:0.8rem;line-height:1.5">
+    أمثلة أكواد خدمات: <code dir="ltr">ACCOMMODATION DAMAGE VIOLATION BREAKFAST LUNCH DINNER POS_RESTAURANT LAUNDRY</code>
+  </p>
+</div>
+<script>
+(function () {
+  var body = document.getElementById('company-cost-cats-body');
+  var addBtn = document.getElementById('company-cost-cat-add');
+  if (!body || !addBtn) return;
+  function bindRemove(btn) {
+    btn.addEventListener('click', function () {
+      var tr = btn.closest('tr');
+      if (tr) tr.remove();
+    });
+  }
+  body.querySelectorAll('.cat-row-remove').forEach(bindRemove);
+  addBtn.addEventListener('click', function () {
+    var tr = document.createElement('tr');
+    tr.innerHTML = '<td style="padding:0.35rem;text-align:center"><input type="checkbox" name="cat_active" value="" checked /></td>'
+      + '<td style="padding:0.35rem"><input name="cat_code" value="" dir="ltr" required style="width:9rem" placeholder="CODE" /></td>'
+      + '<td style="padding:0.35rem"><input name="cat_name" value="" required style="width:11rem" placeholder="الاسم" /></td>'
+      + '<td style="padding:0.35rem"><input name="cat_services" value="" dir="ltr" style="width:100%;min-width:12rem" placeholder="CODE1 CODE2" /></td>'
+      + '<td style="padding:0.35rem"><input name="cat_sort" type="number" value="10" style="width:4rem" /></td>'
+      + '<td style="padding:0.35rem"><button type="button" class="btn cat-row-remove" style="color:#b91c1c;padding:0.2rem 0.45rem">حذف</button></td>';
+    body.appendChild(tr);
+    var codeInp = tr.querySelector('input[name="cat_code"]');
+    var act = tr.querySelector('input[name="cat_active"]');
+    if (codeInp && act) {
+      codeInp.addEventListener('input', function () {
+        act.value = (codeInp.value || '').trim().toUpperCase().replace(/\s+/g, '_');
+      });
+    }
+    bindRemove(tr.querySelector('.cat-row-remove'));
+  });
+  // مزامنة قيمة checkbox مع الكود عند الحفظ
+  var form = document.getElementById('company-cost-cats-form');
+  if (form) {
+    form.addEventListener('submit', function () {
+      body.querySelectorAll('tr').forEach(function (tr) {
+        var code = tr.querySelector('input[name="cat_code"]');
+        var act = tr.querySelector('input[name="cat_active"]');
+        if (code && act) {
+          act.value = (code.value || '').trim().toUpperCase().replace(/\s+/g, '_');
+        }
+      });
+    });
+  }
+})();
+</script>
 
   <div class="card card--wide" id="hotel-lock-cards">
     <h2 style="margin-top:0;font-size:1.05rem">أقفال الأبواب — برمجة بطاقات النزلاء</h2>
@@ -754,15 +974,20 @@
   </div>
 
   <div class="card card--wide" id="hotel-extra-services">
-    <h2 style="margin-top:0;font-size:1.05rem">الخدمات الإضافية للحجز</h2>
+    <h2 style="margin-top:0;font-size:1.05rem">خدمات أخرى (غير المغسلة)</h2>
     <p class="muted" style="font-size:0.9rem;margin:0 0 0.85rem">
-      الخدمات التي تظهر في قائمة منسدلة عند إضافة خدمة على حجز (غسيل، مواصلات، إفطار إضافي، …).
-      الخدمات <strong>المعطّلة</strong> لا تظهر في الحجز الجديد.
+      <strong>المغسلة لم تعد من هنا.</strong>
+      أدر أصناف الغسيل والأسعار من
+      <a href="/admin/hotel/laundry">إدارة أصناف المغسلة</a>
+      وأضِف الطلبات عبر
+      <a href="/laundry">جلسة المغسلة</a>
+      (من القائمة أو من بطاقة الحجز).
+      هذا القسم اختياري لخدمات أخرى غير المغسلة إن احتجتَها لاحقاً.
     </p>
     <form method="post" action="/admin/hotel/extra-services/save" class="booking-detail-inline-form" style="margin-bottom:1rem">
       <label class="booking-detail-inline-form__field booking-detail-inline-form__field--grow">
         <span class="booking-detail-inline-form__label">اسم الخدمة *</span>
-        <input name="name_ar" placeholder="مثال: غسيل ملابس" required />
+        <input name="name_ar" placeholder="مثال: مواصلات للمطار" required />
       </label>
       <label class="booking-detail-inline-form__field booking-detail-inline-form__field--price">
         <span class="booking-detail-inline-form__label">السعر (د.ل)</span>

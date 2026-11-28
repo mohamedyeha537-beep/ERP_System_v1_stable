@@ -72,10 +72,24 @@ class PaymentMethod(Base):
 
 
 SUPPLIER_CREDIT_PM_NAME = "ذمم دائن — مورد (آجل)"
-OWNER_EQUITY_PM_NAME = "حساب المالك — حقوق الملكية"
-# أسماء قديمة — تُدمَّج تلقائياً في حساب المالك الموحّد
+OWNER_EQUITY_CASH_PM_NAME = "المالك — كاش"
+OWNER_EQUITY_BANK_PM_NAME = "المالك — مصرف"
+OWNER_EQUITY_PM_NAME = OWNER_EQUITY_CASH_PM_NAME  # توافق مع الكود القديم
+LEGACY_OWNER_EQUITY_PM_NAME = "حساب المالك — حقوق الملكية"
+# أسماء قديمة — تُدمَّج تلقائياً في حساب المالك كاش
 LEGACY_OWNER_DRAW_PM_NAME = "سحوبات المالك — حقوق الملكية"
 LEGACY_OWNER_CAPITAL_PM_NAME = "إيداعات المالك — حقوق الملكية"
+OWNER_EQUITY_GL_CASH_CODE = "3100"
+OWNER_EQUITY_GL_BANK_CODE = "3120"
+OWNER_EQUITY_PM_NAMES: frozenset[str] = frozenset(
+    {
+        OWNER_EQUITY_CASH_PM_NAME,
+        OWNER_EQUITY_BANK_PM_NAME,
+        LEGACY_OWNER_EQUITY_PM_NAME,
+        LEGACY_OWNER_DRAW_PM_NAME,
+        LEGACY_OWNER_CAPITAL_PM_NAME,
+    }
+)
 MAIN_TREASURY_CASH_PM_NAME = "الخزينة الرئيسية — كاش"
 MAIN_TREASURY_BANK_PM_NAME = "الخزينة الرئيسية — مصرف"
 HOTEL_TREASURY_CASH_PM_NAME = "خزينة الفندق — كاش"
@@ -214,6 +228,19 @@ class PaymentTransfer(Base):
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 3), default=Decimal("0"))
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: POSTED (محسوب في الرصيد) | DRAFT (مسودة تصحيح) | VOIDED (ملغى)
+    status: Mapped[str] = mapped_column(String(20), default="POSTED", index=True)
+    replaces_transfer_id: Mapped[int | None] = mapped_column(
+        ForeignKey("payment_transfers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    voided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    voided_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
     )
@@ -287,6 +314,12 @@ class Purchase(Base):
     )
     #: رقم استلام المخزون — يُولَّد تلقائياً عند حفظ فاتورة الشراء (مثل GR-000042).
     receipt_batch_no: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    #: أمر الشراء الذي جاء منه هذا الاستلام/الفاتورة (اختياري).
+    po_id: Mapped[int | None] = mapped_column(
+        ForeignKey("purchase_orders.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     business_domain: Mapped[PaymentMethodDomain] = mapped_column(
         Enum(
             PaymentMethodDomain,

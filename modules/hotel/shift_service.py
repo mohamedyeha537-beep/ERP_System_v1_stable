@@ -388,8 +388,7 @@ def admin_close_hotel_shift(
     note: str | None = None,
 ) -> HotelShift:
     """إغلاق إداري لجلسة عالقة — يُعدّ بالمتوقع دون إدخال يدوي."""
-    from modules.hotel.shift_activity import compute_hotel_shift_activity
-    from modules.hotel.shift_close_rows import hotel_shift_expected_drawers
+    from modules.hotel.shift_close_rows import resolve_hotel_shift_close_expectation
 
     shift = db.get(HotelShift, shift_id)
     if shift is None:
@@ -397,8 +396,9 @@ def admin_close_hotel_shift(
     if shift.status != HotelShiftStatus.OPEN:
         raise HotelShiftError("الوردية مغلقة بالفعل.")
     now = datetime.now(timezone.utc)
-    activity = compute_hotel_shift_activity(db, ensure_utc(shift.opened_at), now)
-    exp_cash, exp_bank, _, _ = hotel_shift_expected_drawers(db, shift, activity)
+    activity, exp_cash, exp_bank, _, _ = resolve_hotel_shift_close_expectation(
+        db, shift, end_at=now
+    )
     return close_shift(
         db,
         shift_id,
@@ -435,28 +435,52 @@ def list_recent_shifts(db: Session, *, limit: int = 30, property_id: int = 1) ->
 def compute_shift_summary(
     db: Session, shift: HotelShift, *, end_at: datetime | None = None
 ) -> HotelShiftFinancialSummary:
+    """ملخص مالي للجلسة — مربوط بـ hotel_shift_id عند توفره حتى لا تُخلط جلسات لاحقة."""
+    from modules.hotel.revenue_stats import hotel_collections_detail
+
     start = ensure_utc(shift.opened_at)
     end = ensure_utc(end_at or shift.closed_at or datetime.now(timezone.utc))
-    revenue = hotel_cash_collected(db, start, end)
     expenses = sum_shift_expenses(db, shift.id)
     expense_rows = list_shift_expenses(db, shift.id, limit=500)
 
-    cash = Decimal("0")
-    bank = Decimal("0")
-    pay_count = 0
-    for name, cnt, _pay, _ref_cnt, _ref, net in hotel_collections_by_payment_method(db, start, end):
-        pay_count += int(cnt or 0)
-        net_amt = Decimal(str(net or 0))
-        low = (name or "").lower()
-        if "كاش" in name or "cash" in low:
-            cash += net_amt
-        elif "مصرف" in name or "bank" in low:
-            bank += net_amt
-        else:
-            cash += net_amt
+    _rows, coll = hotel_collections_detail(
+        db,
+        start,
+        end,
+        hotel_shift_id=int(shift.id),
+        include_untagged=False,
+    )
+    cash = Decimal(str(coll.cash_in or 0)) - Decimal(str(coll.cash_out or 0))
+    bank = Decimal(str(coll.bank_in or 0)) - Decimal(str(coll.bank_out or 0))
+    # إن لم تُربط دفعات بالجلسة (بيانات قديمة): احتياط بالنطاق الزمني فقط
+    if (
+        cash == 0
+        and bank == 0
+        and int(coll.payment_count or 0) == 0
+        and int(coll.refund_count or 0) == 0
+    ):
+        revenue = hotel_cash_collected(db, start, end)
+        cash = Decimal("0")
+        bank = Decimal("0")
+        pay_count = 0
+        for name, cnt, _pay, _ref_cnt, _ref, net in hotel_collections_by_payment_method(
+            db, start, end
+        ):
+            pay_count += int(cnt or 0)
+            net_amt = Decimal(str(net or 0))
+            low = (name or "").lower()
+            if "كاش" in name or "cash" in low:
+                cash += net_amt
+            elif "مصرف" in name or "bank" in low:
+                bank += net_amt
+            else:
+                cash += net_amt
+    else:
+        revenue = (cash + bank).quantize(Decimal("0.001"))
+        pay_count = int(coll.payment_count or 0)
 
     return HotelShiftFinancialSummary(
-        total_revenue=revenue,
+        total_revenue=revenue.quantize(Decimal("0.001")),
         total_expenses=expenses,
         net_total=(revenue - expenses).quantize(Decimal("0.001")),
         cash_collected=cash.quantize(Decimal("0.001")),
@@ -521,16 +545,20 @@ def open_shift(
     )
     # رصيد مرحّل من الجلسة السابقة يبقى في الدرج — لا يُخصم من الخزينة مرة ثانية
     if carried is None:
-        oc = Decimal(str(shift.opening_cash or 0)).quantize(Decimal("0.001"))
-        if oc > 0:
-            from modules.hotel.shift_handoff import (
-                HotelShiftHandoffError,
-                issue_hotel_opening_float_transfer,
-            )
+        from modules.hotel.shift_handoff import (
+            HotelShiftHandoffError,
+            absorb_reception_balances_into_opening,
+            issue_hotel_opening_float_transfer,
+        )
 
+        # متبقٍ في الاستقبال من جلسة سابقة = جزء من الافتتاحي (لا سحب لاحق يفسده)
+        form_cash = Decimal(str(opening_cash or "0")).quantize(Decimal("0.001"))
+        absorb_reception_balances_into_opening(db, shift)
+        # فكة الافتتاح المطلوبة من الخزينة فقط (ليس الرصيد المستوعَب)
+        if form_cash > 0:
             try:
                 issue_hotel_opening_float_transfer(
-                    db, shift_id=shift.id, amount=oc, user_id=user_id
+                    db, shift_id=shift.id, amount=form_cash, user_id=user_id
                 )
             except HotelShiftHandoffError as exc:
                 raise HotelShiftError(str(exc)) from exc
@@ -563,11 +591,19 @@ def close_shift(
     close_destination: str | None = None,
     enforce_close_policy: bool = True,
     carried_to_employee_id: int | None = None,
+    accept_counted_no_charge: bool = False,
 ) -> HotelShift:
     import json
 
-    from modules.hotel.shift_activity import compute_hotel_shift_activity
-    from modules.hotel.shift_close_rows import hotel_shift_expected_drawers
+    from modules.hotel.shift_handoff import (
+        HotelShiftHandoffError,
+        reconcile_open_shift_drawer_before_close,
+        repair_understated_opening_from_wallet_gap,
+    )
+    from modules.hotel.shift_close_rows import (
+        resolve_hotel_shift_close_expectation,
+        validate_hotel_shift_close_counts,
+    )
 
     shift = db.get(HotelShift, shift_id)
     if shift is None:
@@ -587,22 +623,37 @@ def close_shift(
 
     now = datetime.now(timezone.utc)
     summary = compute_shift_summary(db, shift, end_at=now)
-    activity = compute_hotel_shift_activity(db, ensure_utc(shift.opened_at), now)
-    exp_cash, exp_bank, _, _ = hotel_shift_expected_drawers(db, shift, activity)
+    # تصحيح افتتاحي ناقص قبل تغذية الخزينة (وإلا تُضخَّم المحفظة خطأً)
+    try:
+        repair_understated_opening_from_wallet_gap(db, shift, end_at=now)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        reconcile_open_shift_drawer_before_close(db, shift, user_id=user_id)
+    except HotelShiftHandoffError as exc:
+        raise HotelShiftError(str(exc)) from exc
+
+    activity, exp_cash, exp_bank, _, _ = resolve_hotel_shift_close_expectation(
+        db, shift, end_at=now, repair_opening=False
+    )
 
     try:
         cnt_cash = Decimal(str(counted_cash)).quantize(Decimal("0.001"))
         cnt_bank = Decimal(str(counted_bank)).quantize(Decimal("0.001"))
     except Exception as exc:
         raise HotelShiftError("مبالغ المعدود غير صالحة.") from exc
-    if cnt_cash < 0 or cnt_bank < 0:
-        if exp_cash < 0 or exp_bank < 0:
-            raise HotelShiftError(
-                "المعدود لا يمكن أن يكون سالباً. "
-                "المتوقع سالب لأن الجلسة فيها استرداد/صرف أكثر من القبض — "
-                "أدخل 0 إذا الدرج فارغ (لا تُدخل سالباً لمطابقة المتوقع)."
-            )
-        raise HotelShiftError("المعدود لا يمكن أن يكون سالباً.")
+
+    try:
+        validate_hotel_shift_close_counts(
+            expected_cash=exp_cash,
+            expected_bank=exp_bank,
+            counted_cash=cnt_cash,
+            counted_bank=cnt_bank,
+            allow_large_diff=bool(accept_counted_no_charge),
+            db=db,
+        )
+    except ValueError as exc:
+        raise HotelShiftError(str(exc)) from exc
 
     def _int_val(raw, default: int = 0) -> int:
         try:
@@ -626,6 +677,20 @@ def close_shift(
     shift.bank_collected = summary.bank_collected
     shift.payment_count = summary.payment_count
     shift.expense_count = summary.expense_count
+
+    # اعتماد المعدود إدارياً: المتوقع النظامي يُحفظ في اللقطة فقط،
+    # والمتوقع/الفرق في سجل الجلسة = المعدود حتى لا يظهر عجز وهمي في الحسابات.
+    system_exp_cash = exp_cash
+    system_exp_bank = exp_bank
+    if accept_counted_no_charge:
+        note_extra = (
+            f" | اعتماد المعدود دون عجز محاسبي "
+            f"(متوقع النظام كان كاش {system_exp_cash} / مصرف {system_exp_bank})"
+        )
+        shift.closing_note = ((shift.closing_note or "") + note_extra).strip()
+        exp_cash = cnt_cash
+        exp_bank = cnt_bank
+
     shift.expected_cash = exp_cash
     shift.expected_bank = exp_bank
     shift.counted_cash = cnt_cash
@@ -643,6 +708,9 @@ def close_shift(
     snap = activity.to_dict()
     snap["expected_cash"] = str(exp_cash)
     snap["expected_bank"] = str(exp_bank)
+    snap["system_expected_cash"] = str(system_exp_cash)
+    snap["system_expected_bank"] = str(system_exp_bank)
+    snap["accept_counted_no_charge"] = bool(accept_counted_no_charge)
     snap["opening_cash"] = str(
         Decimal(str(shift.opening_cash or 0)).quantize(Decimal("0.001"))
     )
@@ -675,6 +743,12 @@ def close_shift(
         shift.counted_bank = money3(progress.handed_bank + cnt_bank)
         shift.cash_difference = money3(cnt_cash - progress.remainder_cash)
         shift.bank_difference = money3(cnt_bank - progress.remainder_bank)
+    if accept_counted_no_charge:
+        # بعد أي تسليم مسبق: لا نترك فرقاً وهمياً في سجل الجلسة
+        shift.expected_cash = shift.counted_cash
+        shift.expected_bank = shift.counted_bank
+        shift.cash_difference = Decimal("0.000")
+        shift.bank_difference = Decimal("0.000")
     try:
         dest = resolve_close_destination(
             db, close_destination, enforce_policy=enforce_close_policy
@@ -725,10 +799,50 @@ def close_shift(
     db.flush()
 
     # فرق العد يُعلَّق للمراجعة — لا خصم راتب تلقائي
+    variance_note = ""
     try:
-        _record_hotel_shift_close_variances(db, shift)
+        if accept_counted_no_charge:
+            pass  # لا فروقات معلّقة ولا عجز على الموظف
+        else:
+            _record_hotel_shift_close_variances(db, shift)
     except Exception:  # noqa: BLE001
-        pass
+        import logging
+
+        logging.getLogger("pos.decisions").exception(
+            "فشل تعليق فرق إقفال جلسة فندق #%s", shift.id
+        )
+        variance_note = " تعذّر تعليق الفرق في سجل العجوزات، فراجع لوج الخادم."
+    try:
+        from modules.session_activity.decision_log import (
+            close_count_summary,
+            record_decision,
+        )
+        from modules.session_activity.models import DOMAIN_HOTEL
+
+        record_decision(
+            db,
+            domain=DOMAIN_HOTEL,
+            action="shift_close",
+            summary_ar=close_count_summary(
+                shift_id=int(shift.id),
+                expected_cash=system_exp_cash,
+                expected_bank=system_exp_bank,
+                counted_cash=shift.counted_cash,
+                counted_bank=shift.counted_bank,
+                accept_counted=bool(accept_counted_no_charge),
+            )
+            + variance_note,
+            shift_id=int(shift.id),
+            user_id=user_id,
+            entity_type="hotel_shift",
+            entity_id=int(shift.id),
+        )
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("pos.decisions").exception(
+            "فشل تسجيل قرار إقفال جلسة فندق #%s", shift.id
+        )
 
     operator = ""
     from modules.authz.models import User
@@ -827,20 +941,81 @@ def reopen_hotel_shift_to_draft(
     user_id: int,
     admin_username: str,
     reason: str = "",
+    force: bool = False,
 ) -> HotelShift:
-    """يعيد وردية فندق مغلقة إلى مفتوحة لتعديل المعدود ثم إعادة الإقفال."""
+    """يعيد وردية فندق مغلقة إلى مفتوحة لتعديل المعدود ثم إعادة الإقفال.
+
+    ``force=True`` (أدمن): إن وُجدت جلسة مفتوحة لاحقة تُقفَل إدارياً أولاً،
+    ويُفك ترحيل العهدة للجلسة التالية إن وُجد — حتى يمكن تصحيح جلسة سابقة
+    (مثل جلسة يوسف بينما جلسة زكريا ما زالت مفتوحة).
+    """
     shift = db.get(HotelShift, shift_id)
     if shift is None or shift.status != HotelShiftStatus.CLOSED:
         raise HotelShiftError("الوردية غير موجودة أو ليست مغلقة.")
-    other = get_open_shift(db, property_id=int(shift.property_id or 1))
+    prop_id = int(shift.property_id or 1)
+    other = get_open_shift(db, property_id=prop_id)
     if other is not None:
-        raise HotelShiftError(
-            f"لا يمكن إعادة الوردية لمسودة: توجد وردية مفتوحة #{other.id}. أغلقها أولاً."
+        if not force:
+            raise HotelShiftError(
+                f"لا يمكن إعادة الجلسة لمسودة: توجد جلسة مفتوحة الآن #{other.id}. "
+                "أقفل الجلسة المفتوحة أولاً، أو أعد المحاولة مع خيار «إقفال الجلسة الحالية ثم إعادة المسودة»."
+            )
+        if int(other.id) == int(shift_id):
+            raise HotelShiftError("الجلسة مفتوحة بالفعل.")
+        if shift.treasury_handoff_at is not None:
+            from modules.hotel.shift_handoff import (
+                release_reopened_leftover_from_open_shift,
+            )
+
+            release_reopened_leftover_from_open_shift(
+                db, open_shift=other, reopened_shift=shift
+            )
+        admin_close_hotel_shift(
+            db,
+            int(other.id),
+            user_id=user_id,
+            note=(
+                f"إقفال إداري تلقائي لإعادة الجلسة #{shift_id} لمسودة "
+                f"({admin_username})"
+            ),
         )
-    if getattr(shift, "carried_to_shift_id", None):
-        raise HotelShiftError(
-            "الرصيد رُحِّل لوردية لاحقة. لا يمكن إعادة هذه الوردية لمسودة."
-        )
+        other = get_open_shift(db, property_id=prop_id)
+        if other is not None:
+            raise HotelShiftError(
+                f"تعذّر إقفال الجلسة المفتوحة #{other.id} قبل إعادة المسودة."
+            )
+
+    carried_to = getattr(shift, "carried_to_shift_id", None)
+    if carried_to:
+        if not force:
+            raise HotelShiftError(
+                f"الرصيد رُحِّل للجلسة #{carried_to}. "
+                "لا يمكن إعادة هذه الوردية لمسودة إلا بخيار الأدمن (فك الترحيل)."
+            )
+        child = db.get(HotelShift, int(carried_to))
+        if child is not None:
+            if child.status == HotelShiftStatus.OPEN and int(
+                getattr(child, "received_from_shift_id", 0) or 0
+            ) == int(shift_id):
+                child.opening_cash = None
+                child.opening_bank = None
+                child.received_from_shift_id = None
+                note_c = (child.opening_note or "").strip()
+                child.opening_note = (
+                    (note_c + " | ") if note_c else ""
+                ) + f"[فُك ترحيل العهدة من #{shift_id} لإعادة المسودة]"
+            elif child.status == HotelShiftStatus.CLOSED and int(
+                getattr(child, "received_from_shift_id", 0) or 0
+            ) == int(shift_id):
+                # الجلسة التالية أُقفلت بعد استلام العهدة — نفك الربط فقط ونترك أرقامها للمراجعة
+                child.received_from_shift_id = None
+                note_c = (child.closing_note or "").strip()
+                child.closing_note = (
+                    (note_c + " | ") if note_c else ""
+                ) + f"[فُك ربط الاستلام من #{shift_id} لإعادة مسودة المصدر]"
+        shift.carried_to_shift_id = None
+        shift.carried_to_employee_id = None
+
     try:
         from modules.payments.shift_variances import ShiftVariance, ShiftVarianceStatus
 
@@ -849,22 +1024,50 @@ def reopen_hotel_shift_to_draft(
                 select(ShiftVariance).where(
                     ShiftVariance.hotel_shift_id == int(shift_id),
                     ShiftVariance.status != ShiftVarianceStatus.PENDING_REVIEW,
+                    ShiftVariance.status != ShiftVarianceStatus.CANCELLED,
                 )
             ).all()
         )
-        if decided:
+        if decided and not force:
             raise HotelShiftError(
-                "لا يمكن إعادة المسودة: يوجد عجز/زيادة معتمد على هذه الوردية."
+                "لا يمكن إعادة المسودة: يوجد عجز/زيادة معتمد على هذه الوردية. "
+                "راجع سجل العجز أو استخدم خيار الأدمن (إقفال الجلسة الحالية ثم إعادة المسودة)."
             )
         for row in db.scalars(
             select(ShiftVariance).where(ShiftVariance.hotel_shift_id == int(shift_id))
         ).all():
-            db.delete(row)
+            if row.status == ShiftVarianceStatus.PENDING_REVIEW:
+                db.delete(row)
+                continue
+            if row.status == ShiftVarianceStatus.CANCELLED:
+                db.delete(row)
+                continue
+            if force and not getattr(row, "payroll_deduction_id", None):
+                row.status = ShiftVarianceStatus.CANCELLED
+                row.resolved_note = (
+                    (row.resolved_note or "") + f" | أُلغي لإعادة مسودة الجلسة #{shift_id}"
+                ).strip(" |")
+                continue
+            if force and getattr(row, "payroll_deduction_id", None):
+                raise HotelShiftError(
+                    "لا يمكن إعادة المسودة: عجز هذه الجلسة خُصم من الراتب. "
+                    "راجع سجل العجز/الرواتب أولاً."
+                )
     except HotelShiftError:
         raise
     except Exception:  # noqa: BLE001
         pass
     why = (reason or "").strip() or "تصحيح أرقام المعدود بعد الإقفال"
+    try:
+        from modules.payments.shift_handovers import cancel_cash_carries_for_shift_reopen
+
+        cancel_cash_carries_for_shift_reopen(
+            db,
+            hotel_shift_id=int(shift_id),
+            reason=why,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     if shift.treasury_handoff_at is not None:
         from modules.hotel.shift_handoff import (
             HotelShiftHandoffError,
@@ -892,7 +1095,10 @@ def reopen_hotel_shift_to_draft(
     shift.close_destination = None
     shift.carried_to_employee_id = None
     shift.close_snapshot_json = None
+    # معاملات القبض/الصرف تبقى مربوطة بالجلسة — يُعاد حساب المتوقع منها عند الإقفال
     line = f"[إعادة لمسودة — {admin_username}: {why}]"
+    if force:
+        line += " [force]"
     prev = (shift.closing_note or "").strip()
     shift.closing_note = (prev + " | " + line).strip(" | ") if prev else line
     db.flush()

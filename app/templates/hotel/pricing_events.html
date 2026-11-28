@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}أحداث التسعير{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="/static/hotel_dashboard.css?v=13" />
+{% endblock %}
+{% block body %}
+<div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.4rem">
+  <h1 style="margin-top:0">أحداث التسعير</h1>
+  <a class="btn" href="/admin/hotel/rooms">← إعداد الشقق</a>
+</div>
+<p class="muted" style="margin-top:0">
+  الأسعار المقترحة مأخوذة من <strong>سعر الليلة على كل شقة</strong> (إعداد الشقق)، وليس من أساسي النوع فقط.
+  عند الحفظ يُعاد تسعير الليالي المتبقية للحجوزات المفتوحة من بداية الحدث.
+</p>
+
+{% set active = 'pricing-events' %}
+{% include "_hotel_nav.html" %}
+
+{% if error %}<div class="alert">{{ error }}</div>{% endif %}
+{% if saved %}<div class="alert" style="background:#ecfdf5">تم الحفظ ✓{% if reprice_info %} — {{ reprice_info }}{% endif %}</div>{% endif %}
+
+<div class="card">
+  <h2 style="margin-top:0">إضافة حدث</h2>
+  <form method="post" action="/admin/hotel/pricing-events/save" style="display:flex;flex-direction:column;gap:0.65rem">
+    <div class="row" style="gap:0.4rem;flex-wrap:wrap;align-items:flex-end">
+      <div><label>الاسم *</label><input name="name_ar" required /></div>
+      <div><label>من *</label><input name="date_from" type="date" required /></div>
+      <div><label>إلى *</label><input name="date_to" type="date" required /></div>
+      <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.88rem;padding-bottom:0.35rem">
+        <input type="checkbox" name="is_active" value="on" checked /> نشط
+      </label>
+    </div>
+    <div><label>ملاحظات</label><input name="notes" style="width:100%;max-width:40rem" /></div>
+    <div>
+      <h3 style="margin:0.4rem 0;font-size:0.95rem">أسعار أنواع الشقق (من الشقق الفعلية)</h3>
+      {% if not room_types %}
+      <p class="muted">أضف أنواع شقق أولاً.</p>
+      {% else %}
+      <table>
+        <thead>
+          <tr>
+            <th>النوع</th>
+            <th>أسعار الشقق المستخدمة</th>
+            <th>الوضع</th>
+            <th>سعر الحدث / ليلة</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for rt in room_types %}
+          {% set live = live_prices.get(rt.id) %}
+          <tr>
+            <td>{{ rt.name_ar }}</td>
+            <td>
+              {% if live %}
+              <span>{{ live.prices|join(' · ') }}</span>
+              <span class="muted" style="font-size:0.8rem">({{ live.room_count }} شقة)</span>
+              {% else %}
+              <span class="muted">لا شقق نشطة بسعر — أساسي النوع {{ rt.base_price }}</span>
+              {% endif %}
+            </td>
+            <td>
+              <select name="rate_mode_{{ rt.id }}">
+                <option value="fixed" selected>مبلغ ثابت / ليلة</option>
+                <option value="percent">نسبة % على سعر الشقة</option>
+              </select>
+            </td>
+            <td>
+              <input name="rate_value_{{ rt.id }}" type="number" step="0.001" min="0"
+                     value="{% if live %}{{ live.suggested }}{% else %}{{ rt.base_price }}{% endif %}"
+                     style="width:8rem" required />
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+    <div><button class="btn btn-primary" type="submit">حفظ الحدث وإعادة تسعير المفتوح</button></div>
+  </form>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">الأحداث ({{ event_rows|length }})</h2>
+  {% if not event_rows %}
+  <p class="muted">لا توجد أحداث بعد.</p>
+  {% else %}
+  {% for row in event_rows %}
+  {% set ev = row.event %}
+  <details style="margin-bottom:0.85rem;border:1px solid #e2e8f0;border-radius:8px;padding:0.65rem 0.85rem"{% if loop.first %} open{% endif %}>
+    <summary style="cursor:pointer;font-weight:600">
+      {{ ev.name_ar }}
+      <span class="muted" style="font-weight:400">· {{ ev.date_from }} → {{ ev.date_to }}</span>
+      {% if ev.is_active %}
+      <span style="color:#059669;font-size:0.85rem">نشط</span>
+      {% else %}
+      <span class="muted" style="font-size:0.85rem">معطّل</span>
+      {% endif %}
+    </summary>
+    <form method="post" action="/admin/hotel/pricing-events/save" style="display:flex;flex-direction:column;gap:0.55rem;margin-top:0.5rem">
+      <input type="hidden" name="event_id" value="{{ ev.id }}" />
+      <div class="row" style="gap:0.4rem;flex-wrap:wrap;align-items:flex-end">
+        <div><label>الاسم</label><input name="name_ar" value="{{ ev.name_ar }}" required /></div>
+        <div><label>من</label><input name="date_from" type="date" value="{{ ev.date_from }}" required /></div>
+        <div><label>إلى</label><input name="date_to" type="date" value="{{ ev.date_to }}" required /></div>
+        <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.88rem;padding-bottom:0.35rem">
+          <input type="checkbox" name="is_active" value="on" {% if ev.is_active %}checked{% endif %} /> نشط
+        </label>
+      </div>
+      <div><label>ملاحظات</label><input name="notes" value="{{ ev.notes or '' }}" style="width:100%;max-width:40rem" /></div>
+      <table>
+        <thead>
+          <tr><th>النوع</th><th>أسعار الشقق</th><th>الوضع</th><th>سعر الحدث / ليلة</th></tr>
+        </thead>
+        <tbody>
+          {% for rt in room_types %}
+          {% set rr = row.rates_by_type.get(rt.id) %}
+          {% set live = live_prices.get(rt.id) %}
+          <tr>
+            <td>{{ rt.name_ar }}</td>
+            <td class="muted" style="font-size:0.85rem">
+              {% if live %}{{ live.prices|join(' · ') }}{% else %}{{ rt.base_price }}{% endif %}
+            </td>
+            <td>
+              <select name="rate_mode_{{ rt.id }}">
+                <option value="fixed" {% if not rr or rr.price_mode == 'fixed' %}selected{% endif %}>مبلغ ثابت</option>
+                <option value="percent" {% if rr and rr.price_mode == 'percent' %}selected{% endif %}>نسبة %</option>
+              </select>
+            </td>
+            <td>
+              <input name="rate_value_{{ rt.id }}" type="number" step="0.001" min="0"
+                     value="{% if rr %}{{ rr.price_value }}{% elif live %}{{ live.suggested }}{% else %}{{ rt.base_price }}{% endif %}"
+                     style="width:8rem" required />
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="row" style="gap:0.4rem;flex-wrap:wrap">
+        <button class="btn btn-primary" type="submit">تحديث وإعادة تسعير</button>
+      </div>
+    </form>
+    <div class="row" style="gap:0.4rem;margin-top:0.4rem;flex-wrap:wrap">
+      {% if ev.is_active %}
+      <form method="post" action="/admin/hotel/pricing-events/{{ ev.id }}/toggle" style="display:inline">
+        <input type="hidden" name="active" value="" />
+        <button class="btn" type="submit">تعطيل</button>
+      </form>
+      {% else %}
+      <form method="post" action="/admin/hotel/pricing-events/{{ ev.id }}/toggle" style="display:inline">
+        <input type="hidden" name="active" value="on" />
+        <button class="btn" type="submit">تفعيل + إعادة تسعير</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/admin/hotel/pricing-events/{{ ev.id }}/delete" style="display:inline"
+            onsubmit="return confirm('حذف الحدث؟ سيتم إعادة تسعير الحجوزات المفتوحة قبل الحذف.');">
+        <button class="btn" type="submit" style="color:#b91c1c">حذف</button>
+      </form>
+    </div>
+  </details>
+  {% endfor %}
+  {% endif %}
+</div>
+{% endblock %}

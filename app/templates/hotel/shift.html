@@ -43,7 +43,7 @@
 {% block body %}
 <div class="apt-page-header">
   <div>
-    <h1 style="margin:0">🕐 جلسة الفندق</h1>
+    <h1 style="margin:0">🕐 جلسة الفندق{% if open_shift %} <span style="color:#0f766e">#{{ open_shift.id }}</span>{% endif %}</h1>
     <p class="muted" style="margin:0.2rem 0 0;font-size:0.88rem">
       {% if current_slot %}{{ current_slot.name_ar }} · {{ shift_window }}{% endif %}
     </p>
@@ -122,7 +122,7 @@
 <div class="card" style="margin-bottom:0.75rem;background:#fff7ed;border-color:#fdba74">
   <h2 style="margin:0 0 0.4rem;font-size:1.05rem;color:#9a3412">تذكير تحصيل الذمم لهذه الوردية</h2>
   <p style="margin:0 0 0.55rem;font-size:0.9rem;line-height:1.55">
-    يوجد <strong>{{ debt_due_count }}</strong> دين يحتاج متابعة/مطالبة اليوم
+    يوجد <strong>{{ debt_due_count }}</strong> مستحق يحتاج متابعة/مطالبة اليوم
     (موعد تذكير حان أو بلا موعد — يُراجع كل وردية).
   </p>
   <a class="btn btn-primary" href="/admin/hotel/debts" style="background:#ea580c;border-color:#c2410c">فتح قائمة ذمم الحجوزات</a>
@@ -144,12 +144,12 @@
 
 <div class="card" style="margin-bottom:0.85rem;background:#eff6ff;border-color:#93c5fd">
   <p style="margin:0;font-size:0.9rem">
-    الجلسة مفتوحة
+    الجلسة المفتوحة: <strong style="font-size:1.15rem;color:#0f766e">#{{ open_shift.id }}</strong>
     {% if open_shift.employee %} — الموظف: <strong>{{ open_shift.employee.full_name_ar }}</strong>{% endif %}
     · كل قبض/صرف يُسجَّل على هذه الجلسة
   </p>
   <p style="margin:0.45rem 0 0;display:flex;flex-wrap:wrap;gap:0.45rem">
-    <a class="btn btn-primary" href="#hotel-shift-expense" style="background:#dc2626;border-color:#b91c1c">− تسجيل مصروفات</a>
+    <a class="btn btn-primary" href="/admin/hotel/shift/expense" style="background:#dc2626;border-color:#b91c1c">− تسجيل مصروفات</a>
     <a class="btn" href="/admin/shift-expense-categories">⚙ بنود المصروف</a>
     <a class="btn" href="/admin/hotel/shift/{{ open_shift.id }}/report">📊 تقرير مالي للجلسة</a>
     <a class="btn" href="/admin/shift-variances">العجوزات والزيادات</a>
@@ -181,15 +181,41 @@
 {% include "_shift_handover_panel.html" %}
 
 <div class="card" id="hotel-close-panel" style="margin-bottom:1rem;border:2px solid #0f766e;background:#f0fdfa">
-  <h2 style="margin-top:0;color:#115e59">إقفال الجلسة — عدّ الكاش والمصرف فقط</h2>
+  <h2 style="margin-top:0;color:#115e59;display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem 0.75rem">
+    <span>إقفال الجلسة — عدّ الكاش والمصرف فقط</span>
+    <span style="display:inline-block;background:#115e59;color:#fff;font-size:1.05rem;font-weight:800;padding:0.2rem 0.7rem;border-radius:8px;letter-spacing:0.02em"
+          title="رقم الجلسة الحالية — اكتبه في بيان الإقفال إن لزم">
+      جلسة #{{ open_shift.id }}
+    </span>
+  </h2>
+  {% if shift_open_span_hours is defined and shift_open_span_hours > 36 %}
+  <div class="alert" role="alert" style="margin:0 0 0.75rem;border-color:#fca5a5;background:#fef2f2;color:#991b1b">
+    هذه الجلسة مفتوحة منذ أكثر من {{ '%.0f'|format(shift_open_span_hours) }} ساعة
+    (افتتاح {{ pos_format_dt(open_shift.opened_at, '%Y-%m-%d %H:%M') }}).
+    رقم «المتوقع» هنا يجمع حركات الاستقبال منذ الافتتاح حتى الآن — بما فيها شحن المحفظة بعد إعادة الجلسة لمسودة.
+    لا تعتمد عليه لتصحيح عجز قديم؛ أدخل المعدود الحقيقي لهذه الجلسة فقط ثم أقفل.
+  </div>
+  {% endif %}
   <p style="margin:0 0 0.75rem;font-size:0.9rem;line-height:1.55;color:#134e4a">
     أدخل <strong>المعدود الفعلي</strong> لرصيد الكاش ورصيد المصرف في هذه الجلسة ثم أكّد الإقفال.
-    المتوقع = رصيد الافتتاح + قبض الجلسة − مصروفات الجلسة.
+    المتوقع = رصيد الافتتاح + قبض <strong>مربوط بهذه الجلسة فقط</strong> + شحن محفظة − مصروفات الجلسة.
+    لا يُحسب كل قبض النظام في نفس الفترة إذا لم يكن موسوماً برقم هذه الجلسة.
     {% if handover_progress and handover_progress.rows %}
     بعد التسليم المسبق أدخل <strong>المتبقي فقط</strong> (حركات بعد آخر تسليم).
     {% endif %}
     الوجبات والمغسلة تُدار من صفحة الحجز ولا تُطلب هنا.
   </p>
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.86rem;color:#334155">
+    العجز عند الإقفال يُعلَّق في «فروقات معلّقة» للمراجعة — <strong>لا يُخصم من راتب الموظف تلقائياً</strong>.
+    تحميل الموظف قرار إداري منفصل لاحقاً.
+  </p>
+  {% if activity and activity.wallet_topup_count %}
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.86rem;color:#0f766e">
+    شحن محفظة هذه الجلسة: <strong>{{ activity.wallet_topup_count }}</strong>
+    · كاش {{ '%.3f'|format(activity.wallet_topups_cash or 0) }}
+    · مصرف {{ '%.3f'|format(activity.wallet_topups_bank or 0) }} د.ل
+  </p>
+  {% endif %}
   <p class="muted" style="margin:0 0 0.75rem;font-size:0.86rem;color:#0f766e">
     ℹ️ «قفل الشاشة» يخفي العمل فقط · «إقفال الوردية» يغلق الجلسة نهائياً بعد العد.
   </p>
@@ -209,24 +235,27 @@
   {% set ns_neg = namespace(any=false) %}
   {% for row in close_rows if row.closable and not row.is_count and (row.expected|float) < -0.0005 %}{% set ns_neg.any = true %}{% endfor %}
   {% if ns_neg.any %}
-  <div class="card" style="margin:0 0 0.85rem;padding:0.75rem 0.9rem;background:#fff7ed;border:1px solid #fdba74;border-radius:10px">
-    <p style="margin:0;font-weight:700;color:#9a3412">⚠️ جلسة صرف/استرداد — المتوقع سالب</p>
-    <p style="margin:0.4rem 0 0;font-size:0.88rem;line-height:1.55;color:#7c2d12">
-      المتوقع السالب يعني أنك <strong>أرجعت للنزلاء</strong> أكثر مما قبضت في هذه الجلسة.
-      في خانة «المعدود» أدخل <strong>ما في الدرج فعلاً الآن</strong> — غالباً <strong>0</strong> إذا صرفت كل العهدة.
-      <strong>لا تُدخل سالباً</strong> لمطابقة المتوقع؛ النظام يرفض المعدود السالب ولن يُقفل الجلسة.
-      قد يظهر «فائض» في الفرق — يُراجعه أمين الخزينة.
+  <div class="card" style="margin:0 0 0.85rem;padding:0.75rem 0.9rem;background:#fef2f2;border:2px solid #f87171;border-radius:10px">
+    <p style="margin:0;font-weight:800;color:#991b1b">⛔ إقفال محظور — متوقع الدرج سالب</p>
+    <p style="margin:0.4rem 0 0;font-size:0.88rem;line-height:1.55;color:#7f1d1d">
+      المتوقع السالب يعني صرفاً/استرداداً <strong>بدون تغذية مسجّلة</strong> في الدرج، أو خطأ في الحركات.
+      النظام <strong>يرفض الإقفال</strong> حتى لا يُدخل فائض/عجز وهمي في الحسابات.
+      راجع أمين الخزينة أو الأدمن — <strong>لا تُدخل رقم السالب كقيمة موجبة</strong> في خانة المعدود.
     </p>
   </div>
   {% endif %}
   <div class="shift-close-summary-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.55rem;margin-bottom:0.85rem">
+    <div class="card" style="margin:0;padding:0.65rem;background:#ecfeff;border-color:#67e8f9">
+      <div class="muted" style="font-size:0.78rem">📂 رقم الجلسة</div>
+      <div style="font-weight:800;font-size:1.35rem;color:#0e7490">#{{ open_shift.id }}</div>
+      {% if open_shift.opened_at %}
+      <div class="muted" style="font-size:0.75rem;margin-top:0.15rem">{{ pos_format_dt(open_shift.opened_at, '%Y-%m-%d %H:%M') }}</div>
+      {% endif %}
+    </div>
     <div class="card" style="margin:0;padding:0.65rem;background:#fff">
       <div class="muted" style="font-size:0.78rem">🧮 إجمالي المتوقع (كاش+مصرف)</div>
-      <div style="font-weight:800;font-size:1.15rem" id="hotel-total-expected">
-        {% set exp_sum = namespace(v=0) %}
-        {% for row in close_rows if row.closable and not row.is_count %}{% set exp_sum.v = exp_sum.v + (row.expected|float) %}{% endfor %}
-        {{ '%.3f'|format(exp_sum.v) }} <small>د.ل</small>
-      </div>
+      <div style="font-weight:800;font-size:1.15rem" id="hotel-total-expected"
+        data-blind-total="1" title="يظهر بعد إدخال المعدود">••• <small>د.ل</small></div>
     </div>
     <div class="card" style="margin:0;padding:0.65rem;background:#fff">
       <div class="muted" style="font-size:0.78rem">✅ إجمالي المعدود</div>
@@ -246,11 +275,29 @@
     {% include "hotel/_shift_close_sections.html" %}
 
     <label>بيان الإقفال
-      <textarea name="closing_note" rows="2" required minlength="2" maxlength="400" placeholder="بيان الإغلاق إلزامي — مثال: تسليم الدرج لموظف الليل"></textarea>
+      <textarea name="closing_note" rows="2" required minlength="2" maxlength="400"
+        placeholder="بيان الإغلاق إلزامي — مثال: إقفال جلسة #{{ open_shift.id }} — تسليم الدرج لموظف الليل"></textarea>
     </label>
+    <p class="muted" style="margin:-0.35rem 0 0;font-size:0.82rem;color:#0f766e">
+      رقم جلستك الحالية: <strong>#{{ open_shift.id }}</strong> — يمكنك كتابته في البيان أعلاه.
+    </p>
     {% include "_shift_close_destination.html" %}
+    {% if is_system_admin %}
+    <label style="display:flex;gap:0.55rem;align-items:flex-start;padding:0.75rem 0.85rem;border:2px solid #f59e0b;background:#fffbeb;border-radius:8px;cursor:pointer">
+      <input type="checkbox" name="accept_counted_no_charge" value="1" style="margin-top:0.2rem;width:1.1rem;height:1.1rem" />
+      <span style="font-size:0.9rem;line-height:1.5;color:#92400e">
+        <strong>محو العجز الوهمي (أدمن فقط):</strong>
+        أدخل <em>المعدود الحقيقي</em> في الخانات أعلاه، ثم فعّل هذا الخيار.
+        يُعتمد المعدود كرصيد الإقفال بدون عجز على الموظف وبدون فرق معلّق في الحسابات
+        (يُحفظ متوقع النظام القديم في الملاحظة للمراجعة فقط).
+        <em>لا يزال النظام يرفض فروقاً كارثية</em> — للجلسات المقفلة خطأً استخدم ↩ مسودة من التقارير.
+      </span>
+    </label>
+    {% endif %}
     {% if close_policy is defined and not close_policy.any_allowed %}
     <button class="btn" type="button" disabled style="width:fit-content;font-size:1.05rem;padding:0.65rem 1.2rem" id="hotel-close-btn">الإقفال غير متاح — راجع الأدمن</button>
+    {% elif ns_neg.any %}
+    <button class="btn" type="button" disabled style="width:fit-content;font-size:1.05rem;padding:0.65rem 1.2rem;background:#991b1b;border-color:#991b1b;color:#fff" id="hotel-close-btn">⛔ الإقفال محظور — متوقع سالب</button>
     {% elif close_policy is defined and close_policy.allow_carry and not close_policy.allow_treasury %}
     <button class="btn btn-primary" type="submit" style="width:fit-content;font-size:1.05rem;padding:0.65rem 1.2rem" id="hotel-close-btn">🔁 ترحيل الرصيد للجلسة التالية</button>
     {% elif close_policy is defined and close_policy.allow_treasury and not close_policy.allow_carry %}
@@ -265,10 +312,10 @@
     <div class="shift-close-confirm__backdrop" data-hotel-close-cancel tabindex="-1"></div>
     <div class="shift-close-confirm__dialog" role="alertdialog" aria-modal="true" aria-labelledby="hotel-close-confirm-title">
       <div style="font-size:2rem;line-height:1;margin-bottom:0.35rem" aria-hidden="true">⚠️</div>
-      <h2 id="hotel-close-confirm-title" class="shift-close-confirm__title">هل تريد إقفال جلسة الفندق؟</h2>
+      <h2 id="hotel-close-confirm-title" class="shift-close-confirm__title">هل تريد إقفال جلسة الفندق #{{ open_shift.id }}؟</h2>
       <p class="shift-close-confirm__body">
-        سيتم <strong>إقفال الجلسة نهائياً</strong> بعد حفظ معدود الكاش والمصرف (مثل المطعم).
-        العجز إن وُجد يُخصم من راتب موظف الوردية تلقائياً.
+        سيتم <strong>إقفال الجلسة #{{ open_shift.id }} نهائياً</strong> بعد حفظ معدود الكاش والمصرف (مثل المطعم).
+        أي فرق بين المتوقع والمعدود يُعلَّق للمراجعة الإدارية — <strong>بدون خصم راتب تلقائي</strong>.
       </p>
       <p class="shift-close-confirm__hint" id="hotel-close-confirm-summary"></p>
       <p class="shift-close-confirm__hint">Enter لا يُقفل الجلسة — اضغط الزر الأحمر للتأكيد فقط.</p>
@@ -287,85 +334,7 @@
   {% endif %}
 </div>
 
-<div class="card" id="hotel-shift-expense" style="margin-bottom:1rem;border:2px solid #fecaca;background:#fff7ed;scroll-margin-top:1rem">
-  <h2 style="margin-top:0;color:#9a3412">تسجيل مصروفات الجلسة</h2>
-  <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem;line-height:1.5">
-    كل بند مربوط بحساب مصروف فعلي في الدليل — يُخصم من الأرباح في الميزانية.
-    بند السلفة يطلب اختيار الموظف ويُخصم من راتبه.
-    <a href="/admin/shift-expense-categories">إدارة البنود من الأدمن</a>
-  </p>
-  {% if shift_expense_categories %}
-  <form method="post" action="/admin/hotel/shift/expense" class="row" id="hotel-shift-expense-form"
-    style="gap:0.5rem;flex-wrap:wrap;align-items:flex-end">
-    <label>المبلغ *<input name="amount" type="number" step="0.001" min="0.001" required placeholder="0.000" /></label>
-    <label>وسيلة الدفع *
-      <select name="payment_method_id" required>
-        <option value="">— اختر —</option>
-        {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>البند *
-      <select name="category" id="hotel-shift-expense-category" required>
-        <option value="">— اختر البند —</option>
-        {% for key, label in shift_expense_categories %}
-        <option value="{{ key }}">{{ label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label id="hotel-shift-expense-employee-wrap" hidden>الموظف (سلفة) *
-      <select name="employee_id" id="hotel-shift-expense-employee">
-        <option value="">— اختر الموظف —</option>
-        {% for e in shift_expense_employees %}
-        <option value="{{ e.id }}">{{ e.name }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>ملاحظة<input name="note" placeholder="اختياري" /></label>
-    <button class="btn btn-primary" type="submit" style="background:#dc2626;border-color:#b91c1c;font-weight:700">تسجيل المصروف</button>
-  </form>
-  <script>
-  (function () {
-    var advanceKeys = {{ (shift_expense_advance_keys or ['advance']) | tojson }};
-    var cat = document.getElementById("hotel-shift-expense-category");
-    var wrap = document.getElementById("hotel-shift-expense-employee-wrap");
-    var emp = document.getElementById("hotel-shift-expense-employee");
-    function sync() {
-      if (!cat || !wrap || !emp) return;
-      var isAdv = advanceKeys.indexOf(cat.value) >= 0;
-      wrap.hidden = !isAdv;
-      emp.required = isAdv;
-      if (!isAdv) emp.value = "";
-    }
-    if (cat) cat.addEventListener("change", sync);
-    sync();
-  })();
-  </script>
-  {% else %}
-  <p class="muted" style="color:#b91c1c;margin:0">
-    لا بنود مصروف مفعّلة.
-    <a href="/admin/shift-expense-categories">أضف البنود من الإدارة</a>
-    واربط كل بند بحساب مصروف.
-  </p>
-  {% endif %}
-  {% if expenses %}
-  <table style="width:100%;margin-top:0.85rem;font-size:0.88rem">
-    <thead><tr><th>الوقت</th><th>البند</th><th>الوسيلة</th><th>المبلغ</th><th>ملاحظة</th></tr></thead>
-    <tbody>
-    {% for e in expenses %}
-    <tr>
-      <td>{{ pos_format_dt(e.created_at, '%H:%M') }}</td>
-      <td>{{ e.expense_category or '—' }}</td>
-      <td>{% if e.method %}{{ pos_wallet_label(e.method) }}{% else %}—{% endif %}</td>
-      <td style="color:#b91c1c;font-weight:700">− {{ '%.3f'|format(e.amount) }} د.ل</td>
-      <td class="muted">{{ e.notes or e.note or '—' }}</td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p class="muted" style="margin:0.75rem 0 0;font-size:0.86rem">لا مصروفات مسجّلة لهذه الجلسة بعد.</p>
-  {% endif %}
-</div>
+{% include "hotel/_shift_expense_form.html" %}
 {% endif %}
 
 {% if recent %}
@@ -428,6 +397,8 @@
   function recalc() {
     var countedMoney = 0;
     var expectedMoney = 0;
+    var anyCounted = false;
+    var allMoneyCounted = true;
     document.querySelectorAll(".hotel-counted-input").forEach(function (inp) {
       var row = inp.closest("[data-closable]");
       if (!row) return;
@@ -436,14 +407,23 @@
       var isCount = row.getAttribute("data-is-count") === "1";
       var counted = num(inp.value);
       var diffEl = row.querySelector(".hotel-close-diff");
-      if (!diffEl) return;
+      var blindEl = row.querySelector("[data-blind-expected]");
       if (!isCount) expectedMoney += expected;
       if (counted === null) {
-        diffEl.textContent = "—";
-        diffEl.style.color = "";
+        if (!isCount) allMoneyCounted = false;
+        if (diffEl) {
+          diffEl.textContent = "—";
+          diffEl.style.color = "";
+        }
+        if (blindEl) blindEl.textContent = "•••";
         return;
       }
+      anyCounted = true;
+      if (blindEl) {
+        blindEl.textContent = blindEl.getAttribute("data-blind-display") || money(expected);
+      }
       if (!isCount) countedMoney += counted;
+      if (!diffEl) return;
       var diff = counted - expected;
       if (isCount) diffEl.textContent = (diff >= 0 ? "+" : "") + diff.toFixed(0);
       else diffEl.textContent = diff.toFixed(3) + " د.ل";
@@ -451,9 +431,17 @@
     });
     var deficit = Math.max(0, expectedMoney - countedMoney);
     var surplus = Math.max(0, countedMoney - expectedMoney);
+    var elE = document.getElementById("hotel-total-expected");
     var elC = document.getElementById("hotel-total-counted");
     var elD = document.getElementById("hotel-total-deficit");
     var elS = document.getElementById("hotel-total-surplus");
+    if (elE) {
+      if (anyCounted && allMoneyCounted) {
+        elE.innerHTML = money(expectedMoney) + " <small>د.ل</small>";
+      } else {
+        elE.innerHTML = "••• <small>د.ل</small>";
+      }
+    }
     if (elC) elC.innerHTML = money(countedMoney) + " <small>د.ل</small>";
     if (elD) elD.innerHTML = money(deficit) + " <small>د.ل</small>";
     if (elS) elS.innerHTML = money(surplus) + " <small>د.ل</small>";
@@ -491,12 +479,20 @@
       var cashOk = false;
       var bankOk = false;
       var blockedNegative = false;
+      var blockedLogic = false;
+      var expCash = null;
+      var expBank = null;
+      var cntCash = null;
+      var cntBank = null;
       document.querySelectorAll(".hotel-counted-input").forEach(function (inp) {
         var field = inp.getAttribute("data-field") || "";
         var raw = String(inp.value || "").trim();
         var row = inp.closest("[data-closable]");
         var nameEl = row ? row.querySelector(".shift-close-wallet-row__name") : null;
         var label = nameEl ? nameEl.textContent.replace(/\*/g, "").trim() : field;
+        var expected = row ? num(row.getAttribute("data-expected")) : null;
+        if (field === "cash") expCash = expected;
+        if (field === "bank") expBank = expected;
         if (raw === "") {
           missing.push(label);
           inp.style.borderColor = "#dc2626";
@@ -507,9 +503,35 @@
             inp.style.borderColor = "#dc2626";
             alert(
               label + ": المعدود لا يمكن أن يكون سالباً.\n\n"
-              + "إذا كان المتوقع سالباً (جلسة استرداد فقط) أدخل 0 إذا الدرج فارغ."
+              + "أدخل ما في الدرج فعلاً (0 إذا فارغ) — لا تُدخل سالباً."
             );
             inp.focus();
+            return;
+          }
+          if (field === "cash") cntCash = val;
+          if (field === "bank") cntBank = val;
+          // متوقع سالب: منع إدخال |المتوقع| كمعدود (فائض وهمي)
+          if (
+            expected !== null && expected < -0.0005 && val !== null && val > 0.5
+            && Math.abs(val - Math.abs(expected)) <= 0.05
+          ) {
+            blockedLogic = true;
+            inp.style.borderColor = "#dc2626";
+            alert(
+              label + ": لا تُدخل مطلق المتوقع السالب (" + Math.abs(expected).toFixed(3) + ").\n\n"
+              + "هذا يُنتج فائضاً وهمياً ويمنع الإقفال من الخادم أيضاً.\n"
+              + "أدخل ما في الدرج فعلاً (غالباً 0) وراجع الأدمن إن بقي المتوقع سالباً."
+            );
+            inp.focus();
+            return;
+          }
+          if (expected !== null && expected < -0.0005) {
+            blockedLogic = true;
+            inp.style.borderColor = "#dc2626";
+            alert(
+              "الإقفال محظور: متوقع " + label + " سالب (" + expected.toFixed(3) + ").\n"
+              + "راجع أمين الخزينة/الأدمن قبل الإقفال."
+            );
             return;
           }
           inp.style.borderColor = "";
@@ -518,12 +540,64 @@
           if (field === "bank") bankOk = true;
         }
       });
-      if (blockedNegative) return;
+      if (blockedNegative || blockedLogic) return;
       if (missing.length || !cashOk || !bankOk) {
         if (!cashOk) missing.unshift("رصيد الكاش");
         if (!bankOk) missing.unshift("رصيد المصرف");
         alert("يجب إدخال المعدود للكاش والمصرف قبل الإقفال:\n- " + missing.join("\n- "));
         return;
+      }
+      var cashInp = form.querySelector('.hotel-counted-input[data-field="cash"]');
+      var bankInp = form.querySelector('.hotel-counted-input[data-field="bank"]');
+      // خلط كاش/مصرف — رفض قاطع (لا تأكيد فقط)
+      if (
+        cntCash !== null && cntCash > 0.0005
+        && expCash !== null && Math.abs(expCash) < 0.0005
+        && expBank !== null && expBank > 0.0005
+      ) {
+        alert(
+          "رفض الإقفال:\n"
+          + "متوقع الكاش ≈ 0 بينما أدخلت معدود كاش = " + cntCash + "\n"
+          + "ومتوقع المصرف = " + expBank + "\n\n"
+          + "لا تُدخل مبلغ المصرف في خانة الكاش — سيظهر فائض وهمي.\n"
+          + "أدخل معدود الكاش الفعلي (غالباً 0) ومعدود المصرف حسب الإيصالات."
+        );
+        if (cashInp) cashInp.focus();
+        return;
+      }
+      // فرق شاذ — مطابق تقريباً لحد الخادم (افتراضي: أدنى 25، أقصى 150، ~3% من المتوقع)
+      function legLimit(exp) {
+        var absCap = 150;
+        var pct = 0.03;
+        var a = Math.abs(exp || 0);
+        if (a <= 0.0005) return Math.min(absCap, 50);
+        return Math.min(absCap, Math.max(25, a * pct + 25));
+      }
+      function tooFar(exp, cnt) {
+        if (exp === null || cnt === null) return false;
+        return Math.abs(cnt - exp) > legLimit(exp);
+      }
+      if (tooFar(expCash, cntCash) || tooFar(expBank, cntBank)) {
+        alert(
+          "رفض الإقفال: فرق المعدود عن المتوقع أكبر من المسموح.\n\n"
+          + "صحّح العدّ ليطابق الدرج والإيصالات.\n"
+          + "إن كان المتوقع النظامي خاطئاً: راجع الأدمن أو استخدم ↩ مسودة من تقارير الجلسات."
+        );
+        return;
+      }
+      // تأكيد إضافي عند وجود فرق ملحوظ (أقل من حد الرفض)
+      function notable(exp, cnt) {
+        if (exp === null || cnt === null) return false;
+        var d = Math.abs(cnt - exp);
+        return d > 10 && d <= legLimit(exp);
+      }
+      if (notable(expCash, cntCash) || notable(expBank, cntBank)) {
+        var okDiff = confirm(
+          "يوجد فرق بين المعدود والمتوقع.\n\n"
+          + "تأكد مرة أخرى من عدّ الكاش وإيصالات المصرف قبل المتابعة.\n\n"
+          + "متابعة؟"
+        );
+        if (!okDiff) return;
       }
       var dest = form.querySelector('input[name="close_destination"]:checked')
         || form.querySelector('input[name="close_destination"]');

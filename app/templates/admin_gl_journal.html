@@ -26,6 +26,27 @@
 </div>
 {% endif %}
 
+{% if reverse_ok and reverse_msg %}
+<div class="card" style="border-color:#86efac;background:#f0fdf4">
+  <p style="margin:0">{{ reverse_msg }}</p>
+</div>
+{% endif %}
+{% if reverse_err %}
+<div class="card" style="border-color:#fca5a5;background:#fef2f2">
+  <p style="margin:0;color:#991b1b">{{ reverse_err }}</p>
+</div>
+{% endif %}
+
+{% if can_reverse_entries %}
+<div class="card" style="border-color:#fdba74;background:#fff7ed">
+  <p style="margin:0;line-height:1.65;font-size:0.92rem">
+    لديك صلاحية <strong>عكس القيد</strong> (قبض / صرف / تحويل / استرداد).
+    العكس يُنشئ قيداً محاسبياً عكسياً ويُلغي الأثر التشغيلي عندما يكون معروفاً للنظام.
+    يمكن منح هذه الصلاحية لأمين الخزينة من <a href="/admin/roles">إدارة الأدوار</a>.
+  </p>
+</div>
+{% endif %}
+
 <div class="card" style="border-color:#bae6fd;background:#f0f9ff">
   <p style="margin:0;line-height:1.65;font-size:0.92rem">
     القيود هنا هي <strong>المصدر المحاسبي</strong> لتقارير
@@ -63,8 +84,11 @@
 {{ gl_export_format_help() }}
 {% for e in entries %}
 <div class="card" style="margin-bottom:0.75rem">
-  <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap">
-    <strong>#{{ e.id }} — {{ e.description_ar }}</strong>
+  <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:flex-start">
+    <div>
+      <strong>#{{ e.id }} — {{ e.description_ar }}</strong>
+      {% if e.category_ar %}<span class="muted" style="margin-inline-start:0.35rem;font-size:0.82rem">({{ e.category_ar }})</span>{% endif %}
+    </div>
     <span class="muted" style="font-size:0.85rem" dir="ltr">
       {% if e.created_at %}{{ pos_format_dt(e.created_at, '%Y-%m-%d %H:%M:%S') }}{% else %}{{ e.entry_date }}{% endif %}
       · {{ e.source_type }} #{{ e.source_id }} · {{ e.post_mode }}{% if e.status.value == 'REVERSED' %} · <span style="color:#b45309">معكوس</span>{% endif %}
@@ -88,6 +112,17 @@
       {% endfor %}
     </tbody>
   </table>
+  {% if e.can_reverse %}
+  <form method="post" action="/admin/gl/journal/{{ e.id }}/reverse" style="margin-top:0.65rem;display:flex;gap:0.5rem;flex-wrap:wrap;align-items:flex-end"
+        onsubmit="return confirm('عكس هذا القيد؟ سيُلغى أثره المحاسبي{% if e.category_ar %} ({{ e.category_ar }}){% endif %} وقد يُلغى الأثر التشغيلي المرتبط.');">
+    {% include "_csrf_field.html" %}
+    <label style="display:flex;flex-direction:column;gap:0.15rem;font-size:0.82rem;flex:1;min-width:180px">
+      سبب العكس
+      <input name="reason" required maxlength="200" placeholder="مثال: استرداد خاطئ / قيد مكرر" />
+    </label>
+    <button class="btn" type="submit" style="border-color:#f59e0b;background:#fff7ed;color:#9a3412">↩ عكس القيد</button>
+  </form>
+  {% endif %}
 </div>
 {% endfor %}
 

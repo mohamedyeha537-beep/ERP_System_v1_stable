@@ -26,7 +26,11 @@ from modules.payments.models import (
     PURCHASE_CUSTODY_PM_NAMES,
     LEGACY_OWNER_CAPITAL_PM_NAME,
     LEGACY_OWNER_DRAW_PM_NAME,
+    LEGACY_OWNER_EQUITY_PM_NAME,
+    OWNER_EQUITY_BANK_PM_NAME,
+    OWNER_EQUITY_CASH_PM_NAME,
     OWNER_EQUITY_PM_NAME,
+    OWNER_EQUITY_PM_NAMES,
     SUPPLIER_CREDIT_PM_NAME,
     PaymentMethod,
     PaymentMethodDomain,
@@ -45,6 +49,24 @@ from modules.sales.models import Sale, SaleStatus
 
 class PaymentsError(Exception):
     pass
+
+
+TRANSFER_STATUS_POSTED = "POSTED"
+TRANSFER_STATUS_DRAFT = "DRAFT"
+TRANSFER_STATUS_VOIDED = "VOIDED"
+
+
+def transfer_counts_in_balance(status: str | None) -> bool:
+    st = (status or TRANSFER_STATUS_POSTED).strip().upper()
+    return st in ("", TRANSFER_STATUS_POSTED)
+
+
+def _posted_transfers_filter():
+    return or_(
+        PaymentTransfer.status.is_(None),
+        PaymentTransfer.status == "",
+        PaymentTransfer.status == TRANSFER_STATUS_POSTED,
+    )
 
 
 def _domain_value(value) -> str:
@@ -128,11 +150,38 @@ def _normalize_mixed_lines(
     return out
 
 
+def ensure_operational_wallets_domain_split(db: Session) -> int:
+    """يرقّي محافظ الكاش/المصرف المشتركة التشغيلية إلى مطعم.
+
+    يبقى مشتركاً فقط: مقاصة تسوية الغرف، حساب المالك، ذمم المورد.
+    """
+    from modules.platform.business_domain import cross_domain_bridge_pm_names
+
+    bridge = cross_domain_bridge_pm_names()
+    changed = 0
+    rows = list(db.scalars(select(PaymentMethod)).all())
+    for pm in rows:
+        dom = _domain_value(getattr(pm, "business_domain", None))
+        if dom != PaymentMethodDomain.SHARED.value:
+            continue
+        name = (pm.name_ar or "").strip()
+        if name in bridge:
+            continue
+        if pm.kind not in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
+            continue
+        pm.business_domain = PaymentMethodDomain.RESTAURANT
+        changed += 1
+    if changed:
+        db.flush()
+    return changed
+
+
 def ensure_default_payment_methods(db: Session) -> None:
     """ينشئ أسلوب «كاش» إن لم يوجد أي أسلوب دفع."""
     existing = db.execute(select(PaymentMethod).limit(1)).scalar_one_or_none()
     if existing is not None:
         ensure_supplier_credit_payment_method(db)
+        ensure_operational_wallets_domain_split(db)
         return
     db.add(
         PaymentMethod(
@@ -143,11 +192,13 @@ def ensure_default_payment_methods(db: Session) -> None:
             can_receive=True,
             can_pay=True,
             can_fund=False,
+            business_domain=PaymentMethodDomain.RESTAURANT,
         )
     )
     db.commit()
     ensure_supplier_credit_payment_method(db)
     ensure_owner_equity_payment_method(db)
+    ensure_operational_wallets_domain_split(db)
 
 
 def ensure_hotel_treasury_payment_methods(db: Session) -> dict[str, PaymentMethod]:
@@ -274,64 +325,99 @@ def ensure_supplier_credit_payment_method(db: Session) -> PaymentMethod:
 
 
 def _legacy_owner_equity_names() -> tuple[str, ...]:
-    return (LEGACY_OWNER_DRAW_PM_NAME, LEGACY_OWNER_CAPITAL_PM_NAME)
+    return (
+        LEGACY_OWNER_EQUITY_PM_NAME,
+        LEGACY_OWNER_DRAW_PM_NAME,
+        LEGACY_OWNER_CAPITAL_PM_NAME,
+    )
 
 
-def ensure_owner_equity_payment_method(db: Session) -> PaymentMethod:
-    """حساب نظامي واحد لحركات المالك (إيداعات وسحوبات) — حقوق ملكية وليست إيراداً أو مصروفاً."""
-    unified = db.execute(
-        select(PaymentMethod).where(PaymentMethod.name_ar == OWNER_EQUITY_PM_NAME)
+def _configure_owner_equity_pm(row: PaymentMethod, *, kind: PaymentMethodKind, sort_order: int) -> None:
+    row.kind = kind
+    row.can_receive = False
+    row.can_pay = True
+    row.can_fund = True
+    row.is_system = True
+    row.is_active = True
+    # لا يظهر في بطاقات الخزينة — يبقى في قوائم التحويل فقط
+    row.show_on_dashboard = False
+    row.sort_order = sort_order
+    row.business_domain = PaymentMethodDomain.SHARED
+
+
+def _ensure_owner_equity_wallet(
+    db: Session,
+    *,
+    name_ar: str,
+    kind: PaymentMethodKind,
+    sort_order: int,
+) -> PaymentMethod:
+    row = db.execute(
+        select(PaymentMethod).where(PaymentMethod.name_ar == name_ar)
     ).scalar_one_or_none()
+    if row is None:
+        row = PaymentMethod(name_ar=name_ar)
+        db.add(row)
+        db.flush()
+    _configure_owner_equity_pm(row, kind=kind, sort_order=sort_order)
+    return row
+
+
+def _migrate_legacy_owner_payment_methods(db: Session, cash_owner: PaymentMethod) -> None:
+    legacy_names = set(_legacy_owner_equity_names())
+    legacy_names.add(LEGACY_OWNER_EQUITY_PM_NAME)
     legacy_rows = list(
         db.scalars(
-            select(PaymentMethod).where(
-                PaymentMethod.name_ar.in_(_legacy_owner_equity_names())
-            )
+            select(PaymentMethod).where(PaymentMethod.name_ar.in_(legacy_names))
         ).all()
     )
-    if unified is None:
-        if legacy_rows:
-            unified = legacy_rows[0]
-            unified.name_ar = OWNER_EQUITY_PM_NAME
-        else:
-            unified = PaymentMethod(
-                name_ar=OWNER_EQUITY_PM_NAME,
-                kind=PaymentMethodKind.OTHER,
-                is_active=True,
-                sort_order=15,
-                can_receive=False,
-                can_pay=True,
-                can_fund=True,
-                is_system=True,
-            )
-            db.add(unified)
-            db.flush()
-    unified.can_receive = False
-    unified.can_pay = True
-    unified.can_fund = True
-    unified.is_system = True
-    unified.is_active = True
-    unified.show_on_dashboard = False
-    unified.sort_order = 15
     for leg in legacy_rows:
-        if leg.id == unified.id:
+        if leg.id == cash_owner.id or leg.name_ar in {
+            OWNER_EQUITY_CASH_PM_NAME,
+            OWNER_EQUITY_BANK_PM_NAME,
+        }:
             continue
         db.execute(
             update(PaymentTransfer)
             .where(PaymentTransfer.to_payment_method_id == leg.id)
-            .values(to_payment_method_id=unified.id)
+            .values(to_payment_method_id=cash_owner.id)
         )
         db.execute(
             update(PaymentTransfer)
             .where(PaymentTransfer.from_payment_method_id == leg.id)
-            .values(from_payment_method_id=unified.id)
+            .values(from_payment_method_id=cash_owner.id)
         )
         try:
             delete_payment_method(db, leg.id, force_legacy=True)
         except PaymentsError:
             leg.is_active = False
     db.flush()
-    return unified
+
+
+def ensure_owner_equity_payment_methods(db: Session) -> dict[str, PaymentMethod]:
+    """حسابا المالك (كاش ومصرف) لإيداعات وسحوبات حقوق الملكية."""
+    cash = _ensure_owner_equity_wallet(
+        db,
+        name_ar=OWNER_EQUITY_CASH_PM_NAME,
+        kind=PaymentMethodKind.CASH,
+        sort_order=12,
+    )
+    bank = _ensure_owner_equity_wallet(
+        db,
+        name_ar=OWNER_EQUITY_BANK_PM_NAME,
+        kind=PaymentMethodKind.BANK,
+        sort_order=13,
+    )
+    _migrate_legacy_owner_payment_methods(db, cash)
+    from modules.gl.seed import ensure_owner_equity_gl_accounts
+
+    ensure_owner_equity_gl_accounts(db)
+    return {"CASH": cash, "BANK": bank}
+
+
+def ensure_owner_equity_payment_method(db: Session) -> PaymentMethod:
+    """توافق مع الكود القديم — يعيد حساب المالك كاش."""
+    return ensure_owner_equity_payment_methods(db)["CASH"]
 
 
 def is_supplier_credit_payment_method(pm: PaymentMethod | None) -> bool:
@@ -341,9 +427,7 @@ def is_supplier_credit_payment_method(pm: PaymentMethod | None) -> bool:
 def is_owner_equity_payment_method(pm: PaymentMethod | None) -> bool:
     if pm is None:
         return False
-    if pm.name_ar == OWNER_EQUITY_PM_NAME:
-        return True
-    return pm.name_ar in _legacy_owner_equity_names()
+    return pm.name_ar in OWNER_EQUITY_PM_NAMES
 
 
 def _is_equity_system_payment_method(pm: PaymentMethod | None) -> bool:
@@ -566,6 +650,22 @@ def list_hotel_settle_payment_methods(
     return rows
 
 
+def list_hotel_reception_collection_methods(
+    db: Session,
+    *,
+    only_active: bool = True,
+    user=None,
+) -> list[PaymentMethod]:
+    """محافظ تحصيل الاستقبال فقط (كاش + مصرف) — لنماذج الحجز والقبض من النزيل."""
+    recv = ensure_hotel_reception_payment_methods(db)
+    rows = [recv["CASH"], recv["BANK"]]
+    if only_active:
+        rows = [m for m in rows if m.is_active]
+    from modules.authz.pos_wallet_access import filter_payment_methods_for_user
+
+    return filter_payment_methods_for_user(rows, user)
+
+
 def assert_hotel_payment_method(
     db: Session,
     payment_method_id: int | None,
@@ -573,20 +673,30 @@ def assert_hotel_payment_method(
     allow_restaurant: bool | None = None,
     user=None,
 ) -> PaymentMethod:
+    """التحقق من وسيلة الدفع الفندقية.
+
+    allow_restaurant=False (قبض حجز/استقبال): استقبال كاش أو مصرف فقط — حتى للأدمن.
+    allow_restaurant=True/None مع صلاحية الخزينة: يُسمح أيضاً بخزائن المطعم للتسوية.
+    """
     if allow_restaurant is None:
         allow_restaurant = bool(
             user and user_may_receive_hotel_to_restaurant_treasury(user)
         )
     ensure_hotel_treasury_payment_methods(db)
+    ensure_hotel_reception_payment_methods(db)
     pm = db.get(PaymentMethod, payment_method_id) if payment_method_id else None
+    if not allow_restaurant:
+        if pm is None or not is_hotel_reception_payment_method(pm) or not pm.is_active:
+            raise PaymentsError("اختر محفظة استقبال الفندق كاش أو مصرف.")
+        return pm
     if pm is None or not _hotel_settle_wallet_allowed(
-        pm, include_restaurant=bool(allow_restaurant)
+        pm, include_restaurant=True
     ):
         raise PaymentsError(
             "اختر محفظة استقبال الفندق (كاش/مصرف)، أو خزينة مطعم (متاحة للأدمن وأمين الخزينة)."
-            if allow_restaurant
-            else "اختر محفظة استقبال الفندق كاش أو مصرف."
         )
+    if payment_method_is_strict_domain(pm, PaymentMethodDomain.HOTEL) and not is_hotel_reception_payment_method(pm):
+        raise PaymentsError("اختر محفظة استقبال الفندق كاش أو مصرف.")
     return pm
 
 
@@ -676,10 +786,45 @@ def list_payment_methods_hotel_treasury_for_pay(
 
 
 def is_purchase_custody_payment_method(pm: PaymentMethod) -> bool:
-    return pm.name_ar in PURCHASE_CUSTODY_PM_NAMES and pm.kind in (
-        PaymentMethodKind.CASH,
-        PaymentMethodKind.BANK,
+    if pm.kind not in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
+        return False
+    name = (pm.name_ar or "").strip()
+    if name in PURCHASE_CUSTODY_PM_NAMES:
+        return True
+    # توافق أسماء بفواصل مختلفة (−/-/—) أو بدون لاحقة كاش/مصرف أو لاحقة رقمية («- 2»)
+    norm = (
+        name.replace("—", "-")
+        .replace("–", "-")
+        .replace("ـ", "-")
+        .replace("  ", " ")
+        .strip()
     )
+    aliases = {
+        "عهدة مشتريات - مطعم",
+        "عهدة مشتريات - مطعم - كاش",
+        "عهدة مشتريات - مطعم - مصرف",
+        "عهدة مشتريات - فندق",
+        "عهدة مشتريات - فندق - كاش",
+        "عهدة مشتريات - فندق - مصرف",
+    }
+    if norm in aliases:
+        return True
+    # نسخ مكررة بأسماء مثل «عهدة مشتريات - مطعم - 2»
+    if norm.startswith("عهدة مشتريات - مطعم") or norm.startswith("عهدة مشتريات - فندق"):
+        return True
+    if norm.startswith("عهدة مشتريات"):
+        return True
+    # ربط عبر كود حساب GL (1130…) إن وُجد
+    code = ""
+    try:
+        acc = getattr(pm, "gl_account", None)
+        if acc is not None:
+            code = (getattr(acc, "code", None) or "").strip()
+    except Exception:  # noqa: BLE001
+        code = ""
+    if code.startswith("113"):
+        return True
+    return False
 
 
 def ensure_purchase_custody_payment_method(
@@ -851,15 +996,8 @@ def list_payment_methods_for_purchase_term(
 
 
 def assert_main_treasury_or_supplier_credit(db: Session, payment_method_id: int) -> PaymentMethod:
-    """يتحقق أن الدفع من الخزينة الرئيسية أو ذمم المورد (آجل)."""
-    from modules.payments.shift_handoff_service import is_main_treasury_payment_method
-
-    pm = db.get(PaymentMethod, payment_method_id)
-    if pm is None or not pm.is_active:
-        raise PaymentsError("أسلوب الدفع غير صالح.")
-    if is_supplier_credit_payment_method(pm) or is_main_treasury_payment_method(pm):
-        return pm
-    raise PaymentsError("فواتير الشراء تُسدَّد من الخزينة الرئيسية (كاش أو مصرف) أو آجل للمورد.")
+    """توافق قديم — نفس قواعد فاتورة الشراء (خزينة/عهدة/آجل)."""
+    return assert_purchase_term_payment_method(db, payment_method_id)
 
 
 def assert_main_treasury_payment_method(db: Session, payment_method_id: int) -> PaymentMethod:
@@ -893,12 +1031,13 @@ def list_clerk_transfer_source_methods(
     *,
     only_active: bool = True,
 ) -> list[PaymentMethod]:
-    """أمين الخزينة يحوّل فقط من خزينة مجاله: مطعم كاش/مصرف أو فندق كاش/مصرف."""
+    """مصدر التحويل لأمين الخزينة: حسب وضع العمل (أو ما خصّصه الأدمن ضمن نفس الوضع)."""
     from modules.authz.capability import is_treasury_clerk_user
     from modules.payments.shift_handoff_service import is_main_treasury_payment_method
     from modules.platform.business_domain import (
         BusinessDomain,
         is_system_admin,
+        payment_method_visible_for_domain,
         resolve_finance_domain,
     )
 
@@ -906,52 +1045,113 @@ def list_clerk_transfer_source_methods(
     if is_system_admin(user):
         return rows
     from modules.authz.pos_wallet_access import (
-        apply_custom_transfer_filter,
+        filter_methods_by_user_transfer_access,
         user_custom_transfer_ids,
     )
 
+    is_clerk = is_treasury_clerk_user(user)
     custom_send = user_custom_transfer_ids(db, user, direction="send")
     if custom_send is not None:
-        return apply_custom_transfer_filter(rows, custom_send)
-    if not is_treasury_clerk_user(user):
+        rows = filter_methods_by_user_transfer_access(
+            db, user, rows, direction="send"
+        )
+    elif is_clerk:
+        domain = resolve_finance_domain(user, session)
+        if domain == BusinessDomain.HOTEL:
+            ensure_hotel_treasury_payment_methods(db)
+            rows = [m for m in rows if is_hotel_treasury_payment_method(m)]
+        else:
+            rows = [m for m in rows if is_main_treasury_payment_method(m)]
+    else:
         return rows
-    domain = resolve_finance_domain(user, session)
-    if domain == BusinessDomain.HOTEL:
-        return [m for m in rows if is_hotel_treasury_payment_method(m)]
-    return [m for m in rows if is_main_treasury_payment_method(m)]
+
+    if is_clerk:
+        domain = resolve_finance_domain(user, session)
+        if domain is not None:
+            rows = [
+                m
+                for m in rows
+                if payment_method_visible_for_domain(
+                    getattr(m, "business_domain", None),
+                    filter_domain=domain,
+                    pm_name=getattr(m, "name_ar", None),
+                )
+            ]
+    return rows
 
 
 def list_clerk_transfer_target_methods(
     db: Session,
     user,
+    session: dict | None = None,
     *,
     only_active: bool = True,
 ) -> list[PaymentMethod]:
-    """وجهة التحويل: كل حسابات الاستلام، أو ما خصّصه الأدمن للموظف."""
-    from modules.platform.business_domain import is_system_admin
+    """وجهة التحويل حسب وضع العمل وتخصيص الأدمن لكل وضع (فندق/مطعم)."""
+    from modules.authz.capability import is_treasury_clerk_user
+    from modules.platform.business_domain import (
+        BusinessDomain,
+        is_system_admin,
+        resolve_finance_domain,
+    )
 
     rows = list_payment_methods_transfer_targets(db, only_active=only_active)
     if is_system_admin(user):
         return rows
+
     from modules.authz.pos_wallet_access import (
         apply_custom_transfer_filter,
+        default_clerk_receive_method_ids,
         user_custom_transfer_ids,
     )
 
-    custom_recv = user_custom_transfer_ids(db, user, direction="receive")
-    return apply_custom_transfer_filter(rows, custom_recv)
+    domain = resolve_finance_domain(user, session)
+    mode_key = None
+    if domain == BusinessDomain.HOTEL:
+        mode_key = "hotel"
+    elif domain == BusinessDomain.RESTAURANT:
+        mode_key = "restaurant"
+
+    custom_recv = user_custom_transfer_ids(
+        db, user, direction="receive", domain=mode_key
+    )
+    if custom_recv is not None:
+        # تخصيص الأدمن: لا نفرض نفس المجال — الهدف قد يكون المجال المقابل
+        return apply_custom_transfer_filter(rows, custom_recv)
+
+    if is_treasury_clerk_user(user):
+        # افتراضي: خزائن نفس المجال فقط (تسوية الوجبات عبر شاشات الغرف)
+        allowed = default_clerk_receive_method_ids(db, domain=mode_key)
+        return apply_custom_transfer_filter(rows, allowed)
+
+    return rows
 
 
 def list_payment_methods_for_dashboard(
     db: Session, *, only_active: bool = True, domain=None
 ) -> list[PaymentMethod]:
-    """حسابات كاش/مصرف المعروضة في لوحة الخزينة."""
-    return [
+    """حسابات كاش/مصرف المعروضة في لوحة الخزينة.
+
+    يشمل محافظ قبض كاشير المطعم حتى لو أُخفيت سابقاً عند تفعيل GL.
+    """
+    from modules.payments.shift_handoff_service import (
+        ensure_cashier_collection_wallets_on_dashboard,
+        is_pos_cashier_collection_wallet,
+    )
+
+    ensure_cashier_collection_wallets_on_dashboard(db)
+    rows = [
         m
         for m in list_payment_methods(db, only_active=only_active, domain=domain)
-        if m.show_on_dashboard
-        and m.kind in (PaymentMethodKind.CASH, PaymentMethodKind.BANK)
+        if m.kind in (PaymentMethodKind.CASH, PaymentMethodKind.BANK)
+        and (m.show_on_dashboard or is_pos_cashier_collection_wallet(m))
     ]
+
+    def _rank(m: PaymentMethod) -> tuple:
+        cashier = 0 if is_pos_cashier_collection_wallet(m) else 1
+        return (cashier, m.sort_order, int(m.id))
+
+    return sorted(rows, key=_rank)
 
 
 def list_payment_methods_transfer_targets(
@@ -986,6 +1186,27 @@ def payment_method_balances_map(db: Session) -> dict[int, Decimal]:
 
 def method_current_balance(db: Session, payment_method_id: int) -> Decimal:
     return payment_method_balances_map(db).get(payment_method_id, Decimal("0"))
+
+
+def assert_pay_wallet_sufficient_funds(
+    db: Session,
+    pm: PaymentMethod | None,
+    amount: Decimal,
+) -> None:
+    """يمنع السالب في كل المحافظ ما عدا حساب المالك (يُسمح له بالسالب)."""
+    if pm is None:
+        raise PaymentsError("محفظة الصرف غير صالحة.")
+    if is_owner_equity_payment_method(pm):
+        return
+    amt = Decimal(str(amount or 0)).quantize(Decimal("0.001"))
+    if amt <= 0:
+        return
+    bal = method_current_balance(db, int(pm.id))
+    if amt > bal + Decimal("0.0005"):
+        raise PaymentsError(
+            f"رصيد «{pm.name_ar}» ({bal} د.ل) لا يكفي للمبلغ ({amt} د.ل). "
+            "اختر خزينة برصيد كافٍ، أو حساب المالك إن لزم."
+        )
 
 
 def sum_purchase_payments(db: Session, purchase_id: int) -> Decimal:
@@ -1067,10 +1288,14 @@ def record_purchase_payment(
             db,
             source_type="purchase_payment",
             source_id=pp.id,
-            movement_label=f"سداد فاتورة شراء #{purchase_id}",
+            movement_label=(
+                f"استرداد محفظة عميل — سند #{purchase_id}"
+                if (getattr(p, "expense_category", None) or "").startswith("استرداد محفظة")
+                else f"سداد فاتورة شراء #{purchase_id}"
+            ),
             amount=pp.amount,
             from_method=pm.name_ar,
-            to_method="مورد",
+            to_method=(getattr(p, "supplier", None) or "").strip() or "مستلم",
             user_id=user_id,
         )
     except Exception:  # noqa: BLE001
@@ -1102,6 +1327,7 @@ def list_payment_methods(
         if payment_method_visible_for_domain(
             getattr(m, "business_domain", PaymentMethodDomain.SHARED),
             filter_domain=filter_domain,
+            pm_name=getattr(m, "name_ar", None),
         )
     ]
 
@@ -1399,6 +1625,30 @@ def sum_sale_payments(db: Session, sale_id: int) -> Decimal:
     return Decimal(str(total or 0)).quantize(Decimal("0.001"))
 
 
+def list_payment_methods_for_sale_correction(
+    db: Session, *, only_active: bool = True, user=None
+) -> list[PaymentMethod]:
+    """محافظ قبض نقطة البيع فقط (كاش/مصرف) — لتصحيح وسيلة الدفع على فاتورة."""
+    from modules.payments.shift_handoff_service import list_cashier_wallet_methods
+
+    out: list[PaymentMethod] = []
+    seen: set[int] = set()
+    for kind in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
+        for m in list_cashier_wallet_methods(
+            db, kind, only_active=only_active, user=user
+        ):
+            # تصحيح يتطلب قبض + تحويل وارد (can_fund) أو نفعّله للمحفظة
+            if not m.can_fund:
+                m.can_fund = True
+            if int(m.id) in seen:
+                continue
+            seen.add(int(m.id))
+            out.append(m)
+    if out:
+        db.flush()
+    return out
+
+
 def correct_sale_payment_method(
     db: Session,
     sale_id: int,
@@ -1406,7 +1656,7 @@ def correct_sale_payment_method(
     *,
     user_id: int | None,
 ) -> SalePayment:
-    """تصحيح وسيلة دفع فاتورة مغلقة — نقل المبلغ بين الخزائن."""
+    """تصحيح وسيلة دفع فاتورة مغلقة — نقل المبلغ بين محافظ قبض الكاشير (كاش↔مصرف)."""
     from modules.sales.models import Sale, SaleStatus
 
     sale = db.get(Sale, sale_id)
@@ -1427,13 +1677,26 @@ def correct_sale_payment_method(
         raise PaymentsError("وسيلة الدفع الجديدة مطابقة للحالية.")
     new_pm = db.get(PaymentMethod, new_payment_method_id)
     old_pm = db.get(PaymentMethod, old_id)
-    if new_pm is None or not new_pm.is_active or not new_pm.can_receive:
-        raise PaymentsError("وسيلة الدفع الجديدة غير صالحة للقبض.")
+    if new_pm is None or not new_pm.is_active:
+        raise PaymentsError("وسيلة الدفع الجديدة غير صالحة.")
+    if not new_pm.can_receive:
+        raise PaymentsError(
+            f"«{new_pm.name_ar}» ليست محفظة قبض — اختر كاش أو مصرف الكاشير."
+        )
+    if not is_treasury_wallet_method(new_pm):
+        raise PaymentsError("اختر محفظة كاش أو مصرف فقط.")
     if old_pm is None:
         raise PaymentsError("وسيلة الدفع الحالية غير موجودة.")
     amount = Decimal(str(sp.amount or 0)).quantize(Decimal("0.001"))
     if amount <= 0:
         raise PaymentsError("مبلغ الدفع غير صالح.")
+    # توا وغيرها قد تُنشأ بلا can_fund فتفشل التحويلات الواردة
+    if not new_pm.can_fund:
+        new_pm.can_fund = True
+        db.flush()
+    if not old_pm.can_pay:
+        old_pm.can_pay = True
+        db.flush()
     record_manual_transfer(
         db,
         from_payment_method_id=old_id,
@@ -1571,6 +1834,7 @@ def record_manual_transfer(
     if transfer_type not in (
         PaymentTransferType.OWNER_CAPITAL,
         PaymentTransferType.SHIFT_HANDOFF,
+        PaymentTransferType.SALE_PAYMENT_CORRECTION,
     ):
         bal = method_current_balance(db, from_payment_method_id)
         if amount > bal:
@@ -1584,6 +1848,7 @@ def record_manual_transfer(
         to_payment_method_id=to_payment_method_id,
         amount=amount.quantize(Decimal("0.001")),
         note=compose_transfer_note_with_bank_ref(note, bank_ref),
+        status=TRANSFER_STATUS_POSTED,
         created_by_id=user_id,
     )
     db.add(tf)
@@ -1616,9 +1881,19 @@ def record_owner_draw(
     amount: Decimal,
     user_id: int | None,
     note: str | None = None,
+    to_owner_payment_method_id: int | None = None,
 ) -> PaymentTransfer:
     """سحب صاحب المشروع — محاسبياً: تخفيض حقوق الملكية وليس مصروفاً تشغيلياً."""
-    owner = ensure_owner_equity_payment_method(db)
+    owners = ensure_owner_equity_payment_methods(db)
+    owner = owners["CASH"]
+    if to_owner_payment_method_id is not None:
+        candidate = db.get(PaymentMethod, to_owner_payment_method_id)
+        if candidate is None or not is_owner_equity_payment_method(candidate):
+            raise PaymentsError("حساب المالك الوجهة غير صالح.")
+        if candidate.name_ar in _legacy_owner_equity_names():
+            owner = owners["CASH"]
+        else:
+            owner = candidate
     return record_manual_transfer(
         db,
         from_payment_method_id=from_payment_method_id,
@@ -1637,9 +1912,18 @@ def record_owner_capital(
     amount: Decimal,
     user_id: int | None,
     note: str | None = None,
+    from_owner_payment_method_id: int | None = None,
+    bank_ref: str | None = None,
 ) -> PaymentTransfer:
     """إيداع رأس مال من المالك — محاسبياً: زيادة حقوق الملكية وليس إيراداً."""
-    capital = ensure_owner_equity_payment_method(db)
+    owners = ensure_owner_equity_payment_methods(db)
+    capital = owners["CASH"]
+    if from_owner_payment_method_id is not None:
+        candidate = db.get(PaymentMethod, from_owner_payment_method_id)
+        if candidate is None or not is_owner_equity_payment_method(candidate):
+            raise PaymentsError("حساب المالك المصدر غير صالح.")
+        if candidate.name_ar not in _legacy_owner_equity_names():
+            capital = candidate
     to_pm = db.get(PaymentMethod, to_payment_method_id)
     if to_pm is None or not to_pm.is_active:
         raise PaymentsError("حساب الوجهة غير صالح.")
@@ -1658,6 +1942,7 @@ def record_owner_capital(
         user_id=user_id,
         note=(note or "").strip() or "إيداع رأس مال من المالك",
         transfer_type=PaymentTransferType.OWNER_CAPITAL,
+        bank_ref=bank_ref,
     )
 
 
@@ -1749,6 +2034,71 @@ def record_accrual_expense(
     return p
 
 
+def _record_named_employee_advance(
+    db: Session,
+    *,
+    payment_method_id: int,
+    amount: Decimal,
+    expense_category: str | None,
+    supplier: str | None,
+    note: str | None,
+    user_id: int | None,
+    created_at: datetime | None,
+    supplier_invoice_ref: str | None,
+    invoice_image_filename: str | None,
+    pos_shift_id: int | None,
+    hotel_shift_id: int | None,
+    allow_any_pay_wallet: bool,
+    business_domain: str,
+) -> Purchase | None:
+    """سلفة مكتوبة بالاسم: تُرفض إن لم تطابق موظفاً، وتُربط براتبه إن طابقت."""
+    from modules.hr.advance_guard import (
+        AMBIGUOUS_EMPLOYEE_ADVANCE,
+        UNKNOWN_EMPLOYEE_ADVANCE,
+        AdvanceNameAmbiguous,
+        active_employee_id_for_advance,
+        looks_like_employee_advance,
+    )
+
+    if not looks_like_employee_advance(expense_category, supplier, note):
+        return None
+    try:
+        employee_id = active_employee_id_for_advance(db, supplier, note)
+    except AdvanceNameAmbiguous as exc:
+        raise PaymentsError(AMBIGUOUS_EMPLOYEE_ADVANCE) from exc
+    if employee_id is None:
+        raise PaymentsError(UNKNOWN_EMPLOYEE_ADVANCE)
+    from modules.hr.service import HRError, grant_advance
+
+    try:
+        advance = grant_advance(
+            db,
+            employee_id=employee_id,
+            amount=amount,
+            payment_method_id=payment_method_id,
+            record_as_expense=True,
+            when=created_at,
+            notes=(note or "").strip() or None,
+            given_by_id=user_id,
+            pos_shift_id=pos_shift_id,
+            hotel_shift_id=hotel_shift_id,
+            business_domain=business_domain,
+            allow_any_pay_wallet=allow_any_pay_wallet,
+        )
+    except HRError as exc:
+        raise PaymentsError(str(exc)) from exc
+    linked = db.get(Purchase, advance.purchase_id) if advance.purchase_id else None
+    if linked is None:
+        raise PaymentsError("تعذّر ربط السلفة بقيد الصرف.")
+    if supplier_invoice_ref:
+        linked.supplier_invoice_ref = supplier_invoice_ref
+    image = (invoice_image_filename or "").strip() or None
+    if image:
+        linked.invoice_image_filename = image
+    db.flush()
+    return linked
+
+
 def record_expense(
     db: Session,
     *,
@@ -1762,9 +2112,11 @@ def record_expense(
     supplier_invoice_ref: str | None = None,
     invoice_image_filename: str | None = None,
     pos_shift_id: int | None = None,
+    hotel_shift_id: int | None = None,
     allow_any_pay_wallet: bool = False,
     business_domain: str | PaymentMethodDomain | None = None,
     filter_domain=None,
+    for_salary_advance: bool = False,
 ) -> Purchase:
     """مصروف عام (إيجار/راتب/فاتورة) — لا يضاف للمخزون."""
     pm = db.get(PaymentMethod, payment_method_id)
@@ -1774,6 +2126,7 @@ def record_expense(
         raise PaymentsError(f"الحساب «{pm.name_ar}» غير مسموح بالصرف.")
     if amount <= 0:
         raise PaymentsError("المبلغ يجب أن يكون أكبر من صفر.")
+    assert_pay_wallet_sufficient_funds(db, pm, amount)
     ref = (supplier_invoice_ref or "").strip() or None
     from modules.platform.business_domain import resolve_record_business_domain
 
@@ -1785,6 +2138,25 @@ def record_expense(
         dom = PaymentMethodDomain(dom_raw)
     except ValueError:
         dom = PaymentMethodDomain.RESTAURANT
+    if not for_salary_advance:
+        linked = _record_named_employee_advance(
+            db,
+            payment_method_id=payment_method_id,
+            amount=amount,
+            expense_category=expense_category,
+            supplier=supplier,
+            note=note,
+            user_id=user_id,
+            created_at=created_at,
+            supplier_invoice_ref=ref,
+            invoice_image_filename=invoice_image_filename,
+            pos_shift_id=pos_shift_id,
+            hotel_shift_id=hotel_shift_id,
+            allow_any_pay_wallet=allow_any_pay_wallet,
+            business_domain=dom.value,
+        )
+        if linked is not None:
+            return linked
     p = Purchase(
         payment_method_id=payment_method_id,
         kind=PurchaseKind.EXPENSE,
@@ -1796,6 +2168,7 @@ def record_expense(
         note=(note or "").strip() or None,
         created_by_id=user_id,
         pos_shift_id=pos_shift_id,
+        hotel_shift_id=int(hotel_shift_id) if hotel_shift_id else None,
         business_domain=dom,
     )
     if created_at is not None:
@@ -1982,6 +2355,7 @@ def record_inventory_purchase(
     business_domain: str | PaymentMethodDomain | None = None,
     filter_domain=None,
     purchase_custody_only: bool = False,
+    po_id: int | None = None,
 ) -> Purchase:
     """فاتورة شراء موحّدة — بنود مخزون و/أو أصول ثابتة و/أو استهلاكات في فاتورة واحدة."""
     from modules.catalog.models import Product, ProductKind
@@ -2132,6 +2506,43 @@ def record_inventory_purchase(
         raise PaymentsError("إجمالي الفاتورة يجب أن يكون أكبر من صفر.")
 
     ref = (supplier_invoice_ref or "").strip() or None
+    from modules.payments.purchase_integrity import (
+        assert_invoice_image_required,
+        assert_po_required_for_stock,
+        assert_unique_supplier_invoice_ref,
+        detect_unit_cost_jumps,
+    )
+
+    assert_po_required_for_stock(
+        db, has_product_lines=bool(product_lines), po_id=po_id
+    )
+    assert_unique_supplier_invoice_ref(
+        db,
+        supplier=(supplier or "").strip() or None,
+        supplier_invoice_ref=ref,
+    )
+    # استلام أمر شراء يُغطّى بفصل المهام وسقف الكمية — الصورة تُلزم للفواتير الحرة
+    if po_id is None:
+        assert_invoice_image_required(
+            db,
+            amount=total,
+            invoice_image_filename=invoice_image_filename,
+        )
+
+    cost_jump_warnings = detect_unit_cost_jumps(
+        db,
+        lines=[
+            (int(ln.product_id), ln.unit_cost)
+            for ln in cleaned
+            if ln.product_id is not None
+            and (ln.kind or "").strip().upper() == PurchaseLineKind.PRODUCT.value
+        ],
+    )
+    note_txt = (note or "").strip() or None
+    if cost_jump_warnings:
+        jump_block = "تنبيه تكلفة: " + " | ".join(cost_jump_warnings)
+        note_txt = f"{note_txt}\n{jump_block}" if note_txt else jump_block
+
     from modules.platform.business_domain import resolve_record_business_domain
 
     explicit = business_domain.value if hasattr(business_domain, "value") else business_domain
@@ -2150,10 +2561,11 @@ def record_inventory_purchase(
         invoice_image_filename=(invoice_image_filename or "").strip() or None,
         payment_proof_image_filename=(payment_proof_image_filename or "").strip()
         or None,
-        note=(note or "").strip() or None,
+        note=note_txt,
         created_by_id=user_id,
         warehouse_id=wid,
         business_domain=dom,
+        po_id=int(po_id) if po_id is not None else None,
     )
     if created_at is not None:
         p.created_at = created_at
@@ -2274,17 +2686,32 @@ def record_inventory_purchase(
     return p
 
 
-def delete_purchase(db: Session, purchase_id: int) -> None:
-    """يحذف عملية صرف. لو كانت INVENTORY: نخصم الكميات من المخزون مرة أخرى."""
+def delete_purchase(
+    db: Session,
+    purchase_id: int,
+    *,
+    reverse_stock: bool = True,
+    user_id: int | None = None,
+    allow_keep_stock: bool = False,
+) -> None:
+    """يحذف عملية صرف.
+
+    الافتراضي: عكس المخزون مع تسجيل المستخدم.
+    ``reverse_stock=False`` مسموح فقط عند ``allow_keep_stock=True`` (أدمن نظام).
+    """
     from modules.catalog.uploads import delete_stored_relative_file
 
     p = db.get(Purchase, purchase_id)
     if p is None:
         return
+    if p.kind == PurchaseKind.INVENTORY and not reverse_stock and not allow_keep_stock:
+        raise ValueError(
+            "لا يمكن حذف فاتورة المخزون مع إبقاء الرصيد إلا بصلاحية أدمن النظام."
+        )
     static_root = Path(__file__).resolve().parents[2] / "app" / "static"
     delete_stored_relative_file(static_root, p.invoice_image_filename)
     delete_stored_relative_file(static_root, p.payment_proof_image_filename)
-    if p.kind == PurchaseKind.INVENTORY:
+    if p.kind == PurchaseKind.INVENTORY and reverse_stock:
         wid = p.warehouse_id
         from modules.inventory.lots import void_lots_for_purchase
         from modules.inventory.service import get_main_warehouse
@@ -2302,9 +2729,10 @@ def delete_purchase(db: Session, purchase_id: int) -> None:
                     product_id=ln.product_id,
                     quantity_delta=-ln.quantity,
                     movement_type=StockMovementType.ADJUSTMENT,
-                    user_id=None,
+                    user_id=user_id,
                     warehouse_id=wid,
                     note=f"إلغاء شراء فاتورة #{p.id}",
+                    reason_label="حذف فاتورة شراء",
                 )
     kind = p.kind
     pid = p.id
@@ -2388,6 +2816,7 @@ def wallet_breakdown(
             PaymentTransfer.to_payment_method_id,
             func.coalesce(func.sum(PaymentTransfer.amount), 0),
         )
+        .where(_posted_transfers_filter())
         .group_by(PaymentTransfer.to_payment_method_id)
     )
     if start is not None:
@@ -2404,6 +2833,7 @@ def wallet_breakdown(
             PaymentTransfer.from_payment_method_id,
             func.coalesce(func.sum(PaymentTransfer.amount), 0),
         )
+        .where(_posted_transfers_filter())
         .group_by(PaymentTransfer.from_payment_method_id)
     )
     if start is not None:

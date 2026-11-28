@@ -6,6 +6,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from modules.common.safe_http import open_safe_http
+from modules.common.safe_http_url import assert_safe_http_url
+
 LOG = logging.getLogger("messaging.webhook")
 
 
@@ -26,6 +29,11 @@ def send_webhook(
     url = (url or "").strip()
     if not url:
         raise RuntimeError("Webhook URL غير مُعدّ.")
+    try:
+        # الويبهوكات الخارجية غالباً HTTPS؛ نسمح بـ HTTP للتطوير مع فحص SSRF
+        assert_safe_http_url(url, allow_http=True)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
     method = (method or "POST").upper()
     if use_json_payload and method == "POST":
@@ -59,6 +67,9 @@ def send_webhook(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        if resp.status >= 400:
-            raise RuntimeError(f"HTTP {resp.status}")
+    try:
+        with open_safe_http(req, timeout=8, allow_http=True) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"HTTP {resp.status}")
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"فشل الاتصال بالـ webhook: {exc}") from exc

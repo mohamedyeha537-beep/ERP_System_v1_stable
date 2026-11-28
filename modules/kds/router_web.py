@@ -27,9 +27,16 @@ from modules.kds.service import (
     repair_missing_tickets_for_sent_sales,
     rejected_ticket_count,
     reject_ticket,
+    reprint_ticket_via_agent,
     reset_ticket,
 )
 from modules.kds.models import KitchenVenue
+from modules.kds.supervisor_session import (
+    kds_supervisor_label,
+    kds_supervisor_unlocked,
+    lock_kds_supervisor,
+    unlock_kds_supervisor,
+)
 
 router = APIRouter(prefix="/admin/kds", tags=["kds"])
 _perm = require_permission(KDS_VIEW)
@@ -136,14 +143,16 @@ def kds_home(
 
 
 def _render_kds_home(request: Request, db: DBSession, user: User) -> HTMLResponse:
-    try:
-        repaired = repair_missing_tickets_for_sent_sales(db, limit=50)
-        if repaired:
-            db.commit()
-            log.warning("auto-repaired %s KDS orders without tickets", repaired)
-    except Exception:
-        db.rollback()
-        log.exception("kds ticket auto-repair failed")
+    # إصلاح التذاكر الناقصة: صيانة صريحة فقط — لا على كل فتح للشاشة
+    if request.query_params.get("repair") == "1":
+        try:
+            repaired = repair_missing_tickets_for_sent_sales(db, limit=50)
+            if repaired:
+                db.commit()
+                log.warning("auto-repaired %s KDS orders without tickets", repaired)
+        except Exception:
+            db.rollback()
+            log.exception("kds ticket auto-repair failed")
     scope = _kds_scope(user)
     kitchen_sections = [
         s for s in list_active_kitchen_sections(db) if _section_allowed(scope, s)
@@ -206,12 +215,14 @@ def _render_kds_home(request: Request, db: DBSession, user: User) -> HTMLRespons
     else:
         section_open = 0
 
+    from modules.kds.sound_upload import custom_sound_url
     from modules.sales.order_policy import (
         KDS_SOUND_PROFILE_LABELS,
         load_order_policy,
     )
 
     policy = load_order_policy(db)
+    sound_custom = custom_sound_url(db)
     scoped_open_total = int(open_counts["total"])
     if scope != "ALL":
         scoped_open_total = 0
@@ -250,7 +261,52 @@ def _render_kds_home(request: Request, db: DBSession, user: User) -> HTMLRespons
             "archive_saved": request.query_params.get("archived"),
             "order_policy": policy,
             "kds_sound_profiles": KDS_SOUND_PROFILE_LABELS,
+            "kds_sound_custom_url": sound_custom,
+            "kds_supervisor_unlocked": kds_supervisor_unlocked(request),
+            "kds_supervisor_name": kds_supervisor_label(request),
+            "supervisor_err": request.query_params.get("supervisor_err"),
+            "supervisor_ok": request.query_params.get("supervisor_ok"),
         },
+    )
+
+
+@router.post("/supervisor-unlock", response_class=HTMLResponse)
+def supervisor_unlock(
+    request: Request,
+    db: DBSession,
+    supervisor_pin: str = Form(""),
+    user: User = Depends(_perm),
+):
+    from modules.sales.void_service import VoidError, authenticate_void_supervisor
+    from urllib.parse import quote
+
+    kind, sid = _parse_section(request)
+    section_q = _section_query(kind, sid)
+    try:
+        emp = authenticate_void_supervisor(db, supervisor_pin)
+    except VoidError as exc:
+        return RedirectResponse(
+            f"/admin/kds?section={section_q}&supervisor_err={quote(str(exc)[:160])}",
+            status_code=302,
+        )
+    name = (emp.full_name_ar or "").strip() or f"موظف #{emp.id}"
+    unlock_kds_supervisor(request, employee_id=int(emp.id), display_name=name)
+    return RedirectResponse(
+        f"/admin/kds?section={section_q}&supervisor_ok=1",
+        status_code=302,
+    )
+
+
+@router.post("/supervisor-lock", response_class=HTMLResponse)
+def supervisor_lock(
+    request: Request,
+    user: User = Depends(_perm),
+):
+    lock_kds_supervisor(request)
+    kind, sid = _parse_section(request)
+    return RedirectResponse(
+        f"/admin/kds?section={_section_query(kind, sid)}",
+        status_code=302,
     )
 
 
@@ -261,6 +317,7 @@ def kds_poll_json(
 ):
     from sqlalchemy import select
 
+    from modules.kds.sound_upload import custom_sound_url
     from modules.sales.models import KitchenTicket, TicketStatus
     from modules.sales.order_policy import load_order_policy
 
@@ -307,6 +364,7 @@ def kds_poll_json(
             "sound_repeat_sec": policy.kds_sound_repeat_sec,
             "sound_profile": policy.kds_sound_profile,
             "sound_volume": policy.kds_sound_volume,
+            "sound_custom_url": custom_sound_url(db),
             "alert": alert,
         }
     )
@@ -384,21 +442,31 @@ def reject(
     reason: str = Form(""),
     user: User = Depends(_perm),
 ):
+    from urllib.parse import quote
+
     from modules.sales.models import KitchenTicket
 
+    kind, sid = _parse_section(request)
+    section_q = _section_query(kind, sid)
+    if not kds_supervisor_unlocked(request):
+        return RedirectResponse(
+            f"/admin/kds?section={section_q}"
+            f"&supervisor_err={quote('رفض الطلب للمشرف فقط — أدخل كود المشرف أولاً.')}",
+            status_code=302,
+        )
     ticket = db.get(KitchenTicket, tid)
     if ticket is None or not _ticket_allowed(_kds_scope(user), ticket):
         return RedirectResponse("/admin/kds", status_code=302)
+    supervisor = kds_supervisor_label(request) or getattr(user, "username", "") or ""
     reject_ticket(
         db,
         tid,
         reason=reason,
-        user_name=getattr(user, "username", "") or "",
+        user_name=supervisor,
     )
     db.commit()
-    kind, sid = _parse_section(request)
     return RedirectResponse(
-        f"/admin/kds?section={_section_query(kind, sid)}", status_code=302
+        f"/admin/kds?section={section_q}", status_code=302
     )
 
 
@@ -425,6 +493,47 @@ def reset(
     return RedirectResponse(
         f"/admin/kds?section={_section_query(kind, sid)}", status_code=302
     )
+
+
+@router.post("/{tid}/agent-print", response_class=HTMLResponse)
+def agent_print_ticket(
+    tid: int,
+    db: DBSession,
+    request: Request,
+    user: User = Depends(_perm),
+):
+    """طباعة عادية عبر وكيل الكمبيوتر (USB/ويندوز) — ليست بلوتوث المتصفح."""
+    from modules.sales.models import KitchenTicket
+
+    kind, sid = _parse_section(request)
+    section_q = _section_query(kind, sid)
+    ticket_check = db.get(KitchenTicket, tid)
+    if ticket_check is None or not _ticket_allowed(_kds_scope(user), ticket_check):
+        return RedirectResponse("/admin/kds", status_code=302)
+    try:
+        reprint_ticket_via_agent(db, tid)
+        db.commit()
+        return RedirectResponse(
+            f"/admin/kds?section={section_q}&agent_print=ok&tid={tid}",
+            status_code=302,
+        )
+    except ValueError as exc:
+        db.rollback()
+        from urllib.parse import quote
+
+        return RedirectResponse(
+            f"/admin/kds?section={section_q}&agent_print_err={quote(str(exc)[:180])}",
+            status_code=302,
+        )
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        log.warning("agent-print failed tid=%s: %s", tid, exc)
+        from urllib.parse import quote
+
+        return RedirectResponse(
+            f"/admin/kds?section={section_q}&agent_print_err={quote('تعذّرت الطباعة عبر الوكيل')}",
+            status_code=302,
+        )
 
 
 @router.get("/print/{tid}", response_class=HTMLResponse)

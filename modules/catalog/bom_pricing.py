@@ -164,8 +164,20 @@ def bom_line_costs(db: Session, parent_product_id: int, *, _stack: frozenset[int
 
 
 def bom_total_cost(db: Session, parent_product_id: int, *, _stack: frozenset[int] | None = None) -> Decimal:
+    """تكلفة التركيبة للوحدة — كل البنود بما فيها التغليف."""
     total = sum(
-        (r.line_cost for r in bom_line_costs(db, parent_product_id, _stack=_stack) if not r.packaging_only),
+        (r.line_cost for r in bom_line_costs(db, parent_product_id, _stack=_stack)),
+        Decimal("0"),
+    )
+    return total.quantize(Decimal("0.001"))
+
+
+def bom_packaging_cost(
+    db: Session, parent_product_id: int, *, _stack: frozenset[int] | None = None
+) -> Decimal:
+    """تكلفة بنود التغليف ضمن التركيبة (يُصرف مخزونها للطلبات الخارجية فقط)."""
+    total = sum(
+        (r.line_cost for r in bom_line_costs(db, parent_product_id, _stack=_stack) if r.packaging_only),
         Decimal("0"),
     )
     return total.quantize(Decimal("0.001"))

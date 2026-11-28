@@ -521,6 +521,7 @@ body.pos-mode .pos-layout {
 .pos-order-badge--pay-room {
   background: #f3e8ff;
   color: #6b21a8;
+  white-space: nowrap;
 }
 
 .pos-order-badge--pay-refunded {

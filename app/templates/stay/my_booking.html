@@ -12,7 +12,7 @@
 <div class="card">
   <p><strong>{{ booking.guest_name }}</strong></p>
   <p>{{ booking.check_in }} → {{ booking.check_out }} · {{ booking.booking_status.value }}</p>
-  {% if booking.room %}<p>الغرفة: #{{ booking.room.number }}</p>{% endif %}
+  {% if booking.room %}<p>الشقة: #{{ booking.room.number }}</p>{% endif %}
   {% if folio %}
   <p>المتبقٍ على الحساب: <strong>{{ folio.balance }} د.ل</strong></p>
   {% endif %}

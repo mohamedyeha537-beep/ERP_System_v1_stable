@@ -26,6 +26,7 @@ from modules.authz.permissions import (
 )
 from modules.platform.business_domain import (
     HOTEL_STAFF_ROLE_NAME_AR,
+    LAUNDRY_STAFF_ROLE_NAME_AR,
     RESTAURANT_STAFF_ROLE_NAME_AR,
     UserViewScope,
 )
@@ -46,6 +47,7 @@ _DEMO_USER_ROLE_PAIRS: tuple[tuple[str, str], ...] = (
     ("warehouse", "مسؤول مخزن"),
     ("hotel_staff", HOTEL_STAFF_ROLE_NAME_AR),
     ("restaurant_staff", RESTAURANT_STAFF_ROLE_NAME_AR),
+    ("laundry_staff", LAUNDRY_STAFF_ROLE_NAME_AR),
     ("kds_worker", KDS_WORKER_ROLE_NAME_AR),
 )
 
@@ -128,6 +130,7 @@ def seed_if_empty(db: Session) -> None:
     make_role(
         "كاشير",
         "sales:create",
+        "sales:correct_payment",
         "customers:view",
         "hotel:charge",
     )
@@ -227,6 +230,8 @@ def sync_permissions(db: Session) -> None:
     ensure_hotel_bookings_only_role(db)
     ensure_hotel_staff_role(db)
     ensure_restaurant_staff_role(db)
+    ensure_laundry_staff_role(db)
+    ensure_laundry_staff_login_user(db)
     ensure_kds_worker_role(db)
     # التسوية للخزينة افتراضياً — تُزال من أدوار الاستقبال إن وُجدت قديماً
     _strip_role_permissions(
@@ -244,6 +249,7 @@ def sync_permissions(db: Session) -> None:
 
 _CASHIER_ROLE_PERMISSIONS = (
     "sales:create",
+    "sales:correct_payment",
     "customers:view",
     "hotel:charge",
 )
@@ -292,7 +298,9 @@ _HOTEL_STAFF_ROLE_PERMISSIONS = (
     "hotel:debts:view",
     "hotel:debts:collect",
     "hotel:housekeeping",
+    "laundry:pos",
     "customers:view",
+    "customers:manage",
 )
 
 _RESTAURANT_STAFF_ROLE_PERMISSIONS = (
@@ -302,6 +310,11 @@ _RESTAURANT_STAFF_ROLE_PERMISSIONS = (
     "customers:view",
     "inventory:receive",
     "inventory:view",
+)
+
+_LAUNDRY_STAFF_ROLE_PERMISSIONS = (
+    "laundry:pos",
+    "customers:view",
 )
 
 
@@ -362,6 +375,8 @@ _HOTEL_BOOKINGS_ONLY_ROLE_PERMISSIONS = (
     "hotel:booking:checkout_with_balance",
     "hotel:debts:view",
     "hotel:debts:collect",
+    "customers:view",
+    "customers:manage",
 )
 
 
@@ -443,6 +458,93 @@ def ensure_restaurant_staff_role(db: Session) -> None:
     )
 
 
+def ensure_laundry_staff_role(db: Session) -> None:
+    _ensure_role_with_permissions(
+        db, LAUNDRY_STAFF_ROLE_NAME_AR, _LAUNDRY_STAFF_ROLE_PERMISSIONS
+    )
+
+
+def ensure_laundry_staff_login_user(db: Session) -> User | None:
+    """ينشئ مستخدم laundry_staff للتجريب إن وُجدت DEMO_USERS_PASSWORD."""
+    ensure_laundry_staff_role(db)
+    settings = get_settings()
+    pwd = (settings.demo_users_password or "").strip()
+    if not pwd:
+        return None
+    role = db.execute(
+        select(Role).where(Role.name_ar == LAUNDRY_STAFF_ROLE_NAME_AR)
+    ).scalar_one_or_none()
+    if role is None:
+        return None
+    username = "laundry_staff"
+    user = get_user_by_username(db, username)
+    pwd_hash = hash_password(pwd)
+    if user is None:
+        user = User(
+            username=username,
+            password_hash=pwd_hash,
+            is_active=True,
+            roles=[role],
+            view_scope=UserViewScope.HOTEL.value,
+        )
+        db.add(user)
+        db.flush()
+    else:
+        if {r.id for r in user.roles} != {role.id}:
+            user.roles = [role]
+        if (user.view_scope or "") != UserViewScope.HOTEL.value:
+            user.view_scope = UserViewScope.HOTEL.value
+        if not user.is_active:
+            user.is_active = True
+        db.flush()
+
+    _ensure_laundry_demo_employee(db, user)
+    return user
+
+
+def _ensure_laundry_demo_employee(db: Session, user: User) -> None:
+    """موظف مغسلة مرتبط بالحساب + رقم سري 1234 للتجريب."""
+    from decimal import Decimal
+
+    from modules.hr.models import Employee, EmployeeStatus, PayType
+    from modules.hr.service import get_employee_by_user_id, set_employee_pos_pin, upsert_employee
+
+    emp = get_employee_by_user_id(db, user.id)
+    if emp is None:
+        emp = upsert_employee(
+            db,
+            emp_id=None,
+            full_name_ar="موظف المغسلة (تجريبي)",
+            job_title="مغسلة",
+            national_id=None,
+            phone=None,
+            pay_type=PayType.MONTHLY,
+            base_monthly_salary=Decimal("0"),
+            hourly_rate=Decimal("0"),
+            standard_hours_per_day=Decimal("8"),
+            overtime_multiplier=Decimal("1.5"),
+            status=EmployeeStatus.ACTIVE,
+            hired_at=None,
+            user_id=user.id,
+            notes="حساب تجريبي لجلسة المغسلة",
+            is_pos_cashier=False,
+            is_hotel_front=False,
+            is_laundry_staff=True,
+            business_domain="hotel",
+        )
+    else:
+        emp.is_laundry_staff = True
+        emp.is_pos_cashier = False
+        emp.is_hotel_front = False
+        if (emp.business_domain or "") != "hotel":
+            emp.business_domain = "hotel"
+        if emp.status != EmployeeStatus.ACTIVE:
+            emp.status = EmployeeStatus.ACTIVE
+        db.flush()
+    if not emp.pos_pin_hash:
+        set_employee_pos_pin(db, emp, pin_plain="1234", is_pos_cashier=False)
+
+
 def ensure_kds_worker_role(db: Session) -> None:
     _sync_role_permissions_exact(db, KDS_WORKER_ROLE_NAME_AR, ("kds:view",))
 
@@ -461,9 +563,17 @@ def get_cashier_role(db: Session) -> Role | None:
     return db.execute(select(Role).where(Role.name_ar == "كاشير")).scalar_one_or_none()
 
 
+def get_laundry_staff_role(db: Session) -> Role | None:
+    ensure_laundry_staff_role(db)
+    return db.execute(
+        select(Role).where(Role.name_ar == LAUNDRY_STAFF_ROLE_NAME_AR)
+    ).scalar_one_or_none()
+
+
 _DEMO_USER_VIEW_SCOPE: dict[str, str] = {
     "hotel_staff": UserViewScope.HOTEL.value,
     "hotel_bookings": UserViewScope.HOTEL.value,
+    "laundry_staff": UserViewScope.HOTEL.value,
     "restaurant_staff": UserViewScope.RESTAURANT.value,
     "cashier": UserViewScope.RESTAURANT.value,
     "kds_worker": UserViewScope.RESTAURANT.value,

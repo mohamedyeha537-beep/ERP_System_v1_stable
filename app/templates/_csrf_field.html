@@ -1,0 +1,2 @@
+{# رمز حماية CSRF — يُضمَّن داخل كل نموذج POST (خاصة الأجزاء التي يبدّلها HTMX) #}
+<input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />

@@ -93,10 +93,13 @@ class NotificationService:
             "employee_name": "موظف",
             "shift_id": "جلسة",
             "reference": "مرجع",
-            "booking_id": "حجز",
+            "booking_reference": "حجز",
             "sale_id": "فاتورة",
             "order_type": "نوع",
         }
+        booking_ref = str(
+            pl.get("booking_reference") or pl.get("reference") or ""
+        ).strip()
         for k in (
             "hub_detail",
             "shift_kind_ar",
@@ -107,8 +110,7 @@ class NotificationService:
             "room_number",
             "guest_name",
             "customer_name",
-            "reference",
-            "booking_id",
+            "booking_reference",
             "sale_id",
             "total",
             "amount",
@@ -131,6 +133,10 @@ class NotificationService:
                 hint_parts.append(f"{k}={v}")
             if len(hint_parts) >= 6:
                 break
+        if not booking_ref:
+            bid = pl.get("booking_id")
+            if bid is not None and str(bid).strip():
+                hint_parts.append(f"حجز: {bid}")
         return str(label), " · ".join(hint_parts)
 
     @staticmethod
@@ -511,10 +517,23 @@ class NotificationService:
             "payroll_entry_id": payload.get("payroll_entry_id") or "",
             "booking_id": payload.get("booking_id") or "",
             "booking_reference": payload.get("booking_reference") or "",
+            "booking_ref": payload.get("booking_ref")
+            or payload.get("booking_reference")
+            or "",
             "guest_name": payload.get("guest_name") or "",
             "guest_phone": payload.get("guest_phone") or payload.get("phone") or "",
             "room_name": payload.get("room_name") or "",
+            "room_number": payload.get("room_number")
+            or payload.get("room_name")
+            or "",
             "room_type": payload.get("room_type") or "",
+            "lines_summary": payload.get("lines_summary") or "",
+            "laundry_total": payload.get("laundry_total")
+            or payload.get("invoice_amount")
+            or "",
+            "invoice_amount": payload.get("invoice_amount")
+            or payload.get("laundry_total")
+            or "",
             "check_in_date": payload.get("check_in_date") or "",
             "check_out_date": payload.get("check_out_date") or "",
             "nights": payload.get("nights") or "",
@@ -522,6 +541,8 @@ class NotificationService:
             "booking_total": payload.get("booking_total") or "",
             "paid_amount": payload.get("paid_amount") or "",
             "balance_due": payload.get("balance_due") or "",
+            "balance_credit": payload.get("balance_credit") or "",
+            "account_balance_line": payload.get("account_balance_line") or "",
             "folio_lines": payload.get("folio_lines") or "",
             "folio_summary": payload.get("folio_summary") or "",
             "service_name": payload.get("service_name") or "",

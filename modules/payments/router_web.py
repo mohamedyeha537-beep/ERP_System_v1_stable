@@ -30,7 +30,7 @@ from modules.catalog.uploads import (
 from modules.inventory.service import InsufficientStock
 from modules.payments.asset_queries import list_asset_purchases_in_period
 from modules.payments.models import (
-    OWNER_EQUITY_PM_NAME,
+    OWNER_EQUITY_PM_NAMES,
     PaymentMethod,
     PaymentMethodKind,
     Purchase,
@@ -118,7 +118,7 @@ def admin_payment_methods(
             "domain_choices": _domain_choices(),
             "finance_domain_filter": domain,
             "payment_method_allow_delete": payment_method_allow_delete,
-            "owner_equity_name": OWNER_EQUITY_PM_NAME,
+            "owner_equity_names": OWNER_EQUITY_PM_NAMES,
             "error_message": None,
             "gl_enabled": gl_enabled,
             "pm_gl_info": wallet_gl_info_map(db),
@@ -174,7 +174,7 @@ def _render_pm_page(request: Request, db, user: User, error: str, status_code: i
             "domain_choices": _domain_choices(),
             "finance_domain_filter": domain,
             "payment_method_allow_delete": payment_method_allow_delete,
-            "owner_equity_name": OWNER_EQUITY_PM_NAME,
+            "owner_equity_names": OWNER_EQUITY_PM_NAMES,
             "error_message": error,
             "gl_enabled": is_gl_enabled(db),
             "pm_gl_info": wallet_gl_info_map(db),
@@ -1361,6 +1361,11 @@ def purchases_new_page(
 ):
     from modules.inventory.service import get_main_warehouse, list_warehouses
 
+    from modules.payments.purchase_integrity import (
+        inventory_purchase_require_po,
+        invoice_image_min_amount,
+    )
+
     methods = _purchase_term_methods(db, user, request)
     products = list_stockable_products(db)
     warehouses = list_warehouses(db)
@@ -1375,6 +1380,8 @@ def purchases_new_page(
             "default_warehouse_id": main_wh.id,
             "error": error,
             "today": now_local().strftime("%Y-%m-%dT%H:%M"),
+            "inventory_purchase_require_po": inventory_purchase_require_po(db),
+            "purchase_invoice_image_min_amount": str(invoice_image_min_amount(db)),
         },
     )
 
@@ -1676,6 +1683,9 @@ def purchases_detail(
     error = request.query_params.get("error")
     cost_saved = request.query_params.get("cost_saved") == "1"
     saved_edit = request.query_params.get("saved_edit") == "1"
+    sync_msg = (request.query_params.get("sync_msg") or "").strip() or None
+    from modules.platform.business_domain import is_system_admin
+
     return templates.TemplateResponse(
         "admin_purchase_detail.html",
         {
@@ -1687,10 +1697,12 @@ def purchases_detail(
             "pay_methods": pay_methods,
             "saved_pay": saved,
             "saved_edit": saved_edit,
+            "sync_msg": sync_msg,
             "cost_saved": cost_saved,
             "error": error,
             "is_cost_reference": is_cost_reference_purchase(p),
             "display_total": effective_purchase_amount(p),
+            "can_keep_stock_on_delete": is_system_admin(user),
         },
     )
 
@@ -1782,15 +1794,39 @@ def purchases_delete(
     request: Request,
     pid: int,
     db: DBSession,
-    _: User = Depends(_purchases_perm),
+    user: User = Depends(_purchases_perm),
+    stock_action: str = Form("reverse"),
 ):
+    """stock_action: reverse = خصم البنود من المخزون | keep = أدمن نظام فقط."""
+    from modules.platform.business_domain import is_system_admin
+
+    want_keep = (stock_action or "reverse").strip().lower() == "keep"
+    reverse_stock = not want_keep
+    allow_keep = want_keep and is_system_admin(user)
+    if want_keep and not allow_keep:
+        return RedirectResponse(
+            "/admin/purchases?error="
+            + quote("إبقاء المخزون عند الحذف مسموح لأدمن النظام فقط."),
+            status_code=302,
+        )
     try:
-        delete_purchase(db, pid)
+        delete_purchase(
+            db,
+            pid,
+            reverse_stock=reverse_stock,
+            user_id=getattr(user, "id", None),
+            allow_keep_stock=allow_keep,
+        )
         db.commit()
     except InsufficientStock as e:
         db.rollback()
         return RedirectResponse(
-            f"/admin/purchases?error={e}", status_code=302
+            "/admin/purchases?error=" + quote(str(e)), status_code=302
+        )
+    except ValueError as e:
+        db.rollback()
+        return RedirectResponse(
+            "/admin/purchases?error=" + quote(str(e)), status_code=302
         )
     return RedirectResponse("/admin/purchases", status_code=302)
 
@@ -1832,7 +1868,48 @@ def expenses_list(
         methods = treasury_pay_methods(db, domain=domain)
         bals = load_treasury_balances(db, domain=domain)
     else:
-        methods = list_payment_methods_for_pay(db, only_active=True, domain=domain)
+        from modules.payments.service import (
+            ensure_hotel_treasury_payment_methods,
+            list_payment_methods_hotel_treasury_for_pay,
+            list_payment_methods_main_treasury_for_pay,
+            list_payment_methods_purchase_custody_for_pay,
+        )
+        from modules.platform.business_domain import BusinessDomain
+
+        # ضمن الفندق: خزينة الفندق + عهدة مشتريات الفندق (وليس خزينة المطعم فقط)
+        if domain == BusinessDomain.HOTEL:
+            ensure_hotel_treasury_payment_methods(db)
+            methods = []
+            seen: set[int] = set()
+            for group in (
+                list_payment_methods_hotel_treasury_for_pay(
+                    db, only_active=True, domain=None
+                ),
+                list_payment_methods_purchase_custody_for_pay(
+                    db, only_active=True, domain=BusinessDomain.HOTEL
+                ),
+            ):
+                for m in group:
+                    if m.id not in seen:
+                        methods.append(m)
+                        seen.add(m.id)
+            # إن لم توجد خزينة فندق بعد، أظهر كل محافظ المجال القابلة للصرف
+            if not methods:
+                methods = list_payment_methods_for_pay(
+                    db, only_active=True, domain=domain
+                )
+        elif domain == BusinessDomain.RESTAURANT:
+            methods = list_payment_methods_main_treasury_for_pay(
+                db, only_active=True, domain=None
+            )
+            if not methods:
+                methods = list_payment_methods_for_pay(
+                    db, only_active=True, domain=domain
+                )
+        else:
+            methods = list_payment_methods_for_pay(
+                db, only_active=True, domain=domain
+            )
 
     items = list_purchases(
         db,
@@ -1933,9 +2010,41 @@ async def expenses_add(
                 status_code=302,
             )
     elif domain is not None:
-        allowed_method_ids = {
-            m.id for m in list_payment_methods_for_pay(db, only_active=True, domain=domain)
-        }
+        from modules.payments.service import (
+            ensure_hotel_treasury_payment_methods,
+            list_payment_methods_hotel_treasury_for_pay,
+            list_payment_methods_purchase_custody_for_pay,
+        )
+        from modules.platform.business_domain import BusinessDomain
+
+        if domain == BusinessDomain.HOTEL:
+            ensure_hotel_treasury_payment_methods(db)
+            allowed_method_ids = {
+                m.id
+                for m in list_payment_methods_hotel_treasury_for_pay(
+                    db, only_active=True, domain=None
+                )
+            }
+            allowed_method_ids |= {
+                m.id
+                for m in list_payment_methods_purchase_custody_for_pay(
+                    db, only_active=True, domain=BusinessDomain.HOTEL
+                )
+            }
+            if not allowed_method_ids:
+                allowed_method_ids = {
+                    m.id
+                    for m in list_payment_methods_for_pay(
+                        db, only_active=True, domain=domain
+                    )
+                }
+        else:
+            allowed_method_ids = {
+                m.id
+                for m in list_payment_methods_for_pay(
+                    db, only_active=True, domain=domain
+                )
+            }
         if pm_id not in allowed_method_ids:
             if invoice_image_filename:
                 _unlink_static_relative(_PAYMENTS_WEB_STATIC, invoice_image_filename)
@@ -2425,7 +2534,50 @@ def consumables_new_page(
 ):
     from modules.payments.consumable_categories import active_consumable_categories
 
-    methods = list_payment_methods_main_treasury_for_pay(db, only_active=True)
+    from modules.payments.service import list_payment_methods_for_purchase_pay
+
+    finance_domain = _finance_domain_filter(request, _)
+    # مطعم + فندق + عهدة — حتى يظهر الدفع في وضع الفندق
+    methods = list_payment_methods_for_purchase_pay(db, only_active=True)
+    if finance_domain is not None:
+        from modules.payments.service import (
+            ensure_hotel_treasury_payment_methods,
+            is_hotel_treasury_payment_method,
+            list_payment_methods_hotel_treasury_for_pay,
+            list_payment_methods_main_treasury_for_pay,
+        )
+        from modules.payments.shift_handoff_service import is_main_treasury_payment_method
+        from modules.platform.business_domain import BusinessDomain
+
+        if finance_domain == BusinessDomain.HOTEL:
+            from modules.payments.models import (
+                HOTEL_PURCHASE_CUSTODY_BANK_PM_NAME,
+                HOTEL_PURCHASE_CUSTODY_CASH_PM_NAME,
+                LEGACY_HOTEL_PURCHASE_CUSTODY_PM_NAME,
+            )
+
+            ensure_hotel_treasury_payment_methods(db)
+            hotel_custody = {
+                HOTEL_PURCHASE_CUSTODY_CASH_PM_NAME,
+                HOTEL_PURCHASE_CUSTODY_BANK_PM_NAME,
+                LEGACY_HOTEL_PURCHASE_CUSTODY_PM_NAME,
+            }
+            methods = [
+                m
+                for m in methods
+                if is_hotel_treasury_payment_method(m)
+                or (m.name_ar or "") in hotel_custody
+            ]
+            if not methods:
+                methods = list_payment_methods_hotel_treasury_for_pay(
+                    db, only_active=True, domain=None
+                )
+        elif finance_domain == BusinessDomain.RESTAURANT:
+            methods = [m for m in methods if is_main_treasury_payment_method(m)]
+            if not methods:
+                methods = list_payment_methods_main_treasury_for_pay(
+                    db, only_active=True, domain=None
+                )
     categories = active_consumable_categories(db)
     return templates.TemplateResponse(
         "admin_consumable_new.html",

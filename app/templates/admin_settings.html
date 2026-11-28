@@ -11,7 +11,7 @@
     {% endif %}
     {% if pos_perm(request)('branding:manage') %}
     <a class="btn" href="/admin/branding" style="background:linear-gradient(135deg,#ec4899,#8b5cf6);color:#fff;border:0">
-      🎨 الهويّة البصرية (الشعار والألوان)
+      🎨 الهويّة البصرية — شعار واسم روف / بيتك
     </a>
     <a class="btn" href="/admin/web-marketing" style="background:linear-gradient(135deg,#14b8a6,#0ea5e9);color:#fff;border:0">
       📈 SEO والتحليلات (متجر / فندق)
@@ -169,8 +169,9 @@
       <textarea id="shop_order_confirmation_text" name="shop_order_confirmation_text" rows="4" style="width:100%">{{ shop_order_confirmation_text }}</textarea>
       <p class="muted" style="font-size:0.8rem;margin:0.45rem 0 0">
         متغيرات متاحة: <code>{order_id}</code> رقم الطلب، <code>{customer_name}</code> اسم الزبون،
-        <code>{total}</code> قيمة الأصناف، <code>{customer_total}</code> الإجمالي مع التوصيل،
+        <code>{items}</code> تفاصيل الأصناف، <code>{total}</code> قيمة الأصناف، <code>{customer_total}</code> الإجمالي مع التوصيل،
         <code>{payment_method}</code> وسيلة الدفع، <code>{fulfillment}</code> طريقة الاستلام.
+        إن لم يُذكر <code>{items}</code> تُضاف تفاصيل الأصناف في آخر الرسالة.
       </p>
     </div>
 
@@ -191,7 +192,7 @@
       <a href="/admin/hotel/settings">إعدادات الحجز — الطباعة</a>.
     </p>
 
-    <label for="receipt_printer_id" style="margin-top: 0.85rem">طابعة الكاشير — المطعم (طباعة مباشرة)</label>
+    <label for="receipt_printer_id" style="margin-top: 0.85rem">طابعة الكاشير — فاتورة الزبون بعد إتمام البيع</label>
     <select id="receipt_printer_id" name="receipt_printer_id">
       <option value="">— معاينة المتصفح (نافذة اختيار الطابعة) —</option>
       {% for p in receipt_printers %}
@@ -200,12 +201,21 @@
       </option>
       {% endfor %}
     </select>
+    <label for="kitchen_prep_printer_id" style="margin-top: 0.85rem">طابعة أمر التجهيز — زر «طباعة» قبل التحصيل</label>
+    <select id="kitchen_prep_printer_id" name="kitchen_prep_printer_id">
+      <option value="">— نفس طابعة الكاشير —</option>
+      {% for p in receipt_printers %}
+      <option value="{{ p.id }}" {% if kitchen_prep_printer_id|default(0) == p.id %}selected{% endif %}>
+        {{ p.name }} ({{ p.code }})
+      </option>
+      {% endfor %}
+    </select>
     <p class="muted" style="font-size: 0.85rem; margin-top: 0.35rem">
       للطباعة الفورية: أنشئ وكيلاً من
       <a href="/admin/printing">إدارة الطباعة</a>، وشغّل
       <code>tools/print_agent/print_agent.py</code> على كمبيوتر الكاشير.
-      اربط الطابعة بـ <code>local_printer_key</code> = اسم الطابعة في ويندوز (مثل <code>POS-80 (2)</code>)
-      أو بعنوان IP للطابعة على الشبكة.
+      اربط كل طابعة بمفتاح مختلف في <code>config.json</code>
+      (مثل <code>cashier</code> للزبون و<code>grill</code> للمطبخ) بأسماء ويندوز مختلفة.
     </p>
 
     <p class="muted" style="margin-top: 0.5rem; font-size: 0.85rem">
@@ -277,8 +287,12 @@
   {% if order_policy_saved %}
   <p style="margin:0 0 0.75rem;color:#15803d;font-weight:600">تم حفظ سياسات مسار الطلب.</p>
   {% endif %}
+  {% if order_policy_sound_err %}
+  <p style="margin:0 0 0.75rem;color:#b91c1c;font-weight:600">✕ {{ order_policy_sound_err }}</p>
+  {% endif %}
   {% set op = order_policy if order_policy is defined else {
     'kitchen_workflow_enabled': true,
+    'kitchen_agent_print_enabled': true,
     'require_kitchen_send_before_pay': true,
     'require_kitchen_send_before_room_charge': true,
     'require_kds_ready_table': false,
@@ -304,9 +318,10 @@
     'chime': 'جرس لطيف',
     'bell': 'جرس مطبخ',
     'kitchen': 'ثلاث نغمات',
-    'alert': 'تنبيه قوي'
+    'alert': 'تنبيه قوي',
+    'custom': 'ملف صوتي مرفوع (خارجي)'
   } %}
-  <form method="post" action="/admin/settings/order-policy" style="display:flex;flex-direction:column;gap:0.85rem;margin-top:0.5rem">
+  <form method="post" action="/admin/settings/order-policy" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:0.85rem;margin-top:0.5rem">
     <fieldset style="border:1px solid #bbf7d0;border-radius:10px;padding:0.75rem 0.9rem;background:#f0fdf4;margin:0">
       <legend style="font-weight:700;padding:0 0.35rem;color:#166534">تشغيل مسار التجهيز</legend>
       <label style="display:flex;align-items:flex-start;gap:0.5rem;margin:0.35rem 0">
@@ -319,6 +334,13 @@
       <p class="muted" style="margin:0.35rem 0 0;font-size:0.85rem;line-height:1.55">
         عند إيقافه يستطيع الكاشير طباعة أمر التجهيز مباشرة والتحصيل دون انتظار شاشة المطبخ. استخدمه مؤقتاً عند عدم توفر شاشة مطبخ أو موظف يتابعها.
       </p>
+      <label style="display:flex;align-items:flex-start;gap:0.5rem;margin:0.65rem 0 0.2rem">
+        <input type="checkbox" name="kitchen_agent_print_enabled" {% if op.kitchen_agent_print_enabled %}checked{% endif %} />
+        <span>
+          <strong>طباعة تذاكر المطبخ عبر وكيل الكمبيوتر</strong>
+          — عطّله إذا طبع الشيف من الهاتف (بلوتوث) عبر شاشة KDS. فاتورة الزبون تبقى من كمبيوتر الكاشير.
+        </span>
+      </label>
     </fieldset>
 
     <fieldset style="border:1px solid #e2e8f0;border-radius:10px;padding:0.75rem 0.9rem;background:#fff;margin:0">
@@ -329,7 +351,7 @@
       </label>
       <label style="display:flex;align-items:flex-start;gap:0.5rem;margin:0.35rem 0">
         <input type="checkbox" name="require_kitchen_send_before_room_charge" {% if op.require_kitchen_send_before_room_charge %}checked{% endif %} />
-        <span><strong>منع قيد الشقة قبل الإرسال</strong> — حساب الغرفة بعد إرسال المطبخ.</span>
+        <span><strong>منع قيد الشقة قبل الإرسال</strong> — حساب الشقة بعد إرسال المطبخ.</span>
       </label>
       <p style="margin:0.5rem 0 0.25rem;font-size:0.85rem;font-weight:600;color:#334155">اشتراط جاهزية KDS قبل التحصيل (حسب نوع الطلب):</p>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:0.35rem 0.75rem">
@@ -401,6 +423,23 @@
           <input type="number" name="kds_sound_volume" id="kds-sound-volume" min="5" max="100" value="{{ op.kds_sound_volume }}" style="width:4rem;margin-inline-start:0.25rem;padding:0.25rem 0.4rem" />
         </label>
         <button type="button" class="btn" id="kds-sound-test-btn" style="padding:0.35rem 0.75rem">🔊 تجربة النغمة</button>
+      </div>
+      <div style="margin-top:0.65rem;padding:0.65rem 0.75rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:0.88rem">
+        <strong>ملف صوتي خارجي:</strong>
+        <label style="display:block;margin-top:0.4rem">رفع ملف (mp3 / wav / ogg / m4a — حتى 3MB)
+          <input type="file" name="kds_sound_file" id="kds-sound-file" accept=".mp3,.wav,.ogg,.m4a,.aac,.webm,audio/*" style="display:block;margin-top:0.35rem" />
+        </label>
+        {% if kds_sound_custom_url %}
+        <p style="margin:0.45rem 0 0">الملف الحالي:
+          <a href="{{ kds_sound_custom_url }}" target="_blank" rel="noopener">{{ kds_sound_custom_file or 'استماع' }}</a>
+        </p>
+        <label style="display:flex;align-items:center;gap:0.4rem;margin-top:0.35rem">
+          <input type="checkbox" name="kds_sound_clear_custom" />
+          <span>حذف الملف المرفوع والعودة للنغمات المدمجة</span>
+        </label>
+        {% else %}
+        <p class="muted" style="margin:0.4rem 0 0;font-size:0.82rem">لا يوجد ملف مرفوع حالياً. بعد الرفع اختر نوع النغمة «ملف صوتي مرفوع» ثم احفظ.</p>
+        {% endif %}
       </div>
       <p class="muted" style="margin:0.35rem 0 0;font-size:0.82rem">
         المتصفح يمنع الصوت تلقائياً — اضغط «تجربة النغمة» مرة واحدة لتفعيل الصوت، ثم احفظ. على جهاز المطبخ افتح <strong>/admin/kds</strong> واضغط «تجربة الصوت» أو أي زر في الصفحة.
@@ -615,6 +654,46 @@
   </form>
 </div>
 
+<div class="card" id="purchase-integrity-section" style="border-color:#bfdbfe;background:#eff6ff">
+  <h2 style="margin-top:0">ضوابط فواتير الشراء</h2>
+  <p class="muted" style="margin-top:0;font-size:0.9rem;line-height:1.55;max-width:48rem">
+    منع تكرار مرجع المورد، إلزام صورة الفاتورة فوق عتبة، وإلزام مسار أمر الشراء لبنود المخزون.
+  </p>
+  {% if purchase_integrity_saved|default(false) %}
+  <p style="margin:0 0 0.75rem;color:#15803d;font-weight:600">تم حفظ ضوابط المشتريات.</p>
+  {% endif %}
+  <form method="post" action="/admin/settings/purchase-integrity">
+    <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.75rem">
+      <input type="checkbox" name="purchase_supplier_ref_unique" value="1"
+        {% if purchase_supplier_ref_unique|default(true) %}checked{% endif %} style="margin-top:0.25rem" />
+      <span>
+        منع تكرار رقم فاتورة المورد لنفس المورد
+        <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
+          يمنع تسجيل نفس المرجع مرتين لنفس اسم المورد.
+        </span>
+      </span>
+    </label>
+    <label style="display:grid;gap:0.25rem;font-weight:600;margin-bottom:0.75rem;max-width:16rem">
+      عتبة إلزام صورة الفاتورة (د.ل)
+      <input type="text" name="purchase_invoice_image_min_amount" inputmode="decimal" dir="ltr"
+        value="{{ purchase_invoice_image_min_amount|default('500') }}" />
+      <span class="muted" style="font-weight:400;font-size:0.82rem">0 = تعطيل إلزام الصورة</span>
+    </label>
+    <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.35rem">
+      <input type="checkbox" name="inventory_purchase_require_po" value="1"
+        {% if inventory_purchase_require_po|default(false) %}checked{% endif %} style="margin-top:0.25rem" />
+      <span>
+        إلزام أمر شراء قبل إدخال بضاعة للمخزون
+        <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
+          عند التفعيل: فاتورة الشراء الحرة لا تضيف مخزوناً — الاستلام من
+          <a href="/admin/purchase-orders">أوامر الشراء</a> فقط. (أصول/استهلاك تبقى متاحة)
+        </span>
+      </span>
+    </label>
+    <button class="btn btn-primary" type="submit" style="margin-top:0.85rem">حفظ ضوابط المشتريات</button>
+  </form>
+</div>
+
 <div class="card" id="supervisor-otp-section" style="border-color:#fde68a;background:#fffbeb">
   <h2 style="margin-top:0">رموز اعتماد المشرف (OTP واتساب)</h2>
   <p class="muted" style="margin-top:0;font-size:0.9rem;line-height:1.55;max-width:48rem">
@@ -624,6 +703,10 @@
     (مشرف المطعم لترجيع الوجبات، مشرف الفندق لإلغاء الحجز).
     مدير النظام يبقى معفى دائماً.
   </p>
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem">
+    مفاتيح TextMeBot (مطعم + فندق):
+    <a href="/admin/notifications/delivery"><strong>إعدادات إرسال WhatsApp</strong></a>
+  </p>
   {% if otp_policy_saved|default(false) %}
   <p style="margin:0 0 0.75rem;color:#15803d;font-weight:600">تم حفظ سياسة رموز OTP.</p>
   {% endif %}
@@ -632,8 +715,8 @@
       <strong>ترجيع مبلغ النزيل</strong> (مغادرة أو إيصال صرف) لا يطلب رمز مشرف.
     </p>
     <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.75rem">
-      <input type="checkbox" name="otp_require_pos_refund" value="on"
-        {% if otp_require_pos_refund|default(true) %}checked{% endif %} style="margin-top:0.25rem" />
+      <input type="checkbox" name="otp_require_pos_refund" value="1"
+        {% if otp_require_pos_refund %}checked{% endif %} style="margin-top:0.25rem" />
       <span>
         ترجيع وجبات المطعم
         <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
@@ -641,9 +724,24 @@
         </span>
       </span>
     </label>
+    <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.75rem">
+      <input type="checkbox" name="otp_require_pos_void" value="1"
+        {% if otp_require_pos_void|default(true) %}checked{% endif %} style="margin-top:0.25rem" />
+      <span>
+        إلغاء مطبخ (فاتورة كاملة أو مسح فوق العتبة)
+        <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
+          بالإضافة لكود PIN — يُطلب OTP واتساب لإلغاء الفاتورة كاملة أو بند ≥ العتبة.
+        </span>
+      </span>
+    </label>
+    <label style="display:grid;gap:0.25rem;font-weight:600;margin-bottom:0.75rem;max-width:14rem">
+      عتبة مبلغ مسح البند (د.ل)
+      <input type="text" name="void_otp_min_amount" inputmode="decimal" dir="ltr"
+        value="{{ void_otp_min_amount|default('50') }}" />
+    </label>
     <label style="display:flex;align-items:flex-start;gap:0.55rem;font-weight:600;line-height:1.45;margin-bottom:0.35rem">
-      <input type="checkbox" name="otp_require_hotel_cancel" value="on"
-        {% if otp_require_hotel_cancel|default(true) %}checked{% endif %} style="margin-top:0.25rem" />
+      <input type="checkbox" name="otp_require_hotel_cancel" value="1"
+        {% if otp_require_hotel_cancel %}checked{% endif %} style="margin-top:0.25rem" />
       <span>
         إلغاء حجز شقة / No Show
         <span class="muted" style="display:block;font-weight:400;font-size:0.85rem;margin-top:0.2rem">
@@ -663,18 +761,36 @@
     <strong>«اختيار مقاس الطباعة وقت إصدار الفاتورة»</strong> للدور المطلوب.
   </p>
 </div>
-<script src="/static/kds_alert_sound.js"></script>
+<script src="/static/kds_alert_sound.js?v=3"></script>
 <script>
+window.__KDS_CUSTOM_SOUND_URL = {{ (kds_sound_custom_url or '')|tojson }};
 (function () {
   var btn = document.getElementById("kds-sound-test-btn");
   if (!btn || !window.KdsAlertSound) return;
   btn.addEventListener("click", function () {
     var profile = (document.getElementById("kds-sound-profile") || {}).value || "beep";
     var vol = (document.getElementById("kds-sound-volume") || {}).value || 80;
+    var customUrl = window.__KDS_CUSTOM_SOUND_URL || "";
+    var fileLink = document.querySelector("a[href*='/uploads/kds_sounds/']");
+    if (!customUrl && fileLink) customUrl = fileLink.getAttribute("href") || "";
+    var fileInput = document.getElementById("kds-sound-file");
+    var localUrl = "";
+    if (fileInput && fileInput.files && fileInput.files[0]) {
+      localUrl = URL.createObjectURL(fileInput.files[0]);
+    }
+    if (profile === "custom" && !(localUrl || customUrl)) {
+      alert("لا يوجد ملف صوتي مرفوع — ارفع ملفاً ثم احفظ.");
+      return;
+    }
     KdsAlertSound.unlock().then(function () {
-      return KdsAlertSound.play(profile, vol);
-    }).catch(function () {
-      alert("تعذّر تشغيل الصوت — تأكد من مستوى الصوت في الجهاز.");
+      return KdsAlertSound.play(profile, vol, localUrl || customUrl);
+    }).then(function () {
+      if (profile === "custom") {
+        console.info("KDS custom sound OK", localUrl || customUrl);
+      }
+    }).catch(function (err) {
+      var detail = (window.KdsAlertSound.getLastError && KdsAlertSound.getLastError()) || (err && err.message) || "";
+      alert("تعذّر تشغيل الملف المرفوع" + (detail ? (": " + detail) : "") + "\nتأكد من الرابط أو أعد رفع الملف.");
     });
   });
 })();

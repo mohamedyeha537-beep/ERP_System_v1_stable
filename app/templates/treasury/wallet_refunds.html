@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}طلبات استرداد المحفظة{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="/static/treasury_desk.css?v=4" />
+<style>
+  .wr-card {
+    border: 1px solid #bfdbfe;
+    border-radius: 12px;
+    padding: 0.85rem 1rem;
+    margin-bottom: 0.75rem;
+    background: #fff;
+  }
+  .wr-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 0.55rem;
+    align-items: end;
+    margin-top: 0.65rem;
+  }
+  .wr-grid label { display:flex; flex-direction:column; gap:0.2rem; font-size:0.85rem; font-weight:600; }
+  .wr-hint { font-size:0.78rem; color:#64748b; font-weight:500; margin-top:0.15rem; }
+</style>
+{% endblock %}
+{% block body %}
+<div class="tdesk">
+  <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem">
+    <h1 style="margin:0">طلبات استرداد</h1>
+    <a class="btn" href="/pos/treasury/desk">لوحة الخزينة</a>
+  </div>
+  {% include "treasury/_nav.html" %}
+
+  {% if err %}<div class="tdesk-banner err">{{ err }}</div>{% endif %}
+  {% if ok == 'fulfilled' %}<div class="tdesk-banner ok">تم إغلاق طلب الاسترداد بالكامل.</div>{% endif %}
+  {% if ok == 'partial' %}<div class="tdesk-banner ok">تم تسجيل دفعة جزئية — أكمل المتبقي لاحقاً من نفس الصفحة.</div>{% endif %}
+  {% if ok == 'cancelled' %}<div class="tdesk-banner ok">تم إلغاء الطلب — يمكن للاستقبال صرفه لاحقاً إن بقي رصيد.</div>{% endif %}
+
+  <p class="muted" style="margin:0.75rem 0;font-size:0.9rem;line-height:1.5;max-width:44rem">
+    يمكن توزيع المبلغ على أكثر من خزينة (مثلاً جزء كاش + جزء مصرف)، أو دفع جزء الآن وإكمال الباقي لاحقاً.
+    لا يُسمح بالسالب إلا من <strong>حساب المالك</strong>. باقي الخزائن يجب أن يكفي رصيدها.
+  </p>
+
+  <div class="tdesk-kpis" style="margin-bottom:1rem">
+    <div class="tdesk-kpi alert">
+      <div class="lbl">طلبات معلّقة</div>
+      <div class="val">{{ rows|length }}</div>
+      <div class="sub">متبقي {{ pos_money(pending_total) }} د.ل</div>
+    </div>
+  </div>
+
+  {% if not rows %}
+  <div class="tdesk-card">
+    <p class="muted" style="margin:0">لا توجد طلبات استرداد معلّقة حالياً.</p>
+  </div>
+  {% endif %}
+
+  {% for row in rows %}
+  <div class="wr-card">
+    <div style="display:flex;justify-content:space-between;gap:0.75rem;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:800;font-size:1.05rem">{{ row.label }} <span class="muted" style="font-weight:600;font-size:0.85rem">#{{ row.customer_id }}</span></div>
+        <p class="muted" style="margin:0.25rem 0 0;font-size:0.85rem" dir="ltr">{{ row.phone or '—' }}</p>
+        {% if row.note %}<p style="margin:0.35rem 0 0;font-size:0.85rem;color:#334155">ملاحظة: {{ row.note }}</p>{% endif %}
+        <p class="muted" style="margin:0.35rem 0 0;font-size:0.78rem">طلب #{{ row.id }} · {{ pos_format_dt(row.created_at) if row.created_at else '—' }}</p>
+      </div>
+      <div style="text-align:left">
+        <div class="muted" style="font-size:0.78rem">أصل الطلب</div>
+        <div style="font-size:1.1rem;font-weight:700" dir="ltr">{{ '%.3f'|format(row.amount|float) }} د.ل</div>
+        {% if row.amount_paid|float > 0.0005 %}
+        <div style="font-size:0.82rem;color:#047857">مدفوع: {{ '%.3f'|format(row.amount_paid|float) }}</div>
+        {% endif %}
+        <div style="font-size:1.2rem;font-weight:800;color:#b91c1c" dir="ltr">متبقي {{ '%.3f'|format(row.remaining|float) }}</div>
+        <div class="muted" style="font-size:0.75rem">رصيد المحفظة الآن: {{ '%.3f'|format(row.wallet_balance|float) }}</div>
+      </div>
+    </div>
+
+    <form method="post" action="/pos/treasury/wallet-refunds/{{ row.id }}/fulfill" enctype="multipart/form-data" class="wr-fulfill" data-remaining="{{ '%.3f'|format(row.remaining|float) }}" autocomplete="off">
+      <p style="margin:0.65rem 0 0.25rem;font-size:0.85rem;font-weight:700;color:#1e40af">وزّع المبلغ على الخزائن (يمكن ترك خزينة بصفر)</p>
+      <div class="wr-grid">
+        {% for m in methods %}
+        {% set bal = method_bals.get(m.id, 0)|float %}
+        {% set rem = row.remaining|float %}
+        {% set is_owner = m.name_ar and ('مالك' in m.name_ar or 'ملكية' in m.name_ar) %}
+        {% set max_amt = rem if is_owner else ([bal, rem]|sort)[0] %}
+        <label>
+          {{ pos_wallet_option_label(m) }}
+          <span class="wr-hint" dir="ltr">رصيد {{ '%.3f'|format(bal) }}{% if is_owner %} · يُسمح بالسالب{% endif %}</span>
+          <input name="pay_amount_{{ m.id }}" type="number" step="0.001" min="0"
+                 max="{{ '%.3f'|format(max_amt) }}"
+                 value="0" class="wr-amt" data-kind="{{ m.kind.value if m.kind.value is defined else m.kind }}" />
+        </label>
+        {% endfor %}
+      </div>
+      <div class="wr-grid" style="margin-top:0.55rem">
+        <label>
+          ملاحظة إضافية (اختياري)
+          <input name="note" placeholder="مرجع داخلي / مستلم" />
+        </label>
+        <button class="btn btn-primary" type="submit">صرف المبالغ المدخلة</button>
+      </div>
+      <div class="wr-bank" style="display:none;margin-top:0.55rem;padding:0.55rem;background:#eff6ff;border:1px dashed #93c5fd;border-radius:8px">
+        <label style="color:#1e40af">رقم العملية المصرفية * (إن وُجد مبلغ مصرفي)</label>
+        <input name="bank_ref" style="margin-top:0.25rem;max-width:280px" />
+        <label style="color:#1e40af;margin-top:0.45rem">صورة إيصال التحويل *</label>
+        <input type="file" name="bank_transfer_proof" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+               style="margin-top:0.25rem;font-size:0.85rem" />
+      </div>
+      <p class="muted wr-sum" style="margin:0.45rem 0 0;font-size:0.82rem">مجموع هذه الدفعة: <strong dir="ltr">0.000</strong> / متبقي {{ '%.3f'|format(row.remaining|float) }}</p>
+    </form>
+    {% if row.amount_paid|float < 0.0005 %}
+    <form method="post" action="/pos/treasury/wallet-refunds/{{ row.id }}/cancel" style="margin-top:0.55rem"
+          onsubmit="return confirm('إلغاء هذا الطلب؟');">
+      <button class="btn" type="submit" style="font-size:0.82rem">إلغاء الطلب</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+<script>
+(function () {
+  function refresh(form) {
+    var total = 0;
+    var needBank = false;
+    form.querySelectorAll('.wr-amt').forEach(function (inp) {
+      var v = parseFloat(inp.value || '0') || 0;
+      total += v;
+      var kind = (inp.getAttribute('data-kind') || '').toUpperCase();
+      if (v > 0.0005 && kind === 'BANK') needBank = true;
+    });
+    var bank = form.querySelector('.wr-bank');
+    if (bank) bank.style.display = needBank ? 'block' : 'none';
+    var sum = form.querySelector('.wr-sum strong');
+    if (sum) sum.textContent = total.toFixed(3);
+  }
+  document.querySelectorAll('.wr-fulfill').forEach(function (form) {
+    form.querySelectorAll('.wr-amt').forEach(function (inp) {
+      inp.addEventListener('input', function () { refresh(form); });
+    });
+    form.addEventListener('submit', function (e) {
+      var total = 0;
+      form.querySelectorAll('.wr-amt').forEach(function (inp) {
+        total += parseFloat(inp.value || '0') || 0;
+      });
+      if (total <= 0.0005) {
+        e.preventDefault();
+        alert('أدخل مبلغاً في خزينة واحدة على الأقل.');
+        return;
+      }
+      var rem = parseFloat(form.getAttribute('data-remaining') || '0') || 0;
+      if (total > rem + 0.0005) {
+        e.preventDefault();
+        alert('مجموع الدفعات أكبر من المتبقي على الطلب.');
+      }
+    });
+    refresh(form);
+  });
+})();
+</script>
+{% endblock %}

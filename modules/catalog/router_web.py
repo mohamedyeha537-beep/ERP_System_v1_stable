@@ -30,6 +30,7 @@ from modules.catalog.expiry import apply_product_expiry_form
 from modules.catalog.bom_pricing import (
     apply_bom_pricing_to_product,
     bom_line_costs,
+    bom_packaging_cost,
     bom_total_cost,
     build_catalog_product_pricing_map,
     global_bom_adjust_pct,
@@ -518,6 +519,7 @@ async def new_product_submit(
     reorder_level: str = Form("0"),
     notes: str = Form(""),
     category_id: str = Form(""),
+    prep_minutes: str = Form(""),
     expiry_tracked: str = Form(""),
     expiry_warn_days: str = Form("7"),
     show_in_pos: str = Form("on"),
@@ -567,6 +569,9 @@ async def new_product_submit(
         ctx = _form_ctx(db, error=str(e))
         ctx["request"] = request
         return templates.TemplateResponse("catalog_product_form.html", ctx, status_code=400)
+    prep_val = None
+    if prep_minutes.strip().isdigit():
+        prep_val = max(1, min(240, int(prep_minutes.strip())))
     p = Product(
         name_ar=name_ar.strip(),
         sku=sku.strip() or None,
@@ -578,6 +583,7 @@ async def new_product_submit(
         reorder_level=Decimal(reorder_level.strip() or "0"),
         notes=notes.strip() or None,
         category_id=cat_id,
+        prep_minutes=prep_val,
         show_in_pos=k == ProductKind.FINAL_SELLABLE and show_in_pos == "on",
         show_in_shop=k == ProductKind.FINAL_SELLABLE and show_in_shop == "on",
         direct_purchase_enabled=(
@@ -650,6 +656,7 @@ async def edit_product_submit(
     reorder_level: str = Form("0"),
     notes: str = Form(""),
     category_id: str = Form(""),
+    prep_minutes: str = Form(""),
     is_active: str = Form(""),
     show_in_pos: str = Form(""),
     show_in_shop: str = Form(""),
@@ -711,6 +718,10 @@ async def edit_product_submit(
     p.reorder_level = Decimal(reorder_level.strip() or "0")
     p.notes = notes.strip() or None
     p.category_id = cat_id
+    if prep_minutes.strip().isdigit():
+        p.prep_minutes = max(1, min(240, int(prep_minutes.strip())))
+    else:
+        p.prep_minutes = None
     from modules.kds.section_rules import assign_product_kitchen_section_from_category
 
     assign_product_kitchen_section_from_category(db, p, force=False)
@@ -844,6 +855,7 @@ def bom_pricing_save(
 def _bom_page_context(db: DBSession, parent: Product, *, error: str | None = None, pricing_saved: bool = False, cost_saved: str | None = None, lines_saved: bool = False) -> dict:
     cost_rows = bom_line_costs(db, parent.id)
     total_cost = bom_total_cost(db, parent.id)
+    packaging_cost = bom_packaging_cost(db, parent.id)
     global_adj = global_bom_adjust_pct(db)
     suggested = suggested_sell_price(
         total_cost,
@@ -873,6 +885,7 @@ def _bom_page_context(db: DBSession, parent: Product, *, error: str | None = Non
         "cost_rows": cost_rows,
         "cost_by_line": {r.line_id: r for r in cost_rows},
         "total_cost": total_cost,
+        "packaging_cost": packaging_cost,
         "global_adjust_pct": global_adj,
         "suggested_price": suggested,
         "components": components,
@@ -1009,10 +1022,9 @@ async def bom_save_lines(
     try:
         old_cost = bom_total_cost(db, parent.id)
         save_bom_line_edits(db, parent, line_qty=line_qty, line_unit_cost=line_unit_cost)
-        for line_id, is_pkg in line_packaging.items():
-            ln = next((x for x in parent.bom_lines_as_parent if int(x.id) == int(line_id)), None)
-            if ln is not None:
-                ln.packaging_only = bool(is_pkg)
+        # مربعات التغليف غير المحددة لا تُرسل في POST — اضبط كل البنود صراحةً
+        for ln in parent.bom_lines_as_parent:
+            ln.packaging_only = bool(line_packaging.get(int(ln.id), False))
         db.flush()
         new_cost = bom_total_cost(db, parent.id)
         if parent.price_linked_to_bom and parent.bom_markup_pct is not None:

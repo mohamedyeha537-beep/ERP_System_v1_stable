@@ -1,0 +1,461 @@
+================================================================================
+  دليل أنظمة الإشعارات في النظام (POS / فندق)
+  تاريخ التوثيق: 2026-08-30
+================================================================================
+
+المحتوى:
+  1) الخلاصة السريعة
+  2) عدد الأماكن / الأنظمة
+  3) أين توجد القوالب؟
+  4) تفاصيل كل نظام إشعار
+  5) واجهات الإدارة (الروابط)
+  6) شروط التشغيل والإيقاف
+  7) الأحداث الرئيسية (event_key)
+  8) أين تعدّل كل نوع رسالة؟
+  9) ملاحظات مهمة
+
+
+--------------------------------------------------------------------------------
+1) الخلاصة السريعة
+--------------------------------------------------------------------------------
+
+- يوجد حوالي 8 أنظمة إشعار منفصلة في النظام.
+- القوالب ليست في مكان واحد؛ لذلك قد ترى رسالة ولا تجدها في شاشة القوالب.
+- المكان الرئيسي لتعديل معظم رسائل واتساب التلقائية:
+    /admin/notifications/templates
+  (جدول قاعدة البيانات: notification_templates)
+- النصوص الافتراضية عند التهيئة (seed):
+    modules/notifications/seed.py
+- التشغيل العام يعتمد على:
+    messaging_enabled  +  notifications_enabled
+  ثم مفاتيح TextMeBot، ثم تفعيل الحدث/المجموعة/القالب.
+
+
+--------------------------------------------------------------------------------
+2) عدد الأماكن / الأنظمة (~8)
+--------------------------------------------------------------------------------
+
+  1. محرك الإشعارات          modules/notifications
+  2. بوت المراسلات / Outbox  modules/messaging
+  3. إرسال فاتورة واتساب     modules/receipt_whatsapp (+ printing)
+  4. مركز النشاط             modules/dashboard_notify
+  5. تنبيهات المخزون القديمة modules/alerts
+  6. OTP المشرف              modules/security (supervisor OTP)
+  7. إشعار كاشير الطلب الأونلاين  modules/shop (staff notify)
+  8. توجيه مستلمي الفندق     modules/hotel/notify_routing
+     (ليس نظام إرسال مستقل؛ يحدد لمن تُرسل رسائل الفندق)
+
+
+--------------------------------------------------------------------------------
+3) أين توجد القوالب؟
+--------------------------------------------------------------------------------
+
+أ) القوالب الرئيسية (قابلة للتحرير من الواجهة)
+   المسار:     /admin/notifications/templates
+   الجدول:     notification_templates
+   الجداول المرتبطة:
+               notification_rules
+               notification_events
+               notification_logs
+               notification_routes
+               notification_actions
+   النماذج:    modules/notifications/models.py
+   العرض:      modules/notifications/templates.py  (render_template)
+   الأحداث:    modules/notifications/events.py
+   القيم الافتراضية: modules/notifications/seed.py
+   Hooks:      hotel_hooks.py, hotel_shift_hooks.py, treasury_hooks.py,
+               hr_hooks.py, inventory_hooks.py, marketing_hooks.py, hooks.py
+
+ب) قوالب المراسلة القديمة / الحملات
+   الجدول:     message_templates
+   الجداول:    message_rules, message_outbox, message_campaigns,
+               message_event_definitions, message_event_hooks,
+               customer_messaging_profiles
+   seed:       modules/messaging/seed.py
+   ملاحظة:     مسار /admin/messaging/templates غالباً يحوّل إلى
+               /admin/notifications/templates
+
+ج) نصوص مضمّنة في الكود (لا تظهر في شاشة القوالب)
+   - إيصال POS واتساب:
+       modules/printing/receipt_text.py  (build_sale_whatsapp_text)
+   - فاتورة حجز واتساب:
+       modules/receipt_whatsapp/service.py  (message_for_booking)
+   - OTP مشرف:
+       نص ثابت داخل دالة إرسال OTP
+   - طلب أونلاين للكاشير:
+       modules/shop/staff_notify.py  (build_cashier_order_whatsapp_body)
+
+د) إعدادات نصية منفصلة
+   - ترحيب الشات الذكي: إعدادات web_chat_* من /admin/messaging/web-chat
+   - رسائل مركز النشاط: /admin/activity  (activity_hub_wa_overrides)
+
+
+--------------------------------------------------------------------------------
+4) تفاصيل كل نظام إشعار
+--------------------------------------------------------------------------------
+
+--------------------------------------------------
+4.1 محرك الإشعارات (الأهم) — modules/notifications
+--------------------------------------------------
+الغرض:
+  واتساب تلقائي لأحداث النظام (طلبات، فندق، مخزون، خزينة، HR، ولاء…)
+
+التعديل:
+  /admin/notifications/templates
+
+الإرسال:
+  يمر عبر message_outbox ثم TextMeBot
+  (modules/notifications/providers/whatsapp.py)
+
+تشغيل/إيقاف (سلسلة):
+  1) messaging_enabled = مفعّل
+  2) notifications_enabled = مفعّل
+  3) المجموعة غير معطّلة (notification_modules_disabled)
+  4) الحدث غير معطّل (notification_events_disabled)
+  5) القالب والقاعدة is_active
+  6) مفتاح TextMeBot مناسب (مطعم أو فندق)
+
+من الكود:
+  notifications/service.py → enabled():
+    return notifications_enabled AND messaging_enabled
+
+
+--------------------------------------------------
+4.2 بوت المراسلات / Outbox — modules/messaging
+--------------------------------------------------
+الغرض:
+  طبقة الإرسال (طابور)، حملات، بث، شات ويب، موافقات، ولاء قديم
+
+واجهات:
+  /admin/messaging
+  /admin/messaging/campaigns
+  /admin/messaging/broadcast
+  /admin/messaging/web-chat
+  /admin/messaging/inbox
+
+تشغيل:
+  messaging_enabled
+  messaging_whatsapp_provider = textmebot | webhook
+  messaging_textmebot_apikey
+  messaging_textmebot_apikey_hotel   (لأحداث hotel.*)
+  messaging_outbox_worker_enabled
+  web_chat_enabled / web_chat_ai_enabled
+  موافقة العميل: customer_messaging_profiles.opt_in
+
+قنوات TextMeBot:
+  أحداث hotel.* → مفتاح الفندق
+  الباقي → مفتاح المطعم/العام
+
+
+--------------------------------------------------
+4.3 إرسال فاتورة واتساب — modules/receipt_whatsapp
+--------------------------------------------------
+الغرض:
+  إرسال إيصال POS أو فاتورة حجز (يدوياً أو عند الدفع)
+
+القالب:
+  ليس في قاعدة البيانات — مبني في الكود
+
+تشغيل:
+  pos_send_receipt_whatsapp
+  hotel_send_receipt_whatsapp
+  + messaging_enabled
+
+تعديل الإعداد من:
+  /admin/settings
+
+
+--------------------------------------------------
+4.4 مركز النشاط — modules/dashboard_notify
+--------------------------------------------------
+الغرض:
+  جرس/لوحة داخل النظام + إعادة إرسال بعض الأحداث لواتساب
+
+الجداول:
+  dashboard_activities
+  activity_hub_item_states
+  activity_hub_wa_overrides
+
+الواجهة:
+  /admin/activity
+
+تشغيل:
+  activity_hub_whatsapp_enabled
+  أرقام: activity_hub_wa_phones_* / overrides
+
+
+--------------------------------------------------
+4.5 تنبيهات المخزون القديمة — modules/alerts
+--------------------------------------------------
+الغرض:
+  بريد SMTP و/أو webhook واتساب لنقص المخزون/الصلاحية
+
+الواجهة:
+  /admin/alerts
+
+تشغيل:
+  وجود smtp_host و/أو whatsapp_webhook_url
+  (وقد يمر أيضاً عبر messaging)
+
+
+--------------------------------------------------
+4.6 OTP المشرف
+--------------------------------------------------
+الغرض:
+  رمز اعتماد استرداد/إلغاء
+
+القالب:
+  نص ثابت في الكود (غير قابل للتحرير من UI)
+
+تشغيل:
+  otp_require_pos_refund
+  otp_require_hotel_cancel
+  (+ messaging_enabled عملياً عبر outbox)
+
+
+--------------------------------------------------
+4.7 إشعار كاشير الطلب الأونلاين
+--------------------------------------------------
+الغرض:
+  واتساب للكاشير عند طلب /shop أو الشات
+
+القالب:
+  في الكود (build_cashier_order_whatsapp_body)
+
+تشغيل:
+  messaging_enabled
+  + رقم shop_online_staff_phone (أو messaging_admin_phone)
+
+حدث outbox:
+  shop.online_order
+
+
+--------------------------------------------------
+4.8 توجيه مستلمي الفندق — modules/hotel/notify_routing
+--------------------------------------------------
+الغرض:
+  تحديد لمن تذهب رسائل الحجز (شركة vs نزيل) وتكرار المطالبات
+  القالب الفعلي يبقى في محرك الإشعارات (hotel.*)
+
+أرقام خاصة:
+  hotel_maintenance_phone
+  hotel_cleaning_phone
+  hotel_laundry_phone
+  hotel_shift_supervisor_phone
+
+
+--------------------------------------------------------------------------------
+5) واجهات الإدارة (الروابط)
+--------------------------------------------------------------------------------
+
+محرك الإشعارات:
+  /admin/notifications                 تفعيل عام + أحداث + مجموعات
+  /admin/notifications/templates       ***** القوالب *****
+  /admin/notifications/rules           القواعد
+  /admin/notifications/routes          توجيه الأرقام
+  /admin/notifications/delivery        إعدادات WhatsApp / TextMeBot
+  /admin/notifications/logs            السجلات
+  /admin/notifications/analytics       التحليلات
+  /admin/notifications/inventory       (إن وُجدت شاشة مخزون للإشعارات)
+
+المراسلات:
+  /admin/messaging
+  /admin/messaging/templates           (غالباً تحويل للقوالب الجديدة)
+  /admin/messaging/campaigns
+  /admin/messaging/broadcast
+  /admin/messaging/web-chat
+  /admin/messaging/inbox
+
+أخرى:
+  /admin/settings                      إيصالات واتساب وغيرها
+  /admin/activity                      مركز النشاط
+  /admin/alerts                        تنبيهات قديمة
+
+
+--------------------------------------------------------------------------------
+6) شروط التشغيل والإيقاف
+--------------------------------------------------------------------------------
+
+أ) السلسلة العامة لمحرك الإشعارات (يجب تحققها بالترتيب المنطقي):
+
+  1. messaging_enabled = 1
+  2. مفتاح TextMeBot المناسب موجود
+  3. notifications_enabled = 1
+  4. الحدث غير موجود في notification_events_disabled
+  5. المجموعة غير موجودة في notification_modules_disabled
+  6. template.is_active و rule.is_active
+  7. رقم مستلم صالح (+ opt-in للعملاء في المسار القديم عند الحاجة)
+
+ب) مفاتيح الإعدادات المهمة:
+
+  messaging_enabled
+  notifications_enabled
+  notification_events_disabled     (JSON: قائمة أحداث معطّلة)
+  notification_modules_disabled    (JSON: قائمة مجموعات معطّلة)
+  messaging_whatsapp_provider
+  messaging_textmebot_apikey
+  messaging_textmebot_apikey_hotel
+  messaging_outbox_worker_enabled
+  hotel_guest_reminders_enabled
+  inventory_digest_enabled
+  treasury_notifications_enabled
+  pos_send_receipt_whatsapp
+  hotel_send_receipt_whatsapp
+  activity_hub_whatsapp_enabled
+  web_chat_enabled
+  web_chat_ai_enabled
+  otp_require_pos_refund
+  otp_require_hotel_cancel
+  shop_online_staff_phone
+  messaging_admin_phone
+
+ج) مجموعات الإشعارات (notification_modules_disabled):
+
+  orders      الطلبات والتوصيل          (order.*)
+  pos         نقطة البيع والجلسات       (pos.*)
+  kitchen     المطبخ                    (kitchen.*)
+  inventory   المخزون والمشتريات        (inventory.*)
+  treasury    الخزينة والأرصدة          (treasury.*)
+  hotel       الفندق والحجوزات          (hotel.*)
+  loyalty     الولاء والإحالات          (loyalty.* / referral.*)
+  customers   العملاء                   (customer.*)
+  hr          الموظفين                  (hr.*)
+
+  الملفات:
+    modules/notifications/event_settings.py
+    modules/notifications/module_settings.py
+
+
+--------------------------------------------------------------------------------
+7) الأحداث الرئيسية (event_key)
+--------------------------------------------------------------------------------
+
+طلبات:
+  order.created
+  order.confirmed
+  order.sent_to_kitchen
+  order.driver_assigned
+  order.out_for_delivery
+  order.delivered
+  order.cancelled
+
+ولاء / إحالة:
+  loyalty.points_earned
+  loyalty.points_redeemed
+  referral.*
+  customer.created
+
+POS:
+  pos.shift_opened
+  pos.shift_closed
+  pos.cash_shortage / cash_overage
+  void/cancel requested (حسب التسمية في events.py)
+
+خزينة / وردية:
+  treasury.*
+  shift.handover_*
+  shift.variance_*
+  shift.bank_transfer_*
+
+فندق:
+  hotel.booking_created
+  hotel.booking_confirmed
+  hotel.check_in_welcome
+  hotel.online_booking_request
+  hotel.checkout_reminder
+  hotel.late_checkout_charged
+  hotel.night_payment_due
+  hotel.balance_claim
+  hotel.unpaid_service_added
+  hotel.payment_received
+  hotel.room_maintenance / cleaning
+  hotel.laundry_order
+  hotel.shift_*
+
+مطبخ:
+  kitchen.ticket_created
+  kitchen.item_cancelled
+
+مخزون:
+  inventory.low_stock
+  inventory.out_of_stock
+  inventory.expiry_*
+  purchases / transfers / BOM … (حسب events.py)
+
+HR:
+  hr.attendance.*
+  hr.payroll.*
+  hr.advance.given
+  hr.deduction.created
+
+خارج محرك الإشعارات:
+  supervisor_otp.*
+  shop.online_order
+  receipt_whatsapp (إيصال/فاتورة)
+  حملات وبث messaging
+  تنبيهات /admin/alerts
+
+
+--------------------------------------------------------------------------------
+8) أين تعدّل كل نوع رسالة؟ (دليل سريع)
+--------------------------------------------------------------------------------
+
+حجز / تسكين / دفع فندق / صيانة / وردية / طلب / ولاء / مخزون / HR
+  → /admin/notifications/templates
+  → جدول notification_templates
+
+القيم الافتراضية عند إعادة الـ seed
+  → modules/notifications/seed.py
+
+حملات تسويقية
+  → /admin/messaging/campaigns
+  → message_templates
+
+نص إيصال POS واتساب
+  → كود: modules/printing/receipt_text.py
+
+نص فاتورة حجز واتساب
+  → كود: modules/receipt_whatsapp/service.py
+
+ترحيب الشات الذكي
+  → /admin/messaging/web-chat
+  → إعدادات web_chat_*
+
+رسالة مركز النشاط
+  → /admin/activity
+  → activity_hub_wa_overrides
+
+OTP مشرف / طلب أونلاين للكاشير
+  → مضمّنة في Python فقط (ليست في شاشة القوالب)
+
+
+--------------------------------------------------------------------------------
+9) ملاحظات مهمة
+--------------------------------------------------------------------------------
+
+1) إذا رأيت رسالة واتساب بصيغة معيّنة ولم تجدها في القوالب:
+   - ابحث أولاً في /admin/notifications/templates
+   - إن لم توجد: غالباً مكتوبة في ملف Python، أو في شاشة الشات/الحملات/النشاط
+
+2) مسار /admin/messaging/templates قديم نسبياً ويحوّل غالباً
+   إلى /admin/notifications/templates
+
+3) حتى مع وجود قالب نشط، لن تُرسل الرسالة إذا كان:
+   messaging_enabled أو notifications_enabled متوقفاً،
+   أو الحدث/المجموعة معطّلين،
+   أو مفتاح TextMeBot ناقصاً،
+   أو رقم المستلم غير صالح.
+
+4) أحداث الفندق (hotel.*) تستخدم عادة مفتاح:
+   messaging_textmebot_apikey_hotel
+
+5) يمكن استيراد/تصدير قوالب الإشعارات JSON من شاشة القوالب
+   (modules/notifications/template_transfer.py)
+
+6) للتحقق من رسائل أُرسلت أو فشلت:
+   /admin/notifications/logs
+
+
+================================================================================
+  نهاية الدليل
+================================================================================

@@ -138,6 +138,20 @@ def create_transfer_request_between(
     return tr
 
 
+def _assert_not_self_approve(
+    transfer: WarehouseTransfer, user_id: int | None
+) -> None:
+    """فصل المهام: من أنشأ التحويل لا يصادق على استلامه بنفسه."""
+    if (
+        user_id is not None
+        and transfer.created_by_id is not None
+        and int(transfer.created_by_id) == int(user_id)
+    ):
+        raise TransferError(
+            "فصل المهام: من أنشأ التحويل لا يمكنه المصادقة على الاستلام بنفسه."
+        )
+
+
 def approve_transfer_line(
     db: Session,
     line_id: int,
@@ -157,6 +171,7 @@ def approve_transfer_line(
     tr = db.get(WarehouseTransfer, line.transfer_id)
     if tr is None:
         raise TransferError("مستند الصرف غير موجود.")
+    _assert_not_self_approve(tr, user_id)
 
     qty = qty_received if qty_received is not None else line.qty_sent
     qty = Decimal(str(qty))
@@ -226,6 +241,7 @@ def reject_transfer_line(
     tr = db.get(WarehouseTransfer, line.transfer_id)
     if tr is None:
         raise TransferError("مستند الصرف غير موجود.")
+    _assert_not_self_approve(tr, user_id)
 
     main = db.get(Warehouse, tr.from_warehouse_id)
     dest = db.get(Warehouse, tr.to_warehouse_id)
@@ -267,6 +283,10 @@ def request_transfer_line_modify(
         raise TransferError("البند غير موجود.")
     if line.line_status != WarehouseTransferLineStatus.PENDING:
         raise TransferError("لا يمكن طلب تعديل على هذا البند.")
+
+    tr = db.get(WarehouseTransfer, line.transfer_id)
+    if tr is not None:
+        _assert_not_self_approve(tr, user_id)
 
     msg = (note or "").strip()
     if not msg:

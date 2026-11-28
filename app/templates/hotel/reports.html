@@ -102,10 +102,19 @@
   <p>الغرف: {{ occ.total_rooms }} · مشغولة: {{ occ.occupied }} · نسبة الإشغال: {{ occ.occupancy_rate }}%</p>
 </div>
 
+<div class="card" style="margin-top:1rem;border-color:#fca5a5;background:linear-gradient(180deg,#fef2f2 0%,#fff 60%)">
+  <h2 style="margin-top:0">تقرير تجاوز الأسعار (خصم أدمن)</h2>
+  <p class="muted" style="margin:0 0 0.75rem;max-width:42rem">
+    حجوزات سُجّل عليها خصم/إعفاء أدمن (سعر خاص أو ليالٍ مجانية) لمراجعة الانحراف عن السعر القياسي.
+  </p>
+  <a class="btn btn-primary" href="/admin/hotel/reports/price-overrides">فتح التقرير ←</a>
+</div>
+
 <div class="card" style="margin-top:1rem;border-color:#c4b5fd;background:linear-gradient(180deg,#f5f3ff 0%,#fff 60%)">
   <h2 style="margin-top:0">تقرير تأجير الشقق</h2>
   <p class="muted" style="margin:0 0 0.75rem;max-width:42rem">
-    لليوم أو لأي فترة: عدد الشقق المؤجّرة، القيمة المالية، المدفوع، والمتبقي — مع تفاصيل كل حجز.
+    لليوم أو لأي فترة: عدد الشقق المؤجّرة، إجمالي المبيعات، المحصّل، الباقي، وكم منها كاش وكم مصرف.
+    يمكن عرض اليوم أو الأسبوع أو الشهر أو أي تاريخين.
   </p>
   <a class="btn btn-primary" href="/admin/hotel/reports/bookings?from={{ today }}&to={{ today }}">تقرير اليوم ←</a>
   <a class="btn" href="/admin/hotel/reports/bookings" style="margin-inline-start:0.35rem">اختيار فترة</a>
@@ -121,6 +130,16 @@
   <a class="btn" href="/admin/hotel/settings#hotel-breakfast" style="margin-inline-start:0.35rem">إعداد محسوبة / غير محسوبة</a>
 </div>
 
+<div class="card" style="margin-top:1rem;border-color:#5eead4;background:linear-gradient(180deg,#f0fdfa 0%,#fff 60%)">
+  <h2 style="margin-top:0">تقرير قسم المغسلة</h2>
+  <p class="muted" style="margin:0 0 0.75rem;max-width:42rem">
+    إيرادات فواتير المغسلة على الشقق، ناقص مشتريات/تشغيل المغسلة ورواتب موظفيها — لصافي ربح القسم شهرياً.
+  </p>
+  <a class="btn btn-primary" href="/admin/hotel/reports/laundry?preset=month">تقرير هذا الشهر ←</a>
+  <a class="btn" href="/admin/hotel/reports/laundry" style="margin-inline-start:0.35rem">اختيار فترة</a>
+  <a class="btn" href="/admin/gl/accounts" style="margin-inline-start:0.35rem">شجرة الحسابات</a>
+</div>
+
 <div class="card" style="margin-top:1rem">
   <div style="display:flex;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;align-items:flex-start">
     <div>
@@ -128,6 +147,7 @@
       <p class="muted" style="margin:0;max-width:42rem">
         اختر الجهة بالضغط على اسمها — يُجهَّز التقرير حسب نطاقها (أجانب / ليبيون / الاثنان) ورقم واتساب أو البريد المسجّل لها.
         الفترة الافتراضية هي <strong>اليوم</strong>، ويمكن تغييرها إلى أمس أو أسبوع سابق.
+        يتضمّن التقرير عمود <strong>الوثيقة</strong> لمراجعة صور/مسح هويات النزلاء.
       </p>
     </div>
     <a class="btn btn-primary" href="/admin/hotel/security-authorities">+ إدارة الجهات</a>

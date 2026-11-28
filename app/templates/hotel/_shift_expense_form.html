@@ -1,0 +1,85 @@
+{# نموذج مصروف وردية الفندق — يُضمَّن في صفحة الجلسة وصفحة المصروفات المستقلة #}
+<div class="card" id="hotel-shift-expense" style="margin-bottom:1rem;border:2px solid #fecaca;background:#fff7ed;scroll-margin-top:1rem">
+  <h2 style="margin-top:0;color:#9a3412">تسجيل مصروفات الجلسة</h2>
+  <p class="muted" style="margin:0 0 0.75rem;font-size:0.88rem;line-height:1.5">
+    <strong>مصروف</strong> = صيانة تكييف/سباكة، أجرة فني، سلفة، فواتير تشغيل — <em>ليس</em> شراء مناديل أو منظفات.
+    للمناديل والمعطرات استخدم
+    <a href="/admin/consumables">مشتريات المستهلكات</a>.
+    كل بند مربوط بحساب مصروف في الدليل. بند السلفة يطلب اختيار الموظف.
+    <a href="/admin/shift-expense-categories">إدارة البنود</a>
+  </p>
+  {% if shift_expense_categories %}
+  <form method="post" action="/admin/hotel/shift/expense" class="row" id="hotel-shift-expense-form"
+    style="gap:0.5rem;flex-wrap:wrap;align-items:flex-end">
+    {% if expense_return_to %}
+    <input type="hidden" name="return_to" value="{{ expense_return_to }}" />
+    {% endif %}
+    <label>المبلغ *<input name="amount" type="number" step="0.001" min="0.001" required placeholder="0.000" /></label>
+    <label>وسيلة الدفع *
+      <select name="payment_method_id" required>
+        <option value="">— اختر —</option>
+        {% for m in methods %}<option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>البند *
+      <select name="category" id="hotel-shift-expense-category" required>
+        <option value="">— اختر البند —</option>
+        {% for key, label in shift_expense_categories %}
+        <option value="{{ key }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label id="hotel-shift-expense-employee-wrap" hidden>الموظف (سلفة) *
+      <select name="employee_id" id="hotel-shift-expense-employee">
+        <option value="">— اختر الموظف —</option>
+        {% for e in shift_expense_employees %}
+        <option value="{{ e.id }}">{{ e.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>ملاحظة<input name="note" placeholder="اختياري" /></label>
+    <button class="btn btn-primary" type="submit" style="background:#dc2626;border-color:#b91c1c;font-weight:700">تسجيل المصروف</button>
+  </form>
+  <script>
+  (function () {
+    var advanceKeys = {{ (shift_expense_advance_keys or ['advance']) | tojson }};
+    var cat = document.getElementById("hotel-shift-expense-category");
+    var wrap = document.getElementById("hotel-shift-expense-employee-wrap");
+    var emp = document.getElementById("hotel-shift-expense-employee");
+    function sync() {
+      if (!cat || !wrap || !emp) return;
+      var isAdv = advanceKeys.indexOf(cat.value) >= 0;
+      wrap.hidden = !isAdv;
+      emp.required = isAdv;
+      if (!isAdv) emp.value = "";
+    }
+    if (cat) cat.addEventListener("change", sync);
+    sync();
+  })();
+  </script>
+  {% else %}
+  <p class="muted" style="color:#b91c1c;margin:0">
+    لا بنود مصروف مفعّلة.
+    <a href="/admin/shift-expense-categories">أضف البنود من الإدارة</a>
+    واربط كل بند بحساب مصروف.
+  </p>
+  {% endif %}
+  {% if expenses %}
+  <table style="width:100%;margin-top:0.85rem;font-size:0.88rem">
+    <thead><tr><th>الوقت</th><th>البند</th><th>الوسيلة</th><th>المبلغ</th><th>ملاحظة</th></tr></thead>
+    <tbody>
+    {% for e in expenses %}
+    <tr>
+      <td>{{ pos_format_dt(e.created_at, '%H:%M') }}</td>
+      <td>{{ e.expense_category or '—' }}</td>
+      <td>{% if e.method %}{{ pos_wallet_label(e.method) }}{% else %}—{% endif %}</td>
+      <td style="color:#b91c1c;font-weight:700">− {{ '%.3f'|format(e.amount) }} د.ل</td>
+      <td class="muted">{{ e.notes or e.note or '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted" style="margin:0.75rem 0 0;font-size:0.86rem">لا مصروفات مسجّلة لهذه الجلسة بعد.</p>
+  {% endif %}
+</div>

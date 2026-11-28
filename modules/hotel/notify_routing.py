@@ -325,17 +325,19 @@ def build_company_balance_summary_lines(
     db: Session,
     company_id: int,
 ) -> tuple[list[dict[str, Any]], Decimal]:
-    """حجوزات الشركة ذات متبقٍ > 0 لملخص واحد."""
+    """حجوزات الشركة المسكنة ذات متبقٍ > 0 لملخص واحد.
+
+    المغادرون مستبعدون عمداً — لا رسائل «تسديد لدى الاستقبال» بعد المغادرة؛
+    ذمم المغادرين تُحصَّل من قائمة الذمم دون واتساب مجدول.
+    """
     from modules.hotel.booking_models import BookingStatus
-    from modules.hotel.folio import booking_balance_due
+    from modules.hotel.folio import claimable_whatsapp_due
 
     rows = list(
         db.scalars(
             select(HotelBooking).where(
                 HotelBooking.company_customer_id == int(company_id),
-                HotelBooking.booking_status.in_(
-                    (BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT)
-                ),
+                HotelBooking.booking_status == BookingStatus.CHECKED_IN,
             )
         ).all()
     )
@@ -343,7 +345,7 @@ def build_company_balance_summary_lines(
     total = Decimal("0")
     for b in rows:
         try:
-            bal = booking_balance_due(db, int(b.id))
+            bal = claimable_whatsapp_due(db, b)
         except Exception:  # noqa: BLE001
             bal = Decimal("0")
         if bal <= Decimal("0.001"):

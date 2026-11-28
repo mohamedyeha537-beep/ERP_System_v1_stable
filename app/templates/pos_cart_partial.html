@@ -35,21 +35,25 @@
         {% if sale %}
         <div class="pos-qty-stepper" aria-label="الكمية">
           <form
+            method="post"
             hx-post="/pos/adjust-line/{{ line.id }}"
             hx-target="#pos-sidebar-live"
             hx-swap="innerHTML"
             style="display: inline; margin: 0"
           >
+            {% include "_csrf_field.html" %}
             <input type="hidden" name="delta" value="-1" />
             <button class="btn pos-qty-btn" type="submit" title="تقليل" aria-label="تقليل الكمية">−</button>
           </form>
           <span class="pos-qty-value">{{ pos_qty(line.quantity) }}</span>
           <form
+            method="post"
             hx-post="/pos/adjust-line/{{ line.id }}"
             hx-target="#pos-sidebar-live"
             hx-swap="innerHTML"
             style="display: inline; margin: 0"
           >
+            {% include "_csrf_field.html" %}
             <input type="hidden" name="delta" value="1" />
             <button class="btn pos-qty-btn" type="submit" title="زيادة" aria-label="زيادة الكمية">+</button>
           </form>
@@ -66,11 +70,13 @@
       <td class="pos-cart-actions">
         {% if sale and line_deletable %}
         <form
+          method="post"
           hx-post="/pos/remove-line/{{ line.id }}"
           hx-target="#pos-sidebar-live"
           hx-swap="innerHTML"
           style="display: inline; margin: 0"
         >
+          {% include "_csrf_field.html" %}
           <button class="btn btn-danger pos-line-del" type="submit" title="حذف من السلة" aria-label="حذف من السلة">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="3 6 5 6 21 6"></polyline>
@@ -87,6 +93,7 @@
           aria-label="مسح صنف مُرسَل"
           data-line-id="{{ line.id }}"
           data-product-name="{{ line.product.name_ar }}"
+          data-line-amount="{{ '%.3f'|format((line.unit_price|float) * (line_sent_qty|float)) }}"
           {% if not void_supervisor_configured %}disabled style="opacity:0.45"{% endif %}>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="3 6 5 6 21 6"></polyline>

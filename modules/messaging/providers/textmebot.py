@@ -8,12 +8,26 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import TypedDict
+from contextvars import ContextVar, Token
+from typing import Callable, TypedDict, TypeVar
 
 from modules.messaging.send_gap import MIN_SEND_GAP_SEC, wait_send_gap
 from modules.common.safe_http_url import is_safe_http_url
 
 LOG = logging.getLogger("messaging.textmebot")
+
+# يُفتح فقط من البوابة بعد فحص messaging_enabled. أي استدعاء آخر لا يصل إلى HTTP.
+_HTTP_PERMIT: ContextVar[bool] = ContextVar("textmebot_http_permit", default=False)
+_T = TypeVar("_T")
+
+
+def run_with_http_permit(fn: Callable[[], _T]) -> _T:
+    """سماح لطلب TextMeBot واحد — لا تستدعِها إلا البوابة بعد فحص المفتاح العام."""
+    token: Token[bool] = _HTTP_PERMIT.set(True)
+    try:
+        return fn()
+    finally:
+        _HTTP_PERMIT.reset(token)
 
 DEFAULT_BASE_URL = "http://api.textmebot.com/send.php"
 MAX_BUTTONS = 3
@@ -149,6 +163,12 @@ def _request_send(
     max_retries: int = 2,
 ) -> str:
     """TextMeBot يقبل GET (موصى به) — POST JSON لا يُمرَّر apikey بشكل صحيح."""
+    if not _HTTP_PERMIT.get():
+        LOG.info(
+            "WHATSAPP_OUTBOUND_SUPPRESSED source=%s reason=global_disabled",
+            "textmebot.transport",
+        )
+        raise RuntimeError("WHATSAPP_OUTBOUND_SUPPRESSED reason=global_disabled")
     from modules.common.safe_http import open_safe_http
     from modules.common.safe_http_url import assert_safe_http_url
 

@@ -25,9 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-DEFAULT_SOURCE = Path(r"C:\Users\PIXEL\OneDrive\Desktop\سيف\pos-backup-20260615-231016.sql")
-PREPARED_REL = Path("deploy/backups/prepared-live-backup-20260615.sql")
+DEFAULT_SOURCE = None
 APP_DB = "pos_db"
+APP_USER = "pos_user"
+APP_PASS = "pos_local_dev"
 
 # مسارات mysql.exe الشائعة على Windows (XAMPP)
 MYSQL_BIN_CANDIDATES = [
@@ -45,6 +46,31 @@ PHYSICAL_STATUS_FIXES = {
     "'out_of_service'": "'OUT_OF_SERVICE'",
     "'blocked'": "'BLOCKED'",
 }
+
+
+def latest_download_backup() -> Path | None:
+    downloads = Path.home() / "Downloads"
+    if not downloads.is_dir():
+        return None
+    matches = sorted(
+        downloads.glob("pos-backup-*.sql"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    return matches[0] if matches else None
+
+
+def resolve_source(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    latest = latest_download_backup()
+    if latest is not None:
+        print(f"أحدث نسخة في التحميلات: {latest.name}")
+        return latest
+    raise SystemExit(
+        "لم يُعثر على pos-backup-*.sql في مجلد التحميلات.\n"
+        "اسحب ملف .sql إلى import-live-backup.bat أو مرّر --source."
+    )
 
 
 def _find_mysql_bin() -> Path | None:
@@ -65,17 +91,23 @@ def prepare_sql(source: Path, dest: Path) -> Path:
     raw = source.read_text(encoding="utf-8")
     out = raw
 
-    # توضيح في الترويسة
-    out = out.replace(
-        "Database: posbaytak_pos_system",
-        "Database: pos_db (prepared for local import)",
-        1,
-    )
-    out = out.replace(
-        "Dumping routines for database 'posbaytak_pos_system'",
-        "Dumping routines for database 'pos_db'",
-        1,
-    )
+    # توضيح في الترويسة — أسماء قواعد الإنتاج المختلفة
+    for prod_name in (
+        "posbaytak_pos_system",
+        "baytakbaytak_baytak_hotel_res_",
+    ):
+        out = out.replace(
+            f"Database: {prod_name}",
+            "Database: pos_db (prepared for local import)",
+            1,
+        )
+        out = out.replace(
+            f"Dumping routines for database '{prod_name}'",
+            "Dumping routines for database 'pos_db'",
+            1,
+        )
+        out = out.replace(f"USE `{prod_name}`", f"USE `{APP_DB}`")
+        out = out.replace(f"USE {prod_name}", f"USE `{APP_DB}`")
 
     # DEFAULT في CREATE TABLE
     out = out.replace(
@@ -148,7 +180,14 @@ def recreate_database(
                 f"CREATE DATABASE `{APP_DB}` "
                 "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
             )
-            cur.execute(f"GRANT ALL PRIVILEGES ON `{APP_DB}`.* TO %s@'localhost'", (app_user,))
+            for app_host in ("localhost", "127.0.0.1"):
+                cur.execute(
+                    f"CREATE USER IF NOT EXISTS '{app_user}'@'{app_host}' "
+                    f"IDENTIFIED BY '{APP_PASS}'"
+                )
+                cur.execute(
+                    f"GRANT ALL PRIVILEGES ON `{APP_DB}`.* TO '{app_user}'@'{app_host}'"
+                )
             cur.execute("FLUSH PRIVILEGES")
         conn.commit()
         print(f"✓ أُعيد إنشاء قاعدة `{APP_DB}` (فارغة)")
@@ -260,12 +299,17 @@ def patch_and_verify() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="تهيئة واستيراد نسخة السيرفر الفعلي")
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE, help="ملف .sql الأصلي")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=None,
+        help="ملف .sql الأصلي. بدون هذا الخيار يُستخدم أحدث pos-backup-*.sql في التحميلات",
+    )
     parser.add_argument(
         "--dest",
         type=Path,
-        default=ROOT / PREPARED_REL,
-        help="ملف SQL المُهيّأ",
+        default=None,
+        help="ملف SQL المُهيّأ (افتراضي: deploy/backups/prepared-<اسم المصدر>)",
     )
     parser.add_argument("--prepare-only", action="store_true", help="تهيئة الملف فقط")
     parser.add_argument("--import", dest="do_import", action="store_true", help="استيراد فقط")
@@ -286,7 +330,9 @@ def main() -> None:
         parser.print_help()
         return
 
-    prepared = prepare_sql(args.source, args.dest)
+    source = resolve_source(args.source)
+    dest = args.dest or (ROOT / "deploy" / "backups" / f"prepared-{source.stem}.sql")
+    prepared = prepare_sql(source, dest)
 
     if args.prepare_only:
         print()

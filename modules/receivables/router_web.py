@@ -1,6 +1,7 @@
 """تقرير الذمم المدينة — ديون العملاء والتحصيل."""
 from __future__ import annotations
 
+from decimal import Decimal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Query, Request
@@ -15,6 +16,7 @@ from modules.payments.models import PaymentMethod
 from modules.receivables.service import (
     InvoicePayStatus,
     ReceivablesError,
+    ReceivablesSummary,
     build_receivable_rows,
     collect_sale_receivable,
     customer_debt_groups,
@@ -22,7 +24,6 @@ from modules.receivables.service import (
     get_receivable_invoice_detail,
     list_receive_methods_for_collection,
     parse_collection_amount,
-    receivables_summary,
 )
 
 router = APIRouter(prefix="/reports", tags=["receivables"])
@@ -52,6 +53,8 @@ def receivables_page(
     pay: str = Query("all"),
     context: str = Query("all"),
     balance_only: int = Query(1, ge=0, le=1),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
 ):
     blocked = _redirect_unless_pos_reports(request, user)
     if blocked is not None:
@@ -62,6 +65,8 @@ def receivables_page(
         pay_filter = "all"
     ctx_filter = (context or "all").lower()
     only_bal = balance_only == 1
+    page_size = max(1, min(int(page_size or 50), 100))
+    page = max(1, int(page or 1))
     restaurant_hotel_invoices_only = False
     context_options = [
         ("all", "كل السياقات"),
@@ -70,14 +75,40 @@ def receivables_page(
         ("EXTERNAL", "طلبات خارجية"),
     ]
 
-    summary = receivables_summary(db, context_filter=ctx_filter)
-    rows = build_receivable_rows(
-        db,
-        pay_filter=pay_filter,
-        context_filter=ctx_filter,
-        only_with_balance=only_bal,
+    # مسح واحد مجمّع: ملخص السياق + قائمة مفلترة + ترقيم (بدون N+1)
+    all_ctx = build_receivable_rows(db, context_filter=ctx_filter)
+    total = Decimal("0")
+    with_bal = unpaid = partial = paid_n = 0
+    for r in all_ctx:
+        if r.outstanding > 0:
+            total += r.outstanding
+            with_bal += 1
+        if r.pay_status == InvoicePayStatus.UNPAID:
+            unpaid += 1
+        elif r.pay_status == InvoicePayStatus.PARTIAL:
+            partial += 1
+        else:
+            paid_n += 1
+    summary = ReceivablesSummary(
+        total_outstanding=total.quantize(Decimal("0.001")),
+        invoice_count_with_balance=with_bal,
+        unpaid_count=unpaid,
+        partial_count=partial,
+        paid_count=paid_n,
     )
-    by_customer = customer_debt_groups(rows)
+    filtered = all_ctx
+    if pay_filter != "all":
+        try:
+            pf = InvoicePayStatus(pay_filter)
+            filtered = [r for r in filtered if r.pay_status == pf]
+        except ValueError:
+            pass
+    if only_bal:
+        filtered = [r for r in filtered if r.outstanding > 0]
+    total_count = len(filtered)
+    offset = (page - 1) * page_size
+    rows = filtered[offset : offset + page_size]
+    by_customer = customer_debt_groups(filtered)
 
     return templates.TemplateResponse(
         "reports_receivables.html",
@@ -92,6 +123,11 @@ def receivables_page(
             "status_labels": _STATUS_LABELS,
             "context_options": context_options,
             "restaurant_hotel_invoices_only": restaurant_hotel_invoices_only,
+            "page": page,
+            "page_size": page_size,
+            "total_count": total_count,
+            "has_prev": page > 1,
+            "has_next": offset + len(rows) < total_count,
         },
     )
 

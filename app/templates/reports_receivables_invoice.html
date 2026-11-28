@@ -32,9 +32,9 @@
   <h2 style="margin-top:0">ملخص الفاتورة</h2>
   <p><strong>الزبون / الطرف:</strong> {{ row.party_label }}</p>
   {% if row.room_number %}
-  <p><strong>الغرفة / الشقة:</strong> {{ row.room_number }}{% if row.guest_name %} — {{ row.guest_name }}{% endif %}</p>
+  <p><strong>الشقة:</strong> {{ row.room_number }}{% if row.guest_name %} — {{ row.guest_name }}{% endif %}</p>
   {% elif row.context_type.value == 'ROOM' %}
-  <p><strong>الغرفة / الشقة:</strong> <span class="muted">غير مربوطة في السجل — راجع قيد الشقة من نقطة البيع</span></p>
+  <p><strong>الشقة:</strong> <span class="muted">غير مربوطة في السجل — راجع قيد الشقة من نقطة البيع</span></p>
   {% endif %}
   <p><strong>التاريخ:</strong> {{ pos_format_dt(sale.created_at, '%Y-%m-%d %H:%M') if sale.created_at else '—' }}</p>
   <p><strong>صافي الفاتورة:</strong> {{ row.net_total }} د.ل</p>
@@ -90,7 +90,7 @@
       <label>وسيلة التحصيل</label>
       <select name="payment_method_id" required>
         {% for m in pay_methods %}
-        <option value="{{ m.id }}">{{ pos_wallet_label(m) }}</option>
+        <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
         {% endfor %}
       </select>
     </div>

@@ -45,14 +45,14 @@ DEFAULTS: dict[str, str] = {
     # عرض اسم المتجر بجانب الشعار
     "brand_show_name_in_header": "1",
     # نصوص الواجهة والطباعة
-    "brand_pos_label": "نقطة البيع — بيتك",
-    "brand_header_tagline": "Bayatak — Roof Caffee",
+    "brand_pos_label": "مطعم ومقهى روف",
+    "brand_header_tagline": "Roof Café — Baytak",
     "brand_footer_tagline": (
-        "نظام نقطة بيع متكامل لكافيه روف الفندق: مبيعات، مخزون، فندق، "
+        "نظام نقطة بيع متكامل لكافيه روف: مبيعات، مخزون، فندق، "
         "موظفون، رواتب، وتقارير محاسبية."
     ),
-    "brand_receipt_title": "فاتورة بيع",
-    "brand_receipt_footer_text": "شكراً لزيارتكم بيتك — نتمنى لكم يوماً سعيداً",
+    "brand_receipt_title": "فاتورة",
+    "brand_receipt_footer_text": "شكراً لزيارتكم روف — نتمنى لكم يوماً سعيداً",
     # هوية الفندق (منفصلة عن المطعم)
     "brand_hotel_name": "بيتك للشقق الفندقية",
     "brand_hotel_logo_filename": "",
@@ -380,6 +380,106 @@ def get_hotel_branding(db: Session) -> dict:
 def hotel_display_name(db: Session) -> str:
     """اسم الفندق للواجهة والرسائل — منفصل عن اسم المطعم."""
     return get_hotel_branding(db)["name"]
+
+
+def restaurant_display_name(db: Session) -> str:
+    """اسم المطعم للفواتير والواجهة — منفصل عن اسم الفندق."""
+    name = (get_branding(db).get("pos_label") or "").strip()
+    if name:
+        return name
+    return _normalize_text(
+        get_setting(db, "store_name", DEFAULTS["brand_pos_label"]),
+        DEFAULTS["brand_pos_label"],
+        120,
+    )
+
+
+def apply_restaurant_branding_to_request(request, db: Session) -> dict:
+    """يفرض هوية المطعم على الطلب — لفواتير POS حتى لو كان وضع العرض فندق."""
+    brand = get_branding(db)
+    try:
+        request.state.brand = brand
+        request.state.store_name = restaurant_display_name(db)
+    except Exception:  # noqa: BLE001
+        pass
+    return brand
+
+
+def apply_hotel_branding_to_request(request, db: Session) -> dict:
+    """يفرض هوية الفندق على الطلب — لفواتير المغسلة ومستندات الشقق."""
+    from modules.platform.business_domain import BusinessDomain
+
+    brand = resolve_active_branding(db, domain=BusinessDomain.HOTEL)
+    try:
+        request.state.brand = brand
+        request.state.store_name = hotel_display_name(db)
+    except Exception:  # noqa: BLE001
+        pass
+    return brand
+
+
+def sale_uses_hotel_receipt_branding(db: Session, sale) -> bool:
+    """هل يجب أن تظهر فاتورة البيع بهوية الفندق (مغسلة) وليس المطعم؟
+
+    فاتورة مطعم مقيدة على شقة تبقى بهوية المطعم.
+    فاتورة مغسلة (مقيدة أو غيرها) تستخدم هوية الفندق.
+    """
+    if sale is None:
+        return False
+    from sqlalchemy import select
+
+    from modules.hotel.folio import is_laundry_service
+
+    sale_id = getattr(sale, "id", None)
+    if sale_id:
+        try:
+            from modules.hotel.booking_models import HotelBookingService
+
+            svc = db.scalar(
+                select(HotelBookingService)
+                .where(HotelBookingService.sale_id == int(sale_id))
+                .order_by(HotelBookingService.id.desc())
+                .limit(1)
+            )
+        except Exception:  # noqa: BLE001
+            svc = None
+        if svc is not None:
+            code = (getattr(svc, "service_code", None) or "").strip().upper()
+            if code == "LAUNDRY" or is_laundry_service(getattr(svc, "name_ar", None)):
+                return True
+            if code in ("POS_RESTAURANT", "RESTAURANT", "MEALS", "FOOD"):
+                return False
+
+    lines = list(getattr(sale, "lines", None) or [])
+    if not lines:
+        return False
+    laundry_hits = 0
+    for line in lines:
+        pname = ""
+        prod = getattr(line, "product", None)
+        if prod is not None:
+            pname = getattr(prod, "name_ar", None) or ""
+        if not pname:
+            pname = getattr(line, "line_note", None) or ""
+        text = str(pname)
+        if text.startswith("مغسلة") or is_laundry_service(text):
+            laundry_hits += 1
+    return laundry_hits > 0 and laundry_hits >= (len(lines) + 1) // 2
+
+
+def apply_sale_receipt_branding_to_request(
+    request, db: Session, sale
+) -> tuple[dict, str, str]:
+    """هوية الفاتورة حسب نوع البيع: مطعم أو فندق/مغسلة.
+
+    Returns:
+        (brand_dict, store_name, identity) حيث identity = restaurant | hotel
+    """
+    if sale_uses_hotel_receipt_branding(db, sale):
+        brand = apply_hotel_branding_to_request(request, db)
+        return brand, hotel_display_name(db), "hotel"
+    brand = apply_restaurant_branding_to_request(request, db)
+    return brand, restaurant_display_name(db), "restaurant"
 
 
 def get_hotel_store_branding(db: Session) -> dict:

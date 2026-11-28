@@ -25,7 +25,10 @@ from modules.authz.permissions import (
 from modules.hotel.shift_activity import compute_hotel_shift_activity
 from modules.hotel.shift_close_rows import build_hotel_shift_close_rows
 from modules.hotel.shift_expenses import (
+    classify_shift_expenses,
+    expense_display_label,
     hotel_shift_expense_ui_context,
+    is_wallet_refund_expense,
     list_hotel_expense_methods,
     list_shift_expenses,
     record_hotel_shift_expense,
@@ -280,7 +283,10 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
     if open_s:
         from datetime import datetime, timezone
 
-        from modules.hotel.shift_close_rows import hotel_shift_expected_drawers
+        from modules.hotel.shift_close_rows import (
+            build_hotel_shift_close_rows,
+            resolve_hotel_shift_close_expectation,
+        )
 
         try:
             end_at = (
@@ -288,11 +294,8 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
                 if open_s.closed_at
                 else datetime.now(timezone.utc)
             )
-            activity = compute_hotel_shift_activity(
-                db, ensure_utc(open_s.opened_at), end_at
-            )
-            exp_cash, exp_bank, cash_exp, bank_exp = hotel_shift_expected_drawers(
-                db, open_s, activity
+            activity, exp_cash, exp_bank, cash_exp, bank_exp = (
+                resolve_hotel_shift_close_expectation(db, open_s, end_at=end_at)
             )
             handover_progress = hotel_handover_progress(
                 db, open_s, expected_cash=exp_cash, expected_bank=exp_bank
@@ -311,6 +314,8 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
                 opening_bank=getattr(open_s, "opening_bank", None),
                 cash_expenses=cash_exp,
                 bank_expenses=bank_exp,
+                handed_cash=handover_progress.handed_cash if handover_progress else None,
+                handed_bank=handover_progress.handed_bank if handover_progress else None,
             )
             if not close_rows:
                 close_rows_error = "تعذّر بناء بنود عدّ الكاش والمصرف."
@@ -359,6 +364,15 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
         if open_s
         else []
     )
+    shift_open_span_hours = 0.0
+    if open_s is not None and open_s.opened_at is not None:
+        from app.datetime_local import ensure_utc, now_local
+
+        opened = ensure_utc(open_s.opened_at)
+        span = now_local().astimezone(opened.tzinfo) - opened
+        shift_open_span_hours = max(0.0, span.total_seconds() / 3600.0)
+    from modules.platform.business_domain import is_system_admin
+
     return templates.TemplateResponse(
         "hotel/shift.html",
         {
@@ -386,6 +400,7 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
             "close_policy": close_policy,
             "carry_recipients": carry_recipients,
             "handover_progress": handover_progress,
+            "shift_open_span_hours": shift_open_span_hours,
             "handover_action": "/admin/hotel/shift/handover",
             "default_carry_employee_id": (
                 last_cash_handover_recipient(db, hotel_shift_id=open_s.id)
@@ -405,6 +420,7 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
             )
             if open_s
             else 0,
+            "is_system_admin": is_system_admin(user),
         },
     )
 
@@ -449,6 +465,7 @@ def hotel_shift_close(
     counted_bank: str = Form(""),
     close_destination: str = Form(""),
     carried_to_employee_id: str = Form(""),
+    accept_counted_no_charge: str = Form(""),
 ):
     open_s = get_open_shift(db)
     if open_s is None:
@@ -476,6 +493,20 @@ def hotel_shift_close(
             + quote("أدخل بيان الإغلاق — الوصف إلزامي قبل إقفال الجلسة."),
             status_code=302,
         )
+    from modules.platform.business_domain import is_system_admin
+
+    accept_no_charge = (accept_counted_no_charge or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    )
+    if accept_no_charge and not is_system_admin(user):
+        return RedirectResponse(
+            "/admin/hotel/shift?error="
+            + quote("خيار اعتماد المعدود دون تحميل الموظف للأدمن فقط."),
+            status_code=302,
+        )
     try:
         close_shift(
             db,
@@ -491,12 +522,35 @@ def hotel_shift_close(
                 if (carried_to_employee_id or "").strip().isdigit()
                 else None
             ),
+            accept_counted_no_charge=accept_no_charge,
         )
         db.commit()
         shift_id = open_s.id
         clear_hotel_operator_session(request)
     except (HotelShiftError, InvalidOperation) as e:
         db.rollback()
+        try:
+            from modules.session_activity.decision_log import record_decision
+            from modules.session_activity.models import DOMAIN_HOTEL
+
+            record_decision(
+                db,
+                domain=DOMAIN_HOTEL,
+                action="shift_close_refused",
+                summary_ar=(
+                    f"رُفض إقفال جلسة الفندق"
+                    f"{(' #' + str(open_s.id)) if open_s is not None else ''}: {e}"
+                ),
+                shift_id=int(open_s.id) if open_s is not None else None,
+                user_id=user.id,
+                entity_type="hotel_shift",
+                entity_id=int(open_s.id) if open_s is not None else None,
+                commit=True,
+            )
+        except Exception:
+            import logging
+
+            logging.getLogger("pos.decisions").exception("فشل تسجيل رفض الإقفال")
         return RedirectResponse(f"/admin/hotel/shift?error={quote(str(e))}", status_code=302)
     # نفس نمط المطعم: بعد الإقفال شاشة الجلسة مع ملخص، أو شاشة الرقم السري للكاشير
     if requires_hotel_shift_pin(user):
@@ -640,9 +694,43 @@ def hotel_shift_bank_declare(
     return RedirectResponse("/admin/hotel/shift?saved=bank", status_code=302)
 
 
-@shifts_router.get("/shift/expense")
-def hotel_shift_expense_get(_: User = Depends(_shift_view)):
-    return RedirectResponse("/admin/hotel/shift#hotel-shift-expense", status_code=302)
+@shifts_router.get("/shift/expense", response_class=HTMLResponse)
+def hotel_shift_expense_get(
+    request: Request, db: DBSession, user: User = Depends(_shift_view)
+):
+    from modules.authz.capability import treasury_clerk_desk_redirect
+
+    blocked_clerk = treasury_clerk_desk_redirect(user)
+    if blocked_clerk is not None:
+        return blocked_clerk
+    guard = require_hotel_shift_session(request, db, user)
+    if isinstance(guard, RedirectResponse):
+        return guard
+
+    open_s = get_open_shift(db) or guard
+    expenses = list_shift_expenses(db, open_s.id) if open_s else []
+    methods = list_hotel_expense_methods(db) if open_s else []
+    expense_ui = (
+        hotel_shift_expense_ui_context(db)
+        if open_s
+        else {
+            "shift_expense_categories": [],
+            "shift_expense_advance_keys": [],
+            "shift_expense_employees": [],
+        }
+    )
+    return templates.TemplateResponse(
+        "hotel/shift_expense.html",
+        {
+            "request": request,
+            "open_shift": open_s,
+            "expenses": expenses,
+            "methods": methods,
+            "error": request.query_params.get("error"),
+            "saved": request.query_params.get("saved") == "expense",
+            **expense_ui,
+        },
+    )
 
 
 @shifts_router.post("/shift/expense")
@@ -654,12 +742,22 @@ def hotel_shift_expense(
     category: str = Form(""),
     note: str = Form(""),
     employee_id: str = Form(""),
+    return_to: str = Form(""),
 ):
+    dest = (
+        "/admin/hotel/shift/expense"
+        if (return_to or "").strip() == "standalone"
+        else "/admin/hotel/shift"
+    )
     open_s = get_open_shift(db)
     if open_s is None:
-        return RedirectResponse("/admin/hotel/shift?error=لا+جلسة+مفتوحة", status_code=302)
+        return RedirectResponse(
+            f"{dest}?error={quote('لا جلسة مفتوحة')}", status_code=302
+        )
     if not (payment_method_id or "").strip().isdigit():
-        return RedirectResponse("/admin/hotel/shift?error=اختر+وسيلة+الدفع", status_code=302)
+        return RedirectResponse(
+            f"{dest}?error={quote('اختر وسيلة الدفع')}", status_code=302
+        )
     emp_id = int(employee_id) if (employee_id or "").strip().isdigit() else None
     try:
         record_hotel_shift_expense(
@@ -675,15 +773,17 @@ def hotel_shift_expense(
         db.commit()
     except (HotelShiftError, InvalidOperation) as e:
         db.rollback()
-        return RedirectResponse(f"/admin/hotel/shift?error={quote(str(e))}", status_code=302)
+        return RedirectResponse(f"{dest}?error={quote(str(e))}", status_code=302)
     except Exception as e:
         db.rollback()
         return RedirectResponse(
-            f"/admin/hotel/shift?error={quote('تعذّر تسجيل المصروف: ' + str(e))}",
+            f"{dest}?error={quote('تعذّر تسجيل المصروف: ' + str(e))}",
             status_code=302,
         )
+    if dest.endswith("/expense"):
+        return RedirectResponse(f"{dest}?saved=expense", status_code=302)
     return RedirectResponse(
-        "/admin/hotel/shift?saved=expense#hotel-shift-expense",
+        f"{dest}?saved=expense#hotel-shift-expense",
         status_code=302,
     )
 
@@ -696,6 +796,8 @@ def hotel_shift_settings_page(request: Request, db: DBSession, _: User = Depends
     if len(schedules) < 3:
         schedules = [dict(x) for x in DEFAULT_SCHEDULES]
     close_policy = load_hotel_shift_close_policy(db)
+    from modules.settings.service import get_setting
+
     return templates.TemplateResponse(
         "hotel/shift_settings.html",
         {
@@ -706,6 +808,12 @@ def hotel_shift_settings_page(request: Request, db: DBSession, _: User = Depends
             "overdue_enabled": overdue_alerts_enabled(db),
             "hotel_shift_allow_next_shift_carry": close_policy.allow_carry,
             "hotel_shift_allow_treasury_close": close_policy.allow_treasury,
+            "hotel_shift_close_variance_max": get_setting(
+                db, "hotel_shift_close_variance_max", "150"
+            ),
+            "hotel_shift_close_variance_pct": get_setting(
+                db, "hotel_shift_close_variance_pct", "3"
+            ),
             "saved": request.query_params.get("saved"),
         },
     )
@@ -729,6 +837,8 @@ def hotel_shift_settings_save(
     overdue_enabled: str = Form(""),
     hotel_shift_allow_next_shift_carry: str = Form(""),
     hotel_shift_allow_treasury_close: str = Form(""),
+    hotel_shift_close_variance_max: str = Form("150"),
+    hotel_shift_close_variance_pct: str = Form("3"),
 ):
     from modules.payments.shift_carry import save_hotel_shift_close_policy
 
@@ -743,6 +853,16 @@ def hotel_shift_settings_save(
     set_setting(db, OVERDUE_MINUTES_KEY, str(max(5, int(overdue_minutes or "30"))))
     set_setting(db, SUPERVISOR_PHONE_KEY, (supervisor_phone_val or "").strip())
     set_setting(db, OVERDUE_ENABLED_KEY, "1" if overdue_enabled == "on" else "0")
+    try:
+        vmax = max(25, min(2000, int(float(hotel_shift_close_variance_max or "150"))))
+    except (TypeError, ValueError):
+        vmax = 150
+    try:
+        vpct = max(0.5, min(20.0, float(hotel_shift_close_variance_pct or "3")))
+    except (TypeError, ValueError):
+        vpct = 3.0
+    set_setting(db, "hotel_shift_close_variance_max", str(vmax))
+    set_setting(db, "hotel_shift_close_variance_pct", str(vpct))
     save_hotel_shift_close_policy(
         db,
         allow_carry=hotel_shift_allow_next_shift_carry == "1",
@@ -787,10 +907,22 @@ def hotel_shift_report(
         return RedirectResponse("/admin/hotel/shift?error=الجلسة+غير+موجودة", status_code=302)
     summary = compute_shift_summary(db, shift)
     expenses = list_shift_expenses(db, shift.id)
+    (
+        wallet_refunds,
+        operating_expenses,
+        wallet_refund_cash,
+        wallet_refund_bank,
+        operating_exp_cash,
+        operating_exp_bank,
+    ) = classify_shift_expenses(expenses)
+    # عناوين واضحة لكل صف مصروف/استرداد
+    for e in expenses:
+        setattr(e, "display_label", expense_display_label(e))
+        setattr(e, "is_wallet_refund", is_wallet_refund_expense(e))
     start = ensure_utc(shift.opened_at)
     end = ensure_utc(shift.closed_at) if shift.closed_at else datetime.now(timezone.utc)
     collections, collections_summary = hotel_collections_detail(
-        db, start, end, hotel_shift_id=shift.id
+        db, start, end, hotel_shift_id=shift.id, include_untagged=False
     )
     activity = None
     if shift.close_snapshot_json:
@@ -860,6 +992,14 @@ def hotel_shift_report(
             "shift": shift,
             "summary": summary,
             "expenses": expenses,
+            "wallet_refunds": wallet_refunds,
+            "operating_expenses": operating_expenses,
+            "wallet_refund_cash": wallet_refund_cash,
+            "wallet_refund_bank": wallet_refund_bank,
+            "operating_exp_cash": operating_exp_cash,
+            "operating_exp_bank": operating_exp_bank,
+            "wallet_refund_total": (wallet_refund_cash + wallet_refund_bank),
+            "operating_exp_total": (operating_exp_cash + operating_exp_bank),
             "collections": collections,
             "collections_summary": collections_summary,
             "activity": activity,
@@ -885,6 +1025,32 @@ def hotel_shift_report(
             "handoff_bank_default": hof_bank_def,
         },
     )
+
+
+def _log_handoff_refusal(db, *, shift_id: int, user_id: int, error: Exception, action: str = "shift_handoff_refused") -> None:
+    """يحفظ سبب رفض الاعتماد بعد التراجع حتى لا يختفي مع العملية المرفوضة."""
+    try:
+        from modules.session_activity.decision_log import record_decision
+        from modules.session_activity.models import DOMAIN_HOTEL
+
+        verb = "رُفض اعتماد" if action == "shift_handoff_refused" else "رُفض إلغاء اعتماد"
+        record_decision(
+            db,
+            domain=DOMAIN_HOTEL,
+            action=action,
+            summary_ar=f"{verb} جلسة فندق #{shift_id}: {error}",
+            shift_id=int(shift_id),
+            user_id=user_id,
+            entity_type="hotel_shift",
+            entity_id=int(shift_id),
+            commit=True,
+        )
+    except Exception:
+        import logging
+
+        logging.getLogger("pos.decisions").exception(
+            "فشل تسجيل رفض اعتماد الجلسة #%s", shift_id
+        )
 
 
 @shifts_router.post("/shift/{shift_id}/handoff", response_class=HTMLResponse)
@@ -917,6 +1083,7 @@ def hotel_shift_handoff_approve(
         db.commit()
     except HotelShiftHandoffError as e:
         db.rollback()
+        _log_handoff_refusal(db, shift_id=shift_id, user_id=user.id, error=e)
         return RedirectResponse(
             f"/admin/hotel/shift/{shift_id}/report?error={quote(str(e))}",
             status_code=302,
@@ -946,6 +1113,9 @@ def hotel_shift_handoff_revoke(
         db.commit()
     except HotelShiftHandoffError as e:
         db.rollback()
+        _log_handoff_refusal(
+            db, shift_id=shift_id, user_id=user.id, error=e, action="shift_handoff_revoke_refused"
+        )
         return RedirectResponse(
             f"/admin/hotel/shift/{shift_id}/report?error={quote(str(e))}",
             status_code=302,
@@ -963,9 +1133,20 @@ def hotel_shift_reopen_draft(
     db: DBSession,
     user: User = Depends(require_permission(POS_SHIFT_REOPEN)),
     reason: str = Form(""),
+    force: str = Form(""),
 ):
     from modules.hotel.shift_service import reopen_hotel_shift_to_draft
+    from modules.authz.capability import can_reopen_closed_shift
+    from modules.platform.business_domain import is_system_admin
 
+    use_force = (force or "").strip() in ("1", "on", "true", "yes")
+    if use_force and not (
+        is_system_admin(user) or can_reopen_closed_shift(user)
+    ):
+        use_force = False
+    # أدمن النظام: force تلقائياً إن لم يُمرَّر — لتصحيح جلسة سابقة أثناء وجود جلسة مفتوحة
+    if is_system_admin(user) and (force or "").strip() == "":
+        use_force = True
     try:
         reopen_hotel_shift_to_draft(
             db,
@@ -973,6 +1154,7 @@ def hotel_shift_reopen_draft(
             user_id=user.id,
             admin_username=user.username or "",
             reason=reason,
+            force=use_force,
         )
         request.session["hotel_shift_id"] = shift_id
         db.commit()

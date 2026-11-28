@@ -10,7 +10,12 @@ from sqlalchemy import select
 from app.deps import DBSession, require_any_permission, require_permission
 from app.jinja_env import templates
 from modules.authz.models import User
-from modules.authz.permissions import GL_MANAGE, PAYMENTS_MANAGE, REPORTS_VIEW
+from modules.authz.permissions import (
+    GL_MANAGE,
+    GL_REVERSE_ENTRY,
+    PAYMENTS_MANAGE,
+    REPORTS_VIEW,
+)
 from modules.gl.models import AccountOpeningBalance, GlAccountType, GlPaymentMethodMap
 from modules.gl.seed import account_type_label
 from modules.gl.reconciliation import build_reconciliation
@@ -58,6 +63,8 @@ from modules.settings.service import set_setting
 router = APIRouter(prefix="/admin/gl", tags=["gl"])
 _perm = require_permission(GL_MANAGE)
 _ledger_view = require_any_permission(GL_MANAGE, PAYMENTS_MANAGE, REPORTS_VIEW)
+_journal_view = require_any_permission(GL_MANAGE, GL_REVERSE_ENTRY)
+_reverse_perm = require_permission(GL_REVERSE_ENTRY)
 
 
 def _finance_domain_filter(request: Request, user: User):
@@ -96,6 +103,7 @@ def gl_admin_page(request: Request, db: DBSession, user: User = Depends(_perm)):
             and payment_method_visible_for_domain(
                 getattr(m.payment_method, "business_domain", None),
                 filter_domain=domain,
+                pm_name=getattr(m.payment_method, "name_ar", None),
             )
         ]
     cash_accounts = [
@@ -110,7 +118,9 @@ def gl_admin_page(request: Request, db: DBSession, user: User = Depends(_perm)):
         if pm.id not in mapped_pm_ids
         and pm.show_on_dashboard
         and payment_method_visible_for_domain(
-            getattr(pm, "business_domain", None), filter_domain=domain
+            getattr(pm, "business_domain", None),
+            filter_domain=domain,
+            pm_name=getattr(pm, "name_ar", None),
         )
     ]
     return templates.TemplateResponse(
@@ -184,7 +194,24 @@ def gl_account_ledger_page(
     db: DBSession,
     user: User = Depends(_ledger_view),
 ):
+    from modules.authz.capability import is_treasury_clerk_user
+    from modules.gl.models import GlAccount
+    from modules.payments.models import (
+        OWNER_EQUITY_GL_BANK_CODE,
+        OWNER_EQUITY_GL_CASH_CODE,
+    )
     from modules.platform.business_domain import domain_label
+    from urllib.parse import quote
+
+    if is_treasury_clerk_user(user):
+        acc = db.get(GlAccount, int(account_id))
+        code = str(getattr(acc, "code", "") or "")
+        if code in (OWNER_EQUITY_GL_CASH_CODE, OWNER_EQUITY_GL_BANK_CODE):
+            return RedirectResponse(
+                "/pos/treasury/desk?err="
+                + quote("حساب المالك غير متاح لعرض الحركات من لوحة أمين الخزينة."),
+                status_code=302,
+            )
 
     page = max(0, int(request.query_params.get("page", "0") or "0"))
     limit = 80
@@ -621,12 +648,18 @@ async def gl_journal_manual_post(
 def gl_journal_page(
     request: Request,
     db: DBSession,
-    user: User = Depends(_perm),
+    user: User = Depends(_journal_view),
 ):
+    from modules.authz.service import user_has_permission
+    from modules.gl.models import GlJournalEntryStatus
+    from modules.gl.operational_reversal import category_ar_for_source
     from modules.platform.business_domain import domain_label
 
     page = max(0, int(request.query_params.get("page", "0") or "0"))
-    limit = 50
+    try:
+        limit = max(1, min(int(request.query_params.get("limit", "50") or "50"), 100))
+    except ValueError:
+        limit = 50
     from_date: date | None = None
     to_date: date | None = None
     raw_from = (request.query_params.get("from") or "").strip()
@@ -649,6 +682,17 @@ def gl_journal_page(
         domain=domain,
     )
     total = journal_entry_count(db, from_date=from_date, to_date=to_date, domain=domain)
+    can_reverse = user_has_permission(user, GL_REVERSE_ENTRY)
+    for e in entries:
+        st = (e.source_type or "").strip()
+        setattr(e, "category_ar", category_ar_for_source(st))
+        setattr(
+            e,
+            "can_reverse",
+            can_reverse
+            and e.status == GlJournalEntryStatus.POSTED
+            and not st.endswith("_reverse"),
+        )
     return templates.TemplateResponse(
         "admin_gl_journal.html",
         {
@@ -663,8 +707,98 @@ def gl_journal_page(
             "to_date": raw_to,
             "domain_label": domain_label(domain) if domain else "الكل",
             "finance_domain_filter": domain,
+            "can_reverse_entries": can_reverse,
+            "reverse_ok": request.query_params.get("reversed") == "1",
+            "reverse_msg": (request.query_params.get("msg") or "").strip(),
+            "reverse_err": (request.query_params.get("err") or "").strip(),
         },
     )
+
+
+@router.post("/journal/{entry_id}/reverse")
+def gl_journal_reverse_action(
+    entry_id: int,
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_reverse_perm),
+    reason: str = Form(""),
+):
+    from urllib.parse import quote
+
+    from modules.gl.operational_reversal import (
+        FinancialReversalError,
+        reverse_financial_journal_entry,
+    )
+
+    try:
+        result = reverse_financial_journal_entry(
+            db,
+            int(entry_id),
+            user_id=int(user.id),
+            reason=(reason or "").strip() or None,
+        )
+        db.commit()
+        msg = (
+            f"عُكس قيد #{result.entry_id} ({result.category_ar}): {result.operational_ar}"
+        )
+        return RedirectResponse(
+            f"/admin/gl/journal?reversed=1&msg={quote(msg)}",
+            status_code=303,
+        )
+    except FinancialReversalError as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/gl/journal?err={quote(str(exc))}",
+            status_code=303,
+        )
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/gl/journal?err={quote(str(exc)[:200])}",
+            status_code=303,
+        )
+
+
+@router.post("/reverse-source")
+def gl_reverse_by_source_action(
+    db: DBSession,
+    user: User = Depends(_reverse_perm),
+    source_type: str = Form(...),
+    source_id: int = Form(...),
+    reason: str = Form(""),
+    redirect_to: str = Form("/admin/gl/journal"),
+):
+    from urllib.parse import quote
+
+    from modules.gl.operational_reversal import (
+        FinancialReversalError,
+        reverse_financial_by_source,
+    )
+
+    dest = (redirect_to or "/admin/gl/journal").strip() or "/admin/gl/journal"
+    if not dest.startswith("/"):
+        dest = "/admin/gl/journal"
+    try:
+        result = reverse_financial_by_source(
+            db,
+            source_type=source_type,
+            source_id=int(source_id),
+            user_id=int(user.id),
+            reason=(reason or "").strip() or None,
+        )
+        db.commit()
+        sep = "&" if "?" in dest else "?"
+        return RedirectResponse(
+            f"{dest}{sep}reversed=1&msg={quote(result.operational_ar)}",
+            status_code=303,
+        )
+    except FinancialReversalError as exc:
+        db.rollback()
+        sep = "&" if "?" in dest else "?"
+        return RedirectResponse(
+            f"{dest}{sep}err={quote(str(exc))}",
+            status_code=303,
+        )
 
 
 @router.post("/backfill")

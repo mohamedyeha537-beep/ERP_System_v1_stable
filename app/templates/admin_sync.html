@@ -17,7 +17,7 @@
   <p id="status-message" style="font-weight:600">{{ status.message_ar }}</p>
   <table>
     <tr><th>المزامنة السحابية</th><td id="st-enabled">{% if status.enabled %}مفعّلة{% else %}مطفأة{% endif %}</td></tr>
-    <tr><th>إعداد السيرفر المركزي</th><td id="st-configured">{% if status.configured %}جاهز{% else %}غير مكتمل (ONLINE_SYNC_URL / API_KEY){% endif %}</td></tr>
+    <tr><th>إعداد السيرفر المركزي</th><td id="st-configured">{{ status.configured_label_ar }}</td></tr>
     <tr><th>معرّف الموقع</th><td>{{ status.site_id or "غير محدد" }}</td></tr>
     <tr><th>اتصال السحابة</th><td id="st-online">{% if status.online %}متصل{% else %}غير متصل — العمل المحلي مستمر{% endif %}</td></tr>
     <tr><th>أحداث بانتظار المزامنة</th><td id="pending-count">{{ status.pending_count }}</td></tr>
@@ -33,14 +33,15 @@
 </div>
 
 <div class="card" style="margin-top:1rem">
-  <h2 style="margin-top:0">التفعيل في .env</h2>
-  <pre style="direction:ltr;text-align:left;overflow:auto;background:#0f172a;color:#e2e8f0;padding:1rem;border-radius:8px;font-size:0.85rem">SYNC_ENABLED=true
-SYNC_SITE_ID=bayatak-main
-ONLINE_SYNC_URL=https://your-central-server.com
-ONLINE_SYNC_API_KEY=مفتاح-قوي-مشترك
-SYNC_INTERVAL_SECONDS=60
-SYNC_PULL_ENABLED=true</pre>
-  <p style="opacity:0.85;margin-bottom:0">بعد التعديل أعد تشغيل السيرفر. بدون <code>ONLINE_SYNC_URL</code> يبقى العمل أوفلاين محلياً فقط ولن تُرفع البيانات لسحابة.</p>
+  <h2 style="margin-top:0">نسخة ديسكتوب على جهاز آخر</h2>
+  <p>انسخ مجلد المشروع إلى الجهاز، ثم من مجلده شغّل:</p>
+  <pre style="direction:ltr;text-align:left;overflow:auto;background:#0f172a;color:#e2e8f0;padding:1rem;border-radius:8px;font-size:0.85rem">powershell -ExecutionPolicy Bypass -File desktop\setup-new-pc.ps1
+powershell -ExecutionPolicy Bypass -File desktop\start-desktop.ps1</pre>
+  <p>الإعداد يسألك عن عنوان السيرفر المركزي واسم الجهاز ومفتاح الربط.
+  <strong>إنتاج:</strong> <code dir="ltr">https://baytak.baytak.ly</code>
+  · <strong>تجريب فقط:</strong> <code dir="ltr">https://pos.baytak.ly</code>.
+  الجهاز يعمل من قاعدة محلية على المنفذ 8021 حتى لو انقطع الإنترنت. عند عودة الاتصال تُرفع الحجوزات والمبيعات الجديدة، وتُجلب الشقق والأصناف والعملاء في أول اتصال. أرصدة المحافظ لا تُنسخ.</p>
+  <p style="margin-bottom:0">على السيرفر ضع نفس المفتاح في <code>ONLINE_SYNC_API_KEY</code> داخل ملف البيئة ثم أعد تشغيل عملية السيرفر. بدون هذا المفتاح يرفض السيرفر الربط.</p>
 </div>
 
 <script>
@@ -57,22 +58,51 @@ async function refreshStatus() {
       ? 'متصل'
       : 'غير متصل — العمل المحلي مستمر';
     document.getElementById('st-enabled').textContent = data.enabled ? 'مفعّلة' : 'مطفأة';
-    document.getElementById('st-configured').textContent = data.configured
-      ? 'جاهز'
-      : 'غير مكتمل (ONLINE_SYNC_URL / API_KEY)';
+    document.getElementById('st-configured').textContent = data.configured_label_ar
+      || (data.enabled
+        ? (data.configured ? 'جاهز' : 'غير مكتمل (ONLINE_SYNC_URL / API_KEY)')
+        : 'غير مطلوب — العمل أوفلاين محلياً');
   } catch (e) {
     console.error('refresh failed', e);
   }
 }
+function _csrfToken() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta && meta.content) return meta.content;
+  const input = document.querySelector('input[name="csrf_token"]');
+  return input ? input.value : '';
+}
 document.getElementById('trigger-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/admin/sync/trigger', {method: 'POST'});
-  const data = await res.json();
-  let msg = 'تم: دفع ' + data.pushed + '، سحب ' + data.pulled;
-  if (data.push_error) msg += ' · خطأ دفع: ' + data.push_error;
-  if (data.pull_error) msg += ' · خطأ سحب: ' + data.pull_error;
-  document.getElementById('trigger-result').textContent = msg;
-  refreshStatus();
+  const resultEl = document.getElementById('trigger-result');
+  resultEl.textContent = 'جارٍ المزامنة…';
+  try {
+    const res = await fetch('/admin/sync/trigger', {
+      method: 'POST',
+      headers: {
+        'X-CSRF-Token': _csrfToken(),
+        'Accept': 'application/json',
+      },
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      resultEl.textContent = 'فشلت المزامنة (HTTP ' + res.status + ') — حدّث الصفحة وحاول مرة أخرى';
+      return;
+    }
+    const data = await res.json();
+    let msg = 'تم: دفع ' + data.pushed + '، سحب ' + data.pulled;
+    if (data.reference_refreshed != null) {
+      msg += '، تحديث مرجع ' + data.reference_refreshed;
+    }
+    if (data.push_error) msg += ' · خطأ دفع: ' + data.push_error;
+    if (data.pull_error) msg += ' · خطأ سحب: ' + data.pull_error;
+    if (data.reference_error) msg += ' · خطأ مرجع: ' + data.reference_error;
+    resultEl.textContent = msg;
+    refreshStatus();
+  } catch (err) {
+    resultEl.textContent = 'تعذّر الاتصال بالمزامنة';
+    console.error(err);
+  }
 });
 setInterval(refreshStatus, 10000);
 </script>

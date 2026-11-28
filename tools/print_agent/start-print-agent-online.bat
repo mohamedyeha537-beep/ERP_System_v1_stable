@@ -27,7 +27,7 @@ if not exist "tools\print_agent\config_online.json" (
 )
 copy /Y "tools\print_agent\config_online.json" "tools\print_agent\config.json" >nul
 echo تم تطبيق config_online.json → config.json
-echo السيرفرات: http://127.0.0.1:8011/  و  https://baytak.baytak.ly/
+echo السيرفرات: http://192.168.10.82:8011/  و  https://baytak.baytak.ly/
 echo طابعة المطبخ: POS-80C ^(pasta + grill — تذكرتان منفصلتان^)
 echo.
 

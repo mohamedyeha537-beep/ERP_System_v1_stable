@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}أمر شراء جديد{% endblock %}
+{% block body %}
+<div class="row" style="justify-content: space-between; align-items: center">
+  <h1 style="margin: 0">أمر شراء جديد</h1>
+  <a class="btn" href="/admin/purchase-orders">رجوع</a>
+</div>
+{% if error %}<div class="alert">{{ error }}</div>{% endif %}
+
+<form method="post" action="/admin/purchase-orders/new" class="card" style="margin-top:1rem;display:grid;gap:0.85rem">
+  <div class="row" style="gap:0.75rem;flex-wrap:wrap">
+    <label style="flex:1;min-width:12rem">المورد *
+      <input name="supplier" required maxlength="160" placeholder="اسم المورد" />
+    </label>
+    <label style="flex:1;min-width:10rem">هاتف المورد
+      <input name="supplier_phone" maxlength="40" />
+    </label>
+    <label style="flex:1;min-width:10rem">المخزن *
+      <select name="warehouse_id" required>
+        {% for w in warehouses %}
+        <option value="{{ w.id }}">{{ w.name_ar }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <label>ملاحظة
+    <textarea name="note" rows="2" maxlength="500"></textarea>
+  </label>
+
+  <h2 style="margin:0.5rem 0 0;font-size:1rem">البنود</h2>
+  <p class="muted" style="margin:0;font-size:0.85rem">أضف صنفاً واحداً على الأقل. الكمية المطلوبة سقف للاستلام لاحقاً.</p>
+  <div id="po-lines" style="display:grid;gap:0.55rem">
+    <div class="po-line row" style="gap:0.5rem;flex-wrap:wrap;align-items:flex-end">
+      <label style="flex:2;min-width:14rem">الصنف
+        <select name="product_id">
+          <option value="">— اختر —</option>
+          {% for p in products %}
+          <option value="{{ p.id }}">{{ p.name_ar }}{% if p.sku %} ({{ p.sku }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="flex:1;min-width:6rem">الكمية
+        <input name="quantity" inputmode="decimal" dir="ltr" placeholder="0" />
+      </label>
+      <label style="flex:1;min-width:6rem">تكلفة تقديرية
+        <input name="unit_cost" inputmode="decimal" dir="ltr" placeholder="0.000" />
+      </label>
+    </div>
+  </div>
+  <button type="button" class="btn" id="po-add-line" style="width:fit-content">+ بند</button>
+  <div class="row" style="gap:0.5rem">
+    <button class="btn btn-primary" type="submit">حفظ كمسودة</button>
+    <a class="btn" href="/admin/purchase-orders">إلغاء</a>
+  </div>
+</form>
+<script>
+(function () {
+  var wrap = document.getElementById("po-lines");
+  var btn = document.getElementById("po-add-line");
+  if (!wrap || !btn) return;
+  var proto = wrap.querySelector(".po-line");
+  btn.addEventListener("click", function () {
+    var clone = proto.cloneNode(true);
+    clone.querySelectorAll("input").forEach(function (inp) { inp.value = ""; });
+    clone.querySelectorAll("select").forEach(function (sel) { sel.selectedIndex = 0; });
+    wrap.appendChild(clone);
+  });
+})();
+</script>
+{% endblock %}
