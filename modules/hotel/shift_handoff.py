@@ -77,11 +77,13 @@ def sum_hotel_reception_midshift_funding(
     opened_at: datetime,
     end_at: datetime,
 ) -> tuple[Decimal, Decimal]:
-    """صافي تغذية الخزينة→الاستقبال أثناء الجلسة (كاش، مصرف).
+    """صافي حركة درج الاستقبال أثناء الجلسة (كاش، مصرف).
 
     تغذية الاسترداد/تسوية العجز (`REFUND_SETTLEMENT`) تزيد الدرج فعلياً لكنها
     لم تكن تُحتسب في «المتوقع» — فظهر متوقع سالب وفائض وهمي عند الإقفال.
     فكة الافتتاح (`MANUAL` + ملاحظة فكة) تُستثنى لأنها أصلاً في opening_cash.
+    نقل كاش الاستقبال إلى مصرف الاستقبال، وسحب المالك من الدرج، يُنقصان
+    المتوقع حتى لا يبقى عجز وهمي بعد تصحيح وسيلة التحصيل.
     """
     from modules.payments.models import PaymentTransfer, PaymentTransferType
     from modules.payments.service import (
@@ -133,7 +135,8 @@ def sum_hotel_reception_midshift_funding(
         is_opening_float = "فكة افتتاح" in note_s
         is_refund_fund = ttype == PaymentTransferType.REFUND_SETTLEMENT
         is_manual_topup = ttype == PaymentTransferType.MANUAL and not is_opening_float
-        if not (is_refund_fund or is_manual_topup):
+        is_owner_draw = ttype == PaymentTransferType.OWNER_DRAW
+        if not (is_refund_fund or is_manual_topup or is_owner_draw):
             continue
         # خزينة → استقبال = تمويل موجب للدرج
         if int(from_id) == cash_treas and int(to_id) == cash_recv:
@@ -144,6 +147,18 @@ def sum_hotel_reception_midshift_funding(
         elif int(from_id) == cash_recv and int(to_id) == cash_treas:
             cash_net -= amt
         elif int(from_id) == bank_recv and int(to_id) == bank_treas:
+            bank_net -= amt
+        # نقل داخل درج الاستقبال: الكاش يخرج والمصرف يدخل
+        elif int(from_id) == cash_recv and int(to_id) == bank_recv:
+            cash_net -= amt
+            bank_net += amt
+        elif int(from_id) == bank_recv and int(to_id) == cash_recv:
+            bank_net -= amt
+            cash_net += amt
+        # سحب للمالك يخرج من درج الاستقبال ولا يبقى ضمن المتوقع
+        elif is_owner_draw and int(from_id) == cash_recv:
+            cash_net -= amt
+        elif is_owner_draw and int(from_id) == bank_recv:
             bank_net -= amt
     return cash_net.quantize(Decimal("0.001")), bank_net.quantize(Decimal("0.001"))
 

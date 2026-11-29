@@ -145,7 +145,7 @@ class Settings(BaseSettings):
         default=True,
         validation_alias=AliasChoices("SYNC_PULL_ENABLED", "sync_pull_enabled"),
     )
-    # local = هذا الجهاز هو الاستقبال: الحجوزات تُدفع ولا تُسحب. فارغ على المركزي فيُطبّق ما يصله.
+    # لم يعد يوقف السحب. التعارض يُحسم بوقت المعاملة: الأحدث يُنقل ويُسجَّل على السيرفر الآخر.
     sync_booking_authority: str = Field(
         default="",
         validation_alias=AliasChoices("SYNC_BOOKING_AUTHORITY", "sync_booking_authority"),

@@ -8,8 +8,9 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Integer, event, select
+from sqlalchemy import Integer, case, event, select
 from sqlalchemy.orm import Session as ORMSession
+from sqlalchemy.orm import object_session
 
 from infra.config import get_settings
 from infra.db import Base
@@ -50,19 +51,75 @@ TRACKED_TABLES = {
     "hotel_pricing_events",
     "hotel_pricing_event_rates",
     "hotel_room_charges",
+    "hotel_booking_payment_refunds",
+    "hotel_properties",
+    "hotel_company_agreements",
+    "hotel_company_agreement_services",
+    "hotel_booking_service_rules",
+    "hotel_shifts",
+    "hotel_daily_closings",
+    "purchases",
+    "purchase_lines",
+    "purchase_payments",
+    "purchase_orders",
+    "purchase_order_lines",
+    "purchase_advances",
+    "recurring_costs",
+    "payment_methods",
+    "payment_transfers",
+    "refund_payments",
+    "sale_returns",
+    "sale_return_lines",
+    "hr_departments",
+    "hr_employees",
+    "hr_work_shifts",
+    "hr_attendance",
+    "hr_advances",
+    "hr_advance_repayments",
+    "hr_payroll_runs",
+    "hr_payroll_entries",
+    "hr_employee_deductions",
+    "hr_deduction_repayments",
+    "hr_employee_bonuses",
+    "hr_employee_meal_wallets",
+    "hr_employee_meal_redemptions",
+    "customer_wallet_transactions",
+    "loyalty_transactions",
+    "wallet_refund_requests",
+    "warehouses",
+    "warehouse_transfers",
+    "warehouse_transfer_lines",
+    "dining_tables",
+    "product_units",
+    "pos_shifts",
+    "pos_shift_shortages",
+    "shift_handovers",
+    "shift_variances",
 }
 
-# الحجوزات تُدار من الاستقبال المحلي وتُدفع إلى اللايف. سحب اللايف لا يكتب فوقها.
-_LOCAL_BOOKING_TABLES = {
-    "hotel_bookings",
-    "hotel_booking_guests",
-    "hotel_booking_room_assignments",
-    "hotel_booking_services",
-    "hotel_booking_payments",
+# تُدفع وتُسحب في الاتجاهين. عند التعارض يفوز الصف ذو الوقت الأحدث.
+# الذمم والمدفوعات تخرج أولاً حتى يتطابق رقم الذمم دون انتظار باقي الصف.
+_DEBT_TABLES = (
     "hotel_booking_debts",
-    "hotel_invoices",
-    "hotel_invoice_items",
-}
+    "hotel_booking_payments",
+)
+# المشتريات والمصروفات قبل لقطة الحجوزات حتى لا تنتظر مئات الصفوف.
+_PURCHASE_TABLES = (
+    "purchases",
+    "purchase_lines",
+    "purchase_payments",
+    "payment_transfers",
+    "hotel_booking_payment_refunds",
+    "refund_payments",
+    "hr_attendance",
+    "hr_employees",
+)
+_PRIORITY_TABLES = _DEBT_TABLES + _PURCHASE_TABLES + (
+    "hotel_room_charges",
+    "hotel_bookings",
+    "hotel_rooms",
+    "hotel_booking_room_assignments",
+)
 
 # ربط المفاتيح الأجنبية الشائعة عند تطبيق أحداث بعيدة
 _FK_TABLE_HINTS: dict[tuple[str, str], str] = {
@@ -85,6 +142,25 @@ _FK_TABLE_HINTS: dict[tuple[str, str], str] = {
     ("hotel_pricing_rules", "room_type_id"): "hotel_room_types",
     ("hotel_room_charges", "room_id"): "hotel_rooms",
     ("hotel_room_charges", "booking_id"): "hotel_bookings",
+    ("purchases", "payment_method_id"): "payment_methods",
+    ("purchases", "warehouse_id"): "warehouses",
+    ("purchase_lines", "purchase_id"): "purchases",
+    ("purchase_lines", "product_id"): "products",
+    ("purchase_payments", "purchase_id"): "purchases",
+    ("purchase_payments", "payment_method_id"): "payment_methods",
+    ("purchase_order_lines", "order_id"): "purchase_orders",
+    ("purchase_order_lines", "product_id"): "products",
+    ("payment_transfers", "from_payment_method_id"): "payment_methods",
+    ("payment_transfers", "to_payment_method_id"): "payment_methods",
+    ("hotel_booking_payment_refunds", "payment_id"): "hotel_booking_payments",
+    ("sale_return_lines", "sale_return_id"): "sale_returns",
+    ("hr_attendance", "employee_id"): "hr_employees",
+    ("hr_employees", "department_id"): "hr_departments",
+    ("hr_advances", "employee_id"): "hr_employees",
+    ("hr_payroll_entries", "employee_id"): "hr_employees",
+    ("hr_payroll_entries", "run_id"): "hr_payroll_runs",
+    ("customer_wallet_transactions", "customer_id"): "customers",
+    ("warehouse_transfer_lines", "transfer_id"): "warehouse_transfers",
 }
 
 MAX_SYNC_RETRIES = 50
@@ -136,6 +212,58 @@ def _serialize_record(instance: Any) -> str:
                 }
             )
         data["lines"] = lines
+    # رقم الشقة ومرجع الحجز ثابتان بين السيرفرين حتى لو اختلف رقم الصف.
+    if getattr(instance, "__tablename__", None) == "hotel_room_charges":
+        room = getattr(instance, "room", None)
+        number = getattr(room, "number", None) if room is not None else None
+        booking_id = getattr(instance, "booking_id", None)
+        reference = None
+        sess = object_session(instance)
+        if sess is not None:
+            if not number and getattr(instance, "room_id", None):
+                from modules.hotel.models import HotelRoom
+
+                room_row = sess.get(HotelRoom, instance.room_id)
+                number = getattr(room_row, "number", None)
+            if booking_id:
+                from modules.hotel.booking_models import HotelBooking
+
+                booking_row = sess.get(HotelBooking, booking_id)
+                reference = getattr(booking_row, "reference", None)
+        if number:
+            data["room_number"] = str(number)
+        if reference:
+            data["booking_reference"] = str(reference)
+    if getattr(instance, "__tablename__", None) in ("purchases", "purchase_payments"):
+        sess = object_session(instance)
+        method_id = getattr(instance, "payment_method_id", None)
+        if sess is not None and method_id:
+            from modules.payments.models import PaymentMethod
+
+            method = sess.get(PaymentMethod, method_id)
+            name = getattr(method, "name_ar", None) if method is not None else None
+            if name:
+                data["payment_method_name"] = str(name)
+    if getattr(instance, "__tablename__", None) == "payment_transfers":
+        sess = object_session(instance)
+        if sess is not None:
+            from modules.payments.models import PaymentMethod
+
+            src = sess.get(PaymentMethod, getattr(instance, "from_payment_method_id", None))
+            dst = sess.get(PaymentMethod, getattr(instance, "to_payment_method_id", None))
+            if src is not None and getattr(src, "name_ar", None):
+                data["from_method_name"] = str(src.name_ar)
+            if dst is not None and getattr(dst, "name_ar", None):
+                data["to_method_name"] = str(dst.name_ar)
+    if getattr(instance, "__tablename__", None) == "hr_attendance":
+        sess = object_session(instance)
+        if sess is not None and getattr(instance, "employee_id", None):
+            from modules.hr.models import Employee
+
+            employee = sess.get(Employee, instance.employee_id)
+            name = getattr(employee, "full_name_ar", None) if employee is not None else None
+            if name:
+                data["employee_name"] = str(name)
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -154,6 +282,30 @@ def _source_timestamp(instance: Any) -> datetime:
 
 def _is_tracked(instance: Any) -> bool:
     return hasattr(instance, "__tablename__") and instance.__tablename__ in TRACKED_TABLES
+
+
+def queue_hotel_front_desk(db: ORMSession) -> int:
+    """يعيد صف حالة الشقق والحجوزات الحالية حتى يطابق الأونلاين المحلي.
+
+    يُستدعى مرة عند الحاجة، لا في كل دورة. الطابع الزمني يصبح الآن فيفوز على نسخة أقدم.
+    """
+    from modules.hotel.booking_models import HotelBooking, HotelBookingDebt, HotelBookingPayment
+    from modules.hotel.models import HotelRoom
+
+    db.info["_sync_processing"] = True
+    queued = 0
+    try:
+        rooms = list(db.scalars(select(HotelRoom)).all())
+        bookings = list(db.scalars(select(HotelBooking)).all())
+        debts = list(db.scalars(select(HotelBookingDebt)).all())
+        payments = list(db.scalars(select(HotelBookingPayment)).all())
+        for row in debts + payments + rooms + bookings:
+            if queue_event(db, row, SyncEventAction.UPDATE.value) is not None:
+                queued += 1
+        db.commit()
+    finally:
+        db.info["_sync_processing"] = False
+    return queued
 
 
 def queue_event(db: ORMSession, instance: Any, action: str) -> SyncEvent | None:
@@ -208,7 +360,22 @@ def _before_flush(session: ORMSession, flush_context: Any, instances: Any) -> No
         session.info["_sync_processing"] = False
 
 
+def _after_commit(session: ORMSession) -> None:
+    """بعد حفظ دفعة أو ذمة، أيقظ المزامنة فوراً بدل انتظار الدورة."""
+    queued = session.info.get("_sync_queued")
+    if not queued:
+        return
+    session.info["_sync_queued"] = set()
+    try:
+        from modules.sync.scheduler import request_sync_soon
+
+        request_sync_soon()
+    except Exception:
+        log.exception("sync wake failed")
+
+
 event.listen(ORMSession, "before_flush", _before_flush)
+event.listen(ORMSession, "after_commit", _after_commit)
 
 
 # =============================================================================
@@ -331,14 +498,6 @@ def _parse_dt(value: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def _status_value(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, enum.Enum):
-        return str(value.value)
-    return str(value)
-
-
 def _remote_version(event: SyncIncomingEvent, payload: dict[str, Any] | None = None) -> datetime | None:
     """أحدث طابع زمني معروف للحدث البعيد (source أو updated_at داخل الحمولة)."""
     candidates = [_parse_dt(getattr(event, "source_updated_at", None))]
@@ -361,26 +520,6 @@ def _incoming_is_stale(
     return local >= remote
 
 
-# حقول السعر تُدمج من اللايف حتى لو دفعة محلية أحدث جعلت الصف «أحدث».
-_BOOKING_PRICE_FIELDS = (
-    "nightly_rate",
-    "stay_rate_slices",
-    "discount_amount",
-    "accommodation_total",
-)
-# ما حصّله الاستقبال محلياً لا يُمسحه الأونلاين.
-_BOOKING_MONEY_FIELDS = ("paid_amount", "deposit_amount", "payment_status")
-_BOOKING_STATUS_FIELDS = (
-    "booking_status",
-    "checked_in_at",
-    "checked_in_by_id",
-    "checked_out_at",
-    "checked_out_by_id",
-    "room_id",
-    "guest_name",
-)
-
-
 def _as_decimal(value: Any) -> Decimal:
     if value is None or value == "":
         return Decimal("0")
@@ -388,42 +527,6 @@ def _as_decimal(value: Any) -> Decimal:
         return Decimal(str(value))
     except Exception:
         return Decimal("0")
-
-
-def _merge_booking_payload(
-    obj: Any,
-    event: SyncIncomingEvent,
-    payload: dict[str, Any],
-) -> tuple[dict[str, Any] | None, str | None]:
-    """يدمج حجزاً بعيداً دون مسح ما تم محلياً.
-
-    - المدفوعات المحلية الأكبر تبقى.
-    - إن كان المحلي أحدث: لا تُرجَع الحالة/المغادرة، وتُنسخ حقول السعر فقط.
-    - إن كان البعيد أحدث: يُطبَّق مع الإبقاء على المبلغ المحصّل محلياً إن كان أكبر.
-    """
-    if obj is None:
-        return payload, None
-    stale = _incoming_is_stale(obj, event, payload)
-    merged = dict(payload)
-    local_paid = _as_decimal(getattr(obj, "paid_amount", None))
-    remote_paid = _as_decimal(payload.get("paid_amount"))
-    if local_paid >= remote_paid:
-        for name in _BOOKING_MONEY_FIELDS:
-            merged.pop(name, None)
-    if stale:
-        for name in _BOOKING_STATUS_FIELDS:
-            merged.pop(name, None)
-        price_only = {
-            key: merged[key]
-            for key in _BOOKING_PRICE_FIELDS
-            if key in merged and merged[key] is not None
-        }
-        if not price_only:
-            return None, "skipped stale remote event"
-        if "id" in payload:
-            price_only["id"] = payload["id"]
-        return price_only, "merged live prices into newer local booking"
-    return merged, None
 
 
 def _ensure_sale_for_room_charge(
@@ -467,22 +570,87 @@ def _ensure_sale_for_room_charge(
     return updated
 
 
-def _protect_checked_out_booking(obj: Any, payload: dict[str, Any]) -> dict[str, Any]:
-    """حماية إضافية: لا تُلغى المغادرة بحالة أقدم إن تساوت الأزمنة تقريباً."""
-    local_status = _status_value(getattr(obj, "booking_status", None))
-    if local_status != "CHECKED_OUT":
-        return payload
-    incoming = _status_value(payload.get("booking_status"))
-    if incoming and incoming != "CHECKED_OUT":
-        cleaned = dict(payload)
-        cleaned.pop("booking_status", None)
-        cleaned.pop("checked_out_at", None)
-        cleaned.pop("checked_out_by_id", None)
-        cleaned.pop("checked_in_at", None)
-        cleaned.pop("physical_status", None)
-        cleaned.pop("guest_name", None)
-        return cleaned
-    return payload
+def _prepare_room_charge_payload(
+    db: ORMSession,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """اربط قيد اللايف بالشقة والحجز المحليين عبر الرقم والمرجع لا عبر رقم الصف فقط."""
+    prepared = _ensure_sale_for_room_charge(db, event, payload)
+    from modules.hotel.booking_models import HotelBooking
+    from modules.hotel.models import HotelRoom
+
+    room = None
+    remote_room = prepared.get("room_id")
+    mapped_room = _map_fk(db, event.site_id, "hotel_rooms", remote_room)
+    if mapped_room is not None:
+        try:
+            room = db.get(HotelRoom, int(mapped_room))
+        except (TypeError, ValueError):
+            room = None
+    if room is None and remote_room is not None:
+        try:
+            room = db.get(HotelRoom, int(remote_room))
+        except (TypeError, ValueError):
+            room = None
+    number = str(prepared.get("room_number") or "").strip()
+    if room is None and number:
+        room = db.scalar(select(HotelRoom).where(HotelRoom.number == number))
+    if room is not None:
+        prepared = dict(prepared)
+        prepared["room_id"] = room.id
+        if remote_room is not None:
+            _set_map(db, event.site_id, "hotel_rooms", str(remote_room), room.id)
+
+    reference = str(prepared.get("booking_reference") or "").strip()
+    booking = None
+    if reference:
+        booking = db.scalar(select(HotelBooking).where(HotelBooking.reference == reference))
+    if booking is not None and (room is None or int(booking.room_id or 0) == int(room.id)):
+        prepared = dict(prepared)
+        prepared["booking_id"] = booking.id
+    return prepared
+
+
+def _bind_room_charge_to_stay(db: ORMSession, obj: Any) -> None:
+    """إن لم يُطابق رقم الحجز البعيد، ألصق الوجبة بنزيل الشقة حتى تظهر قبل المغادرة."""
+    room_id = getattr(obj, "room_id", None)
+    if room_id is None:
+        return
+    from modules.hotel.booking_models import BookingStatus, HotelBooking
+
+    current = None
+    if getattr(obj, "booking_id", None):
+        try:
+            current = db.get(HotelBooking, int(obj.booking_id))
+        except (TypeError, ValueError):
+            current = None
+    if current is not None and int(current.room_id or 0) == int(room_id):
+        return
+    open_stay = db.scalar(
+        select(HotelBooking)
+        .where(
+            HotelBooking.room_id == int(room_id),
+            HotelBooking.booking_status == BookingStatus.CHECKED_IN,
+        )
+        .order_by(HotelBooking.id.desc())
+    )
+    if open_stay is not None:
+        obj.booking_id = open_stay.id
+        return
+    when = getattr(obj, "created_at", None)
+    day = when.date() if isinstance(when, datetime) else now_utc().date()
+    stay = db.scalar(
+        select(HotelBooking)
+        .where(
+            HotelBooking.room_id == int(room_id),
+            HotelBooking.check_in <= day,
+            HotelBooking.check_out >= day,
+        )
+        .order_by(HotelBooking.id.desc())
+    )
+    if stay is not None:
+        obj.booking_id = stay.id
 
 
 def _apply_columns(
@@ -518,11 +686,25 @@ def _apply_columns(
                 value = mapped
         if value is None and not col.nullable:
             continue
-        if isinstance(value, str) and col.name.endswith("_at"):
+        if isinstance(value, str):
+            py_type = None
             try:
-                value = datetime.fromisoformat(value)
+                py_type = col.type.python_type
             except Exception:
-                pass
+                py_type = None
+            if py_type is datetime or col.name.endswith("_at") or col.name in (
+                "check_in",
+                "check_out",
+            ):
+                try:
+                    value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                except Exception:
+                    pass
+            elif py_type is date or col.name.endswith("_date"):
+                try:
+                    value = date.fromisoformat(value[:10])
+                except Exception:
+                    pass
         # وردية/حجوزات غير موجودة محلياً — لا تكسر المزامنة كلها
         if value is not None and not _fk_target_exists(db, col, value):
             if col.nullable:
@@ -530,6 +712,171 @@ def _apply_columns(
             else:
                 continue
         setattr(obj, col.name, value)
+
+
+def _resolve_payment_method_id(
+    db: ORMSession,
+    site_id: str,
+    raw_id: Any,
+    name: Any,
+) -> int | None:
+    """يربط محفظة الأونلاين بالمحفظة المحلية: الخريطة، ثم الاسم، ثم نفس الرقم."""
+    from modules.payments.models import PaymentMethod
+
+    mapped = _map_fk(db, site_id, "payment_methods", raw_id)
+    if mapped is not None:
+        try:
+            if db.get(PaymentMethod, int(mapped)) is not None:
+                return int(mapped)
+        except (TypeError, ValueError):
+            pass
+    label = str(name or "").strip()
+    if label:
+        found = db.scalar(select(PaymentMethod).where(PaymentMethod.name_ar == label))
+        if found is not None:
+            return int(found.id)
+    try:
+        raw = int(raw_id)
+    except (TypeError, ValueError):
+        return None
+    if db.get(PaymentMethod, raw) is not None:
+        return raw
+    return None
+
+
+def _prepare_purchase_money_payload(
+    db: ORMSession,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """يثبت محفظة الشراء أو المصروف قبل الكتابة. بلا محفظة لا يُحفظ قيد ناقص."""
+    prepared = dict(payload)
+    method_id = _resolve_payment_method_id(
+        db,
+        event.site_id,
+        prepared.get("payment_method_id"),
+        prepared.get("payment_method_name"),
+    )
+    if method_id is None:
+        return None, "skipped purchase without a local payment method"
+    prepared["payment_method_id"] = method_id
+    return prepared, None
+
+
+def _prepare_transfer_payload(
+    db: ORMSession,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    prepared = dict(payload)
+    source_id = _resolve_payment_method_id(
+        db,
+        event.site_id,
+        prepared.get("from_payment_method_id"),
+        prepared.get("from_method_name"),
+    )
+    target_id = _resolve_payment_method_id(
+        db,
+        event.site_id,
+        prepared.get("to_payment_method_id"),
+        prepared.get("to_method_name"),
+    )
+    if source_id is None or target_id is None:
+        return None, "skipped transfer without local wallets"
+    prepared["from_payment_method_id"] = source_id
+    prepared["to_payment_method_id"] = target_id
+    return prepared, None
+
+
+def _prepare_attendance_payload(
+    db: ORMSession,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    from modules.hr.models import Employee
+
+    prepared = dict(payload)
+    raw = prepared.get("employee_id")
+    mapped = _map_fk(db, event.site_id, "hr_employees", raw)
+    employee = None
+    for candidate in (mapped, raw):
+        if employee is not None or candidate is None:
+            continue
+        try:
+            employee = db.get(Employee, int(candidate))
+        except (TypeError, ValueError):
+            employee = None
+    if employee is None:
+        label = str(prepared.get("employee_name") or "").strip()
+        if label:
+            employee = db.scalar(select(Employee).where(Employee.full_name_ar == label))
+    if employee is None:
+        return None, "skipped attendance without a local employee"
+    prepared["employee_id"] = int(employee.id)
+    return prepared, None
+
+
+def _receive_synced_purchase_line(db: ORMSession, line: Any) -> None:
+    """يزيد المخزون مرة واحدة عند وصول بند شراء من السيرفر الآخر."""
+    product_id = getattr(line, "product_id", None)
+    purchase_id = getattr(line, "purchase_id", None)
+    if product_id is None or purchase_id is None:
+        return
+    from modules.payments.models import Purchase, PurchaseKind
+
+    purchase = db.get(Purchase, int(purchase_id))
+    if purchase is None:
+        return
+    kind = getattr(purchase.kind, "value", purchase.kind)
+    if str(kind) != PurchaseKind.INVENTORY.value:
+        return
+    from modules.inventory.models import StockMovement, StockMovementType
+
+    marker = f"sync-purchase-line:{int(line.id)}"
+    already = db.scalar(
+        select(StockMovement.id).where(StockMovement.note == marker).limit(1)
+    )
+    if already is not None:
+        return
+    from modules.catalog.models import Product
+    from modules.inventory.lots import create_lot_for_purchase_line, receipt_batch_no_for_purchase
+    from modules.inventory.service import apply_movement, get_main_warehouse
+
+    product = db.get(Product, int(product_id))
+    if product is None:
+        return
+    warehouse_id = getattr(purchase, "warehouse_id", None)
+    if warehouse_id is None:
+        warehouse_id = get_main_warehouse(db).id
+        purchase.warehouse_id = warehouse_id
+    if not getattr(purchase, "receipt_batch_no", None):
+        purchase.receipt_batch_no = receipt_batch_no_for_purchase(int(purchase.id))
+    qty = Decimal(str(line.quantity or 0))
+    if qty <= 0:
+        return
+    try:
+        create_lot_for_purchase_line(
+            db,
+            purchase=purchase,
+            line=line,
+            product=product,
+            warehouse_id=int(warehouse_id),
+            line_index=1,
+            production_date=getattr(line, "production_date", None),
+            expiry_date=getattr(line, "expiry_date", None),
+        )
+    except Exception:
+        log.exception("sync purchase lot skipped for line %s", getattr(line, "id", None))
+    apply_movement(
+        db,
+        product_id=int(product_id),
+        quantity_delta=qty,
+        movement_type=StockMovementType.PURCHASE,
+        user_id=None,
+        warehouse_id=int(warehouse_id),
+        purchase_id=int(purchase.id),
+        note=marker,
+    )
 
 
 def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, str]:
@@ -542,9 +889,9 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
     except Exception as exc:
         return False, f"invalid payload json: {exc}"
 
-    # قبل إضافة القيد: إنشاء فاتورة اللايف. flush هنا لا يجب أن يكتب قيداً فارغاً.
+    # قبل إضافة القيد: إنشاء فاتورة اللايف وربطه بالشقة. flush هنا لا يجب أن يكتب قيداً فارغاً.
     if event.table_name == "hotel_room_charges":
-        payload = _ensure_sale_for_room_charge(db, event, payload)
+        payload = _prepare_room_charge_payload(db, event, payload)
 
     pk_col = _pk_column(model)
     remote_id = payload.get(pk_col.name) if pk_col is not None else event.record_id
@@ -571,12 +918,41 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
             db.delete(m)
         return True, "deleted"
 
+    if event.table_name in ("purchases", "purchase_payments"):
+        payload, skip = _prepare_purchase_money_payload(db, event, payload)
+        if skip:
+            return True, skip
+    if event.table_name == "payment_transfers":
+        payload, skip = _prepare_transfer_payload(db, event, payload)
+        if skip:
+            return True, skip
+    if event.table_name == "hr_attendance":
+        payload, skip = _prepare_attendance_payload(db, event, payload)
+        if skip:
+            return True, skip
+
     if m:
         obj = db.get(model, _cast_pk(m.local_record_id, pk_col)) if pk_col is not None else None
     else:
         obj = None
 
     found_existing = obj is not None
+    if (
+        obj is None
+        and event.table_name == "hotel_room_charges"
+        and payload.get("sale_id") is not None
+    ):
+        # قيد قديم بلا مفتاح يُعاد إدراجه فيصطدم بقيد الفاتورة الموجود ويُسقط الطلب كله.
+        from modules.hotel.models import RoomCharge
+
+        try:
+            sale_key = int(payload["sale_id"])
+        except (TypeError, ValueError):
+            sale_key = None
+        if sale_key is not None:
+            with db.no_autoflush:
+                obj = db.scalar(select(RoomCharge).where(RoomCharge.sale_id == sale_key))
+            found_existing = obj is not None
     if obj is None and event.table_name == "hotel_bookings" and payload.get("reference"):
         obj = db.scalar(select(model).where(model.reference == str(payload["reference"])))
         found_existing = obj is not None
@@ -596,23 +972,9 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
                     setattr(obj, pk_col.name, casted)
             db.add(obj)
 
-    # لقطة المراجع/الأسعار: تُحدّث الحقول الآمنة فقط دون LWW كامل
-    # (حتى لا يمنع تحديث السعر بسبب updated_at بعد مغادرة محلية)
+    # الأحدث زمناً يفوز في الاتجاهين، بما فيها الحجوزات والشقق والوجبات.
     is_bootstrap = (event.site_id or "") == "desktop-bootstrap"
-
-    merge_note = None
-    if event.table_name == "hotel_bookings" and found_existing and not is_bootstrap:
-        payload, merge_note = _merge_booking_payload(obj, event, payload)
-        if payload is None:
-            return True, merge_note or "skipped stale remote event"
-
-    # الأحدث يفوز في الاتجاهين — الحجوزات مُستثناة لأن الدمج أعلاه يحميها
-    if (
-        found_existing
-        and not is_bootstrap
-        and event.table_name != "hotel_bookings"
-        and _incoming_is_stale(obj, event, payload)
-    ):
+    if found_existing and not is_bootstrap and _incoming_is_stale(obj, event, payload):
         return True, "skipped stale remote event"
 
     if (
@@ -640,20 +1002,40 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
                 payload["phone"] = f"sync-{remote_id}-{str(event.event_id)[:8]}"[:40]
                 obj.phone = payload["phone"]
 
-    if event.table_name == "hotel_bookings" and not is_bootstrap:
-        payload = _protect_checked_out_booking(obj, payload)
+    if event.table_name in ("purchase_lines", "purchase_payments"):
+        parent_raw = _map_fk(db, event.site_id, "purchases", payload.get("purchase_id"))
+        if parent_raw is None:
+            parent_raw = payload.get("purchase_id")
+        from modules.payments.models import Purchase
+
+        try:
+            parent_ok = db.get(Purchase, int(parent_raw)) is not None
+            parent_id = int(parent_raw)
+        except (TypeError, ValueError):
+            parent_ok = False
+            parent_id = None
+        if not parent_ok:
+            if obj in db:
+                db.expunge(obj)
+            return True, "skipped purchase child without local purchase"
+        payload = dict(payload)
+        payload["purchase_id"] = parent_id
 
     _apply_columns(db, obj, payload, event.site_id, event.table_name)
-    if event.table_name == "hotel_room_charges" and not found_existing:
-        if getattr(obj, "sale_id", None) is None or getattr(obj, "room_id", None) is None:
+    if event.table_name == "purchase_lines" and not found_existing:
+        db.flush()
+        _receive_synced_purchase_line(db, obj)
+    if event.table_name == "hotel_room_charges":
+        _bind_room_charge_to_stay(db, obj)
+        if not found_existing and (
+            getattr(obj, "sale_id", None) is None or getattr(obj, "room_id", None) is None
+        ):
             db.expunge(obj)
             return True, "skipped room charge without local sale or room"
     db.flush()
 
     pk_val = getattr(obj, pk_col.name) if pk_col is not None else remote_id
     _set_map(db, event.site_id, event.table_name, str(remote_id), pk_val)
-    if merge_note:
-        return True, merge_note
     return True, f"applied {event.action}"
 
 
@@ -695,15 +1077,7 @@ def apply_sale_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, st
     return True, f"sale {sale.id} created"
 
 
-def _incoming_bookings_stay_local() -> bool:
-    """الاستقبال فقط يتجاهل حجوزات اللايف. المركزي يطبّق ما يدفعه المحلي."""
-    mode = (get_settings().sync_booking_authority or "").strip().lower()
-    return mode in {"local", "reception", "push"}
-
-
 def apply_remote_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, str]:
-    if event.table_name in _LOCAL_BOOKING_TABLES and _incoming_bookings_stay_local():
-        return True, "skipped remote booking; local reception is pushed to live"
     if event.table_name == "sale_payments":
         # دفعات نقاط البيع من اللايف غالباً بلا طريقة دفع محلية وتُفشل الصفحة كلها.
         # رصيد المطعم/المغسلة يصل عبر hotel_room_charges.
@@ -718,6 +1092,41 @@ def apply_remote_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, 
     if event.table_name in TRACKED_TABLES:
         return apply_generic_event(db, event)
     return False, f"unsupported table {event.table_name}"
+
+
+def replay_unlinked_room_charges(db: ORMSession, limit: int = 80) -> int:
+    """يعيد ربط وجبات وصلت ولم تُلصق بحجز الشقة. لوحة الشقق تُدفع من المحلي."""
+    if not hasattr(db, "scalars"):
+        return 0
+    from modules.hotel.models import RoomCharge
+
+    rows = list(
+        db.scalars(
+            select(SyncIncomingEvent)
+            .where(SyncIncomingEvent.table_name == "hotel_room_charges")
+            .order_by(SyncIncomingEvent.id.desc())
+            .limit(limit)
+        ).all()
+    )
+    linked = 0
+    for ev in rows:
+        remote_id = ev.record_id if ev.record_id not in (None, "", "None") else ev.event_id
+        mapped = _get_map(db, ev.site_id, ev.table_name, str(remote_id))
+        if ev.table_name == "hotel_room_charges" and mapped is not None:
+            try:
+                existing = db.get(RoomCharge, int(mapped.local_record_id))
+            except (TypeError, ValueError):
+                existing = None
+            if existing is not None and existing.booking_id is not None:
+                continue
+        try:
+            with db.begin_nested():
+                ok, msg = apply_remote_event(db, ev)
+            if ok and str(msg).startswith("applied"):
+                linked += 1
+        except Exception as exc:
+            log.warning("replay room charge %s failed: %s", ev.event_id, exc)
+    return linked
 
 
 # =============================================================================
@@ -748,12 +1157,18 @@ def count_pending_events(db: ORMSession) -> int:
 
 
 def get_pending_events(db: ORMSession, limit: int = 100) -> list[SyncEvent]:
-    """أحداث معلّقة + فاشلة قابلة لإعادة المحاولة بعد انقطاع الإنترنت."""
+    """أحداث معلّقة. الوجبات والحجوزات والشقق تُدفع قبل بقية الصف."""
+    priority = case(
+        (SyncEvent.table_name.in_(_DEBT_TABLES), 0),
+        (SyncEvent.table_name.in_(_PURCHASE_TABLES), 1),
+        (SyncEvent.table_name.in_(_PRIORITY_TABLES), 2),
+        else_=3,
+    )
     rows = list(
         db.scalars(
             select(SyncEvent)
             .where(_pending_filter())
-            .order_by(SyncEvent.id)
+            .order_by(priority, SyncEvent.id)
             .limit(limit)
         ).all()
     )
@@ -842,6 +1257,7 @@ def mark_events_sent(
     *,
     acked: bool = False,
     error: str | None = None,
+    park: bool = False,
 ) -> None:
     for event_id in event_ids:
         ev = db.scalar(select(SyncEvent).where(SyncEvent.event_id == event_id))
@@ -850,7 +1266,7 @@ def mark_events_sent(
         ev.sent_at = now_utc()
         if error:
             ev.status = SyncEventStatus.FAILED.value
-            ev.retries += 1
+            ev.retries = MAX_SYNC_RETRIES if park else ev.retries + 1
             ev.last_error = error
         else:
             ev.status = SyncEventStatus.ACKED.value if acked else SyncEventStatus.SENT.value
@@ -865,6 +1281,8 @@ def update_sync_state(
     last_pull_at: datetime | None = None,
     last_error: str | None = None,
 ) -> None:
+    # احفظ تأكيد الأحداث قبل expire وإلا يُمسح ويُعاد إرسال نفس الصف إلى الأبد.
+    db.flush()
     # تجنب خطأ MariaDB 1020 عند تسابق المجدول مع «مزامنة الآن»
     try:
         db.expire_all()

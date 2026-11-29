@@ -76,29 +76,18 @@ def sync_push(
     """نقطة استقبال الأحداث القادمة من مواقع محلية أخرى."""
     results = []
     for ev_in in body.events:
-        existing = db.scalar(select(SyncIncomingEvent).where(SyncIncomingEvent.event_id == ev_in.event_id))
-        if existing:
-            results.append({"event_id": ev_in.event_id, "applied": True, "message": "already received"})
-            continue
-
-        ev = SyncIncomingEvent(
-            event_id=ev_in.event_id,
-            site_id=ev_in.site_id,
-            action=ev_in.action,
-            table_name=ev_in.table_name,
-            record_id=ev_in.record_id,
-            payload_json=ev_in.payload_json,
-            source_updated_at=ev_in.source_updated_at,
-        )
-        db.add(ev)
-        db.flush()
-        db.info["_sync_processing"] = True
         try:
-            ok, msg = service.apply_remote_event(db, ev)
-            if ok:
-                ev.applied_at = service.now_utc()
-                # أضف الحدث كحدث وارد وأيضاً كحدث يُمكن لمواقع أخرى سحبه
-                relay = SyncEvent(
+            with db.begin_nested():
+                existing = db.scalar(
+                    select(SyncIncomingEvent).where(SyncIncomingEvent.event_id == ev_in.event_id)
+                )
+                if existing:
+                    results.append(
+                        {"event_id": ev_in.event_id, "applied": True, "message": "already received"}
+                    )
+                    continue
+
+                ev = SyncIncomingEvent(
                     event_id=ev_in.event_id,
                     site_id=ev_in.site_id,
                     action=ev_in.action,
@@ -106,16 +95,42 @@ def sync_push(
                     record_id=ev_in.record_id,
                     payload_json=ev_in.payload_json,
                     source_updated_at=ev_in.source_updated_at,
-                    status=SyncEventStatus.ACKED.value,
-                    acked_at=service.now_utc(),
                 )
-                db.add(relay)
+                db.add(ev)
                 db.flush()
-            else:
-                ev.error = msg[:500]
-        finally:
-            db.info["_sync_processing"] = False
-        results.append({"event_id": ev_in.event_id, "applied": ok, "message": msg})
+                db.info["_sync_processing"] = True
+                try:
+                    ok, msg = service.apply_remote_event(db, ev)
+                    if ok:
+                        ev.applied_at = service.now_utc()
+                        # أضف الحدث كحدث وارد وأيضاً كحدث يُمكن لمواقع أخرى سحبه
+                        relay = SyncEvent(
+                            event_id=ev_in.event_id,
+                            site_id=ev_in.site_id,
+                            action=ev_in.action,
+                            table_name=ev_in.table_name,
+                            record_id=ev_in.record_id,
+                            payload_json=ev_in.payload_json,
+                            source_updated_at=ev_in.source_updated_at,
+                            status=SyncEventStatus.ACKED.value,
+                            acked_at=service.now_utc(),
+                        )
+                        db.add(relay)
+                        db.flush()
+                    else:
+                        ev.error = msg[:500]
+                finally:
+                    db.info["_sync_processing"] = False
+                results.append({"event_id": ev_in.event_id, "applied": ok, "message": msg})
+        except Exception as exc:
+            # حدث واحد تالف لا يُسقط الدفعة ولا يُعيد تشغيل العامل.
+            results.append(
+                {
+                    "event_id": ev_in.event_id,
+                    "applied": False,
+                    "message": str(exc)[:500],
+                }
+            )
     db.commit()
     return SyncPushOut(results=results)
 

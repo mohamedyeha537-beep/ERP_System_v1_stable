@@ -14,8 +14,30 @@ log = logging.getLogger("sync.scheduler")
 _scheduler_thread: threading.Thread | None = None
 _stop_event = threading.Event()
 
-# عند انقطاع الإنترنت أو وجود أحداث معلّقة نعيد المحاولة بسرعة أكبر
-_OFFLINE_RETRY_SECONDS = 15
+# عند انقطاع الإنترنت أو وجود أحداث معلّقة نعيد المحاولة بسرعة أكبر.
+# وحتى في الهدوء لا ننتظر أكثر من 20 ثانية حتى تصل وجبة اللايف قبل المغادرة.
+_OFFLINE_RETRY_SECONDS = 2
+_IDLE_MAX_SECONDS = 3
+# إعادة دفع لوحة الشقق من المحلي إلى اللايف. الموظفون يعملون على المحلي.
+_FRONT_DESK_PUSH_SECONDS = 600
+_last_front_desk_push = 0.0
+_wake_event = threading.Event()
+
+
+def request_sync_soon() -> None:
+    """يوقظ دورة المزامنة فور حفظ معاملة محلية."""
+    _wake_event.set()
+
+
+def _wait(delay: float) -> None:
+    end = time.monotonic() + delay
+    while not _stop_event.is_set():
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return
+        if _wake_event.wait(timeout=min(0.3, remaining)):
+            _wake_event.clear()
+            return
 
 
 def _sync_loop():
@@ -31,6 +53,18 @@ def _sync_loop():
                 status = get_sync_status(db)
                 need_fast_retry = (not status.get("online")) or int(status.get("pending_count") or 0) > 0
 
+                global _last_front_desk_push
+                now_m = time.monotonic()
+                if now_m - _last_front_desk_push >= _FRONT_DESK_PUSH_SECONDS:
+                    from modules.sync.service import queue_hotel_front_desk
+
+                    queued = queue_hotel_front_desk(db)
+                    _last_front_desk_push = now_m
+                    if queued:
+                        need_fast_retry = True
+                        log.info("queued local front desk for live: %s rows", queued)
+
+                # الدفع أولاً حتى تصل الذمة قبل أن يطول السحب.
                 pushed, err_push = client.push_pending(db)
                 if err_push:
                     need_fast_retry = True
@@ -56,13 +90,9 @@ def _sync_loop():
             need_fast_retry = True
             log.warning("scheduled sync cycle failed: %s", exc)
 
-        delay = (
-            _OFFLINE_RETRY_SECONDS
-            if need_fast_retry
-            else max(settings.sync_interval_seconds, 10)
-        )
-        # انتظار قابل للمقاطعة عند الإيقاف
-        _stop_event.wait(delay)
+        idle = min(max(settings.sync_interval_seconds, 10), _IDLE_MAX_SECONDS)
+        delay = _OFFLINE_RETRY_SECONDS if need_fast_retry else idle
+        _wait(delay)
 
 
 def start_scheduler() -> threading.Thread | None:

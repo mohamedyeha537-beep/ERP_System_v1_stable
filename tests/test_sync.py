@@ -325,6 +325,15 @@ def test_pull_remote_follows_has_more_pages(monkeypatch) -> None:
         def rollback(self):
             return None
 
+        def begin_nested(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
     monkeypatch.setenv("ONLINE_SYNC_URL", "https://example.test")
     monkeypatch.setenv("ONLINE_SYNC_API_KEY", "sync-key-123")
     monkeypatch.setenv("SYNC_PULL_ENABLED", "true")
@@ -473,7 +482,7 @@ def test_stale_remote_checked_in_does_not_undo_local_checkout(client: TestClient
 
 
 def test_newer_remote_checkout_does_not_override_local_booking(client: TestClient) -> None:
-    """الحجز المحلي هو المصدر. مغادرة أحدث على اللايف لا تُطبَّق هنا."""
+    """مغادرة أحدث على اللايف تُطبَّق لأن الوقت الأحدث هو المعتمد."""
     import json
     from datetime import date
 
@@ -529,17 +538,17 @@ def test_newer_remote_checkout_does_not_override_local_booking(client: TestClien
             source_updated_at=datetime(2026, 12, 1, 15, 0, 0, tzinfo=timezone.utc),
         )
         ok, msg = apply_remote_event(db, newer)
-        assert ok is True
-        assert "skip" in msg.lower()
+        assert ok is True, msg
+        assert "applied" in msg.lower()
         db.refresh(booking)
-        assert booking.booking_status == BookingStatus.CHECKED_IN
-        assert booking.checked_out_at is None
+        assert booking.booking_status == BookingStatus.CHECKED_OUT
+        assert booking.checked_out_at is not None
     finally:
         db.close()
 
 
 def test_newer_remote_price_does_not_reduce_local_payments(client: TestClient) -> None:
-    """حجز اللايف لا يغيّر السعر ولا المدفوع المسجّل على الاستقبال."""
+    """تعديل حجز أحدث على اللايف يحل محل السعر والمدفوع الأقدم."""
     import json
     from datetime import date
     from decimal import Decimal
@@ -591,17 +600,17 @@ def test_newer_remote_price_does_not_reduce_local_payments(client: TestClient) -
                     "nightly_rate": "450.000",
                     "accommodation_total": "3600.000",
                     "paid_amount": "1000.000",
-                    "updated_at": "2026-11-28T10:00:00+00:00",
+                    "updated_at": "2026-12-01T10:00:00+00:00",
                 }
             ),
-            source_updated_at=datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc),
+            source_updated_at=datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc),
         )
         ok, msg = apply_remote_event(db, remote)
         assert ok is True, msg
-        assert "skip" in msg.lower()
+        assert "applied" in msg.lower()
         db.refresh(booking)
-        assert booking.nightly_rate == Decimal("490.000")
-        assert booking.paid_amount == Decimal("3682.000")
+        assert booking.nightly_rate == Decimal("450.000")
+        assert booking.paid_amount == Decimal("1000.000")
         assert booking.booking_status == BookingStatus.CHECKED_IN
     finally:
         db.close()
@@ -857,7 +866,14 @@ def test_pull_cursor_survives_state_refresh(client: TestClient, monkeypatch) -> 
     Session = get_session_factory()
     db = Session()
     try:
-        db.add(SyncState(site_id="site-test", last_event_id="old-cursor"))
+        from sqlalchemy import select
+
+        state = db.scalar(select(SyncState).where(SyncState.site_id == "site-test"))
+        if state is None:
+            state = SyncState(site_id="site-test", last_event_id="old-cursor")
+            db.add(state)
+        else:
+            state.last_event_id = "old-cursor"
         db.commit()
 
         def fake_post(url, payload, api_key):  # noqa: ARG001
@@ -885,5 +901,583 @@ def test_pull_cursor_survives_state_refresh(client: TestClient, monkeypatch) -> 
         db.expire_all()
         state = db.query(SyncState).filter(SyncState.site_id == "site-test").one()
         assert state.last_event_id == "evt-new"
+    finally:
+        db.close()
+
+
+def test_live_meal_binds_to_open_stay_by_room_number(client: TestClient) -> None:
+    """وجبة اللايف تظهر على نزيل الشقة حتى لو رقم الحجز البعيد لا يطابق المحلي."""
+    import json
+    from datetime import date
+    from decimal import Decimal
+
+    from infra.db import get_session_factory
+    from modules.hotel.booking_models import BookingStatus, HotelBooking
+    from modules.hotel.models import HotelRoom, RoomCharge, RoomPhysicalStatus
+    from modules.sync.models import SyncIncomingEvent
+    from modules.sync.service import apply_remote_event
+    from sqlalchemy import select
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        room = HotelRoom(
+            number="202",
+            nightly_price=100,
+            physical_status=RoomPhysicalStatus.OCCUPIED,
+            is_active=True,
+        )
+        db.add(room)
+        db.flush()
+        booking = HotelBooking(
+            reference="MEAL-ROOM-202",
+            room_id=room.id,
+            guest_name="نزيل الوجبة",
+            booking_status=BookingStatus.CHECKED_IN,
+            check_in=date(2026, 11, 27),
+            check_out=date(2026, 11, 29),
+            paid_amount=Decimal("100.000"),
+        )
+        db.add(booking)
+        db.commit()
+
+        remote = SyncIncomingEvent(
+            event_id="meal-by-room-number",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="hotel_room_charges",
+            record_id="None",
+            payload_json=json.dumps(
+                {
+                    "id": None,
+                    "sale_id": 99001,
+                    "room_id": 99999,
+                    "booking_id": 88888,
+                    "room_number": "202",
+                    "booking_reference": "MEAL-ROOM-202",
+                    "guest_amount": "45.000",
+                    "company_amount": "0",
+                    "service_code": "POS_RESTAURANT",
+                    "folio_side": "GUEST",
+                    "is_settled": False,
+                }
+            ),
+            source_updated_at=datetime(2026, 11, 28, 18, 0, tzinfo=timezone.utc),
+        )
+        ok, msg = apply_remote_event(db, remote)
+        assert ok is True, msg
+        db.commit()
+        row = db.scalar(select(RoomCharge).where(RoomCharge.room_id == room.id))
+        assert row is not None
+        assert row.booking_id == booking.id
+        assert Decimal(str(row.guest_amount)) == Decimal("45.000")
+    finally:
+        db.close()
+
+
+def test_pending_room_charge_is_ahead_of_older_rows(client: TestClient) -> None:
+    """وجبة معلّقة تُدفع قبل حدث أقدم من جدول غير عاجل."""
+    from infra.db import get_session_factory
+    from modules.sync.models import SyncEvent
+    from modules.sync.service import get_pending_events
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        db.add(
+            SyncEvent(
+                event_id="old-customer",
+                site_id="site-test",
+                action="UPDATE",
+                table_name="customers",
+                record_id="1",
+                payload_json="{}",
+                source_updated_at=datetime(2026, 11, 28, 8, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.add(
+            SyncEvent(
+                event_id="new-meal",
+                site_id="site-test",
+                action="INSERT",
+                table_name="hotel_room_charges",
+                record_id="9",
+                payload_json="{}",
+                source_updated_at=datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.commit()
+        pending = get_pending_events(db, limit=100)
+        ids = [ev.event_id for ev in pending]
+        assert ids.index("new-meal") < ids.index("old-customer")
+    finally:
+        db.close()
+
+
+def test_pending_debt_is_ahead_of_bookings(client: TestClient) -> None:
+    """ذمة جديدة تُدفع قبل حجز أقدم حتى يتطابق رقم الذمم فوراً."""
+    from infra.db import get_session_factory
+    from modules.sync.models import SyncEvent
+    from modules.sync.service import get_pending_events
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        db.add(
+            SyncEvent(
+                event_id="older-booking",
+                site_id="site-test",
+                action="UPDATE",
+                table_name="hotel_bookings",
+                record_id="1",
+                payload_json="{}",
+                source_updated_at=datetime(2026, 11, 28, 8, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.add(
+            SyncEvent(
+                event_id="new-debt",
+                site_id="site-test",
+                action="UPDATE",
+                table_name="hotel_booking_debts",
+                record_id="4",
+                payload_json="{}",
+                source_updated_at=datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.commit()
+        pending = get_pending_events(db, limit=100)
+        ids = [ev.event_id for ev in pending]
+        assert ids.index("new-debt") < ids.index("older-booking")
+    finally:
+        db.close()
+
+
+def test_acked_event_survives_sync_state_refresh(client: TestClient) -> None:
+    """تأكيد الإرسال يبقى محفوظاً بعد تحديث حالة الاتصال."""
+    from infra.db import get_session_factory
+    from sqlalchemy import select
+
+    from modules.sync.models import SyncEvent, SyncEventStatus
+    from modules.sync.service import mark_events_sent, update_sync_state
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        db.add(
+            SyncEvent(
+                event_id="ack-survive",
+                site_id="site-test",
+                action="UPDATE",
+                table_name="hotel_bookings",
+                record_id="1",
+                payload_json="{}",
+                source_updated_at=datetime.now(timezone.utc),
+                status=SyncEventStatus.PENDING.value,
+            )
+        )
+        db.commit()
+        mark_events_sent(db, ["ack-survive"], acked=True)
+        update_sync_state(db, is_online=True, last_error=None)
+        db.commit()
+        db.expire_all()
+        again = db.scalar(select(SyncEvent).where(SyncEvent.event_id == "ack-survive"))
+        assert again is not None
+        assert again.status == SyncEventStatus.ACKED.value
+    finally:
+        db.close()
+
+
+def test_push_parks_event_that_crashes_the_server(client: TestClient, monkeypatch) -> None:
+    """حدث واحد يُسقط السيرفر لا يُعاد إرساله فيحجب بقية الحجوزات."""
+    import urllib.error
+
+    from infra.config import get_settings
+    from infra.db import get_session_factory
+    from sqlalchemy import select
+
+    from modules.sync import client as sync_client
+    from modules.sync.models import SyncEvent, SyncEventStatus
+    from modules.sync.service import MAX_SYNC_RETRIES
+
+    os.environ["ONLINE_SYNC_URL"] = "https://example.test"
+    os.environ["ONLINE_SYNC_API_KEY"] = "sync-key-123"
+    get_settings.cache_clear()
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        good = SyncEvent(
+            event_id="good-booking",
+            site_id="site-test",
+            action="UPDATE",
+            table_name="hotel_bookings",
+            record_id="2",
+            payload_json="{}",
+            source_updated_at=datetime.now(timezone.utc),
+            status=SyncEventStatus.PENDING.value,
+        )
+        bad = SyncEvent(
+            event_id="bad-charge",
+            site_id="site-test",
+            action="INSERT",
+            table_name="hotel_room_charges",
+            record_id="None",
+            payload_json="{}",
+            source_updated_at=datetime.now(timezone.utc),
+            status=SyncEventStatus.PENDING.value,
+        )
+        db.add(good)
+        db.add(bad)
+        db.commit()
+
+        def fake_post(url, payload, api_key, timeout=45):  # noqa: ARG001
+            events = payload.get("events") or []
+            if len(events) > 1 or events[0]["event_id"] == "bad-charge":
+                raise urllib.error.HTTPError(
+                    url, 500, "Internal Server Error", hdrs=None, fp=None
+                )
+            return {
+                "results": [
+                    {"event_id": events[0]["event_id"], "applied": True, "message": "applied"}
+                ]
+            }
+
+        monkeypatch.setattr(sync_client, "_http_post", fake_post)
+        monkeypatch.setattr(sync_client, "get_pending_events", lambda _db, limit=100: [good, bad])
+        acked, err = sync_client.push_pending(db)
+        assert err is None
+        assert acked == 1
+        db.expire_all()
+        good_row = db.scalar(select(SyncEvent).where(SyncEvent.event_id == "good-booking"))
+        bad_row = db.scalar(select(SyncEvent).where(SyncEvent.event_id == "bad-charge"))
+        assert good_row.status == SyncEventStatus.ACKED.value
+        assert bad_row.status == SyncEventStatus.FAILED.value
+        assert bad_row.retries >= MAX_SYNC_RETRIES
+    finally:
+        db.close()
+
+
+def test_online_expense_and_purchase_apply_once(client: TestClient) -> None:
+    """مصروف ومشتريات الأونلاين تُحفظ محلياً، والمخزون يزيد مرة واحدة."""
+    import json
+    from decimal import Decimal
+
+    from infra.db import get_session_factory
+    from modules.catalog.models import Product, ProductKind
+    from modules.inventory.service import get_balance
+    from modules.payments.models import (
+        PaymentMethod,
+        PaymentMethodKind,
+        Purchase,
+        PurchaseKind,
+        PurchasePayment,
+    )
+    from modules.sync.models import SyncEvent, SyncIncomingEvent
+    from modules.sync.service import _serialize_record, apply_remote_event, get_pending_events
+    from sqlalchemy import select
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        db.info["_sync_processing"] = True
+        wallet = PaymentMethod(
+            name_ar=f"خزينة اختبار مشتريات {uuid.uuid4().hex[:6]}",
+            kind=PaymentMethodKind.CASH,
+            can_pay=True,
+            is_active=True,
+        )
+        product = Product(
+            name_ar="صنف مزامنة",
+            kind=ProductKind.STOCK_ONLY,
+            unit="قطعة",
+            is_active=True,
+        )
+        db.add(wallet)
+        db.add(product)
+        db.flush()
+        wallet_name = wallet.name_ar
+        product_id = int(product.id)
+
+        expense = SyncIncomingEvent(
+            event_id="online-expense-1",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="purchases",
+            record_id="88001",
+            payload_json=json.dumps(
+                {
+                    "id": 88001,
+                    "payment_method_id": 999991,
+                    "payment_method_name": wallet_name,
+                    "kind": "EXPENSE",
+                    "amount": "75.000",
+                    "expense_category": "كهرباء",
+                    "supplier": "شركة الكهرباء",
+                    "note": "فاتورة كهرباء",
+                    "business_domain": "hotel",
+                    "created_at": "2026-11-29T18:00:00+00:00",
+                }
+            ),
+            source_updated_at=datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc),
+        )
+        pay = SyncIncomingEvent(
+            event_id="online-expense-pay-1",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="purchase_payments",
+            record_id="88002",
+            payload_json=json.dumps(
+                {
+                    "id": 88002,
+                    "purchase_id": 88001,
+                    "payment_method_id": 999991,
+                    "payment_method_name": wallet_name,
+                    "amount": "75.000",
+                    "created_at": "2026-11-29T18:00:01+00:00",
+                }
+            ),
+            source_updated_at=datetime(2026, 11, 29, 18, 0, 1, tzinfo=timezone.utc),
+        )
+        purchase = SyncIncomingEvent(
+            event_id="online-purchase-1",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="purchases",
+            record_id="88010",
+            payload_json=json.dumps(
+                {
+                    "id": 88010,
+                    "payment_method_id": wallet.id,
+                    "payment_method_name": wallet_name,
+                    "kind": "INVENTORY",
+                    "amount": "20.000",
+                    "supplier": "مورد",
+                    "business_domain": "restaurant",
+                    "created_at": "2026-11-29T18:05:00+00:00",
+                }
+            ),
+            source_updated_at=datetime(2026, 11, 29, 18, 5, tzinfo=timezone.utc),
+        )
+        line_body = {
+            "id": 88011,
+            "purchase_id": 88010,
+            "product_id": product_id,
+            "line_kind": "PRODUCT",
+            "quantity": "4.0000",
+            "unit_cost": "5.000",
+            "line_total": "20.000",
+        }
+        line = SyncIncomingEvent(
+            event_id="online-purchase-line-1",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="purchase_lines",
+            record_id="88011",
+            payload_json=json.dumps(line_body),
+            source_updated_at=datetime(2026, 11, 29, 18, 5, 1, tzinfo=timezone.utc),
+        )
+        again = SyncIncomingEvent(
+            event_id="online-purchase-line-1-again",
+            site_id="baytak-central",
+            action="UPDATE",
+            table_name="purchase_lines",
+            record_id="88011",
+            payload_json=json.dumps(line_body),
+            source_updated_at=datetime(2026, 11, 29, 18, 6, tzinfo=timezone.utc),
+        )
+
+        for event in (expense, pay, purchase, line, again):
+            ok, msg = apply_remote_event(db, event)
+            assert ok is True, msg
+        db.commit()
+
+        saved = db.get(Purchase, 88001)
+        assert saved is not None
+        assert str(getattr(saved.kind, "value", saved.kind)) == PurchaseKind.EXPENSE.value
+        assert saved.payment_method_id == wallet.id
+        paid = db.scalar(select(PurchasePayment).where(PurchasePayment.purchase_id == 88001))
+        assert paid is not None
+        assert Decimal(str(paid.amount)) == Decimal("75.000")
+        assert paid.payment_method_id == wallet.id
+        assert get_balance(db, product_id) == Decimal("4.0000")
+
+        blob = json.loads(_serialize_record(saved))
+        assert blob["payment_method_name"] == wallet_name
+
+        db.add(
+            SyncEvent(
+                event_id="pending-purchase",
+                site_id="site-test",
+                action="INSERT",
+                table_name="purchases",
+                record_id="1",
+                payload_json="{}",
+                source_updated_at=datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.add(
+            SyncEvent(
+                event_id="older-customer-row",
+                site_id="site-test",
+                action="UPDATE",
+                table_name="customers",
+                record_id="1",
+                payload_json="{}",
+                source_updated_at=datetime(2026, 11, 29, 8, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.commit()
+        ids = [ev.event_id for ev in get_pending_events(db, limit=100)]
+        assert ids.index("pending-purchase") < ids.index("older-customer-row")
+    finally:
+        db.close()
+
+
+def test_attendance_price_and_transfer_sync(client: TestClient) -> None:
+    """حضور وانصراف، سعر شقة، وتحويل خزينة يصلون من السيرفر الآخر."""
+    import json
+    from decimal import Decimal
+
+    from infra.db import get_session_factory
+    from modules.hotel.models import HotelRoom
+    from modules.hr.models import Employee, AttendanceRecord
+    from modules.payments.models import PaymentMethod, PaymentMethodKind, PaymentTransfer
+    from modules.sync.models import SyncIncomingEvent
+    from modules.sync.service import TRACKED_TABLES, apply_remote_event
+
+    assert "hr_attendance" in TRACKED_TABLES
+    assert "hotel_rooms" in TRACKED_TABLES
+    assert "payment_transfers" in TRACKED_TABLES
+    assert "hotel_room_charges" in TRACKED_TABLES
+    assert "purchases" in TRACKED_TABLES
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        db.info["_sync_processing"] = True
+        employee = Employee(full_name_ar=f"موظف مزامنة {uuid.uuid4().hex[:4]}")
+        room = HotelRoom(number=f"P{uuid.uuid4().hex[:4]}", nightly_price=Decimal("100.000"), is_active=True)
+        cash = PaymentMethod(
+            name_ar=f"كاش مزامنة {uuid.uuid4().hex[:4]}",
+            kind=PaymentMethodKind.CASH,
+            can_pay=True,
+            is_active=True,
+        )
+        bank = PaymentMethod(
+            name_ar=f"مصرف مزامنة {uuid.uuid4().hex[:4]}",
+            kind=PaymentMethodKind.BANK,
+            can_pay=True,
+            is_active=True,
+        )
+        db.add_all([employee, room, cash, bank])
+        db.commit()
+
+        punch = SyncIncomingEvent(
+            event_id="att-in",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="hr_attendance",
+            record_id="77001",
+            payload_json=json.dumps(
+                {
+                    "id": 77001,
+                    "employee_id": 999001,
+                    "employee_name": employee.full_name_ar,
+                    "check_in": "2026-11-29T06:00:00+00:00",
+                    "source": "MANAGER",
+                    "late_minutes": 0,
+                    "early_leave_minutes": 0,
+                    "overtime_minutes": 0,
+                    "overtime_approval_status": "NONE",
+                    "approved_overtime_minutes": 0,
+                }
+            ),
+            source_updated_at=datetime(2026, 11, 29, 6, 0, tzinfo=timezone.utc),
+        )
+        ok, msg = apply_remote_event(db, punch)
+        assert ok is True, msg
+        out = SyncIncomingEvent(
+            event_id="att-out",
+            site_id="baytak-central",
+            action="UPDATE",
+            table_name="hr_attendance",
+            record_id="77001",
+            payload_json=json.dumps(
+                {
+                    "id": 77001,
+                    "employee_id": 999001,
+                    "employee_name": employee.full_name_ar,
+                    "check_in": "2026-11-29T06:00:00+00:00",
+                    "check_out": "2026-11-29T14:00:00+00:00",
+                    "source": "MANAGER",
+                    "late_minutes": 0,
+                    "early_leave_minutes": 0,
+                    "overtime_minutes": 0,
+                    "overtime_approval_status": "NONE",
+                    "approved_overtime_minutes": 0,
+                }
+            ),
+            source_updated_at=datetime(2026, 11, 29, 14, 0, tzinfo=timezone.utc),
+        )
+        ok, msg = apply_remote_event(db, out)
+        assert ok is True, msg
+        row = db.get(AttendanceRecord, 77001)
+        assert row is not None
+        assert row.employee_id == employee.id
+        assert row.check_out is not None
+
+        price = SyncIncomingEvent(
+            event_id="room-price",
+            site_id="baytak-central",
+            action="UPDATE",
+            table_name="hotel_rooms",
+            record_id=str(room.id),
+            payload_json=json.dumps(
+                {
+                    "id": room.id,
+                    "number": room.number,
+                    "nightly_price": "180.000",
+                    "is_active": True,
+                    "updated_at": "2026-12-01T00:00:00+00:00",
+                }
+            ),
+            source_updated_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        )
+        ok, msg = apply_remote_event(db, price)
+        assert ok is True, msg
+        db.refresh(room)
+        assert Decimal(str(room.nightly_price)) == Decimal("180.000")
+
+        move = SyncIncomingEvent(
+            event_id="xfer-1",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="payment_transfers",
+            record_id="66001",
+            payload_json=json.dumps(
+                {
+                    "id": 66001,
+                    "transfer_type": "MANUAL",
+                    "from_payment_method_id": 888001,
+                    "to_payment_method_id": 888002,
+                    "from_method_name": cash.name_ar,
+                    "to_method_name": bank.name_ar,
+                    "amount": "25.000",
+                    "status": "POSTED",
+                    "note": "تحويل اختبار",
+                    "created_at": "2026-11-29T15:00:00+00:00",
+                }
+            ),
+            source_updated_at=datetime(2026, 11, 29, 15, 0, tzinfo=timezone.utc),
+        )
+        ok, msg = apply_remote_event(db, move)
+        assert ok is True, msg
+        db.commit()
+        saved = db.get(PaymentTransfer, 66001)
+        assert saved is not None
+        assert saved.from_payment_method_id == cash.id
+        assert saved.to_payment_method_id == bank.id
+        assert Decimal(str(saved.amount)) == Decimal("25.000")
     finally:
         db.close()

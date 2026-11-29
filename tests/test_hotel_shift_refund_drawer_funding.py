@@ -269,3 +269,46 @@ def test_close_shift_auto_reconciles_negative_drawer(db):
     db.refresh(shift)
     assert shift.status == HotelShiftStatus.CLOSED
     assert Decimal(str(shift.expected_cash or 0)) >= Decimal("-0.001")
+
+
+def test_cash_mispost_moved_to_owner_and_reception_bank_adjusts_expected(db):
+    """تحصيل كاش خُصّم لاحقاً: 196 للمالك و400 لمصرف الاستقبال يخرجان من متوقع الكاش."""
+    from modules.hotel.shift_handoff import sum_hotel_reception_midshift_funding
+    from modules.payments.models import PaymentTransfer
+    from modules.payments.service import (
+        TRANSFER_STATUS_POSTED,
+        ensure_owner_equity_payment_methods,
+    )
+
+    recv = ensure_hotel_reception_payment_methods(db)
+    owners = ensure_owner_equity_payment_methods(db)
+    opened = datetime(2026, 11, 29, 14, 0, tzinfo=timezone.utc)
+    end = opened + timedelta(hours=5)
+    db.add(
+        PaymentTransfer(
+            transfer_type=PaymentTransferType.OWNER_DRAW,
+            from_payment_method_id=int(recv["CASH"].id),
+            to_payment_method_id=int(owners["BANK"].id),
+            amount=Decimal("196.000"),
+            note="تسوية قيمة أُدخلت كاش بدل المصرف",
+            status=TRANSFER_STATUS_POSTED,
+            created_at=opened + timedelta(hours=3),
+        )
+    )
+    db.add(
+        PaymentTransfer(
+            transfer_type=PaymentTransferType.MANUAL,
+            from_payment_method_id=int(recv["CASH"].id),
+            to_payment_method_id=int(recv["BANK"].id),
+            amount=Decimal("400.000"),
+            note="تسوية قيمة أُدخلت كاش بدل المصرف",
+            status=TRANSFER_STATUS_POSTED,
+            created_at=opened + timedelta(hours=3, minutes=1),
+        )
+    )
+    db.flush()
+    cash_net, bank_net = sum_hotel_reception_midshift_funding(
+        db, opened_at=opened, end_at=end
+    )
+    assert cash_net == Decimal("-596.000")
+    assert bank_net == Decimal("400.000")

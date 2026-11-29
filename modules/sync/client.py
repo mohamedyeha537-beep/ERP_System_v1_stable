@@ -21,10 +21,14 @@ from modules.sync.service import (
     get_pending_events,
     get_site_id,
     mark_events_sent,
+    replay_unlinked_room_charges,
     update_sync_state,
 )
 
 log = logging.getLogger("sync.client")
+
+# دفعة قصيرة حتى يعود السحب خلال ثوانٍ ولا تبقى وجبة اللايف خلف مئات الأحداث.
+_PUSH_CYCLE_LIMIT = 40
 
 
 def _json_default(obj: Any) -> Any:
@@ -87,7 +91,7 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
     if not base or not settings.online_sync_api_key:
         return 0, "sync not configured"
 
-    events = get_pending_events(db, limit=settings.sync_batch_size)
+    events = get_pending_events(db, limit=min(settings.sync_batch_size, _PUSH_CYCLE_LIMIT))
     if not events:
         # لا أحداث للدفع — نبض اتصال خفيف حتى تتحدث حالة «متصل» في الواجهة
         try:
@@ -129,16 +133,16 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
             ]
         ).model_dump(mode="json")
 
-    def _apply_response(resp: dict | None) -> tuple[list[str], list[tuple[str, str]]]:
+    def _apply_response(resp: dict | None) -> tuple[list[str], list[tuple[str, str, bool]]]:
         acked_ids: list[str] = []
-        failed_ids: list[tuple[str, str]] = []
+        failed_ids: list[tuple[str, str, bool]] = []
         if resp and "results" in resp:
             for result in resp["results"]:
                 eid = result.get("event_id")
                 if result.get("applied"):
                     acked_ids.append(eid)
                 else:
-                    failed_ids.append((eid, result.get("message", "apply failed")))
+                    failed_ids.append((eid, result.get("message", "apply failed"), False))
         return acked_ids, failed_ids
 
     acked_total = 0
@@ -170,12 +174,16 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
                         one_acked, one_failed = _apply_response(resp)
                         acked.extend(one_acked)
                         failed.extend(one_failed)
+                    except urllib.error.HTTPError as one_exc:
+                        # 500 يعني هذا الحدث نفسه أسقط التطبيق. إيقافه يفتح الطريق لباقي الحجوزات.
+                        crashed = int(getattr(one_exc, "code", 0) or 0) == 500
+                        failed.append((ev.event_id, str(one_exc)[:500], crashed))
                     except Exception as one_exc:
-                        failed.append((ev.event_id, str(one_exc)[:500]))
+                        failed.append((ev.event_id, str(one_exc)[:500], False))
 
             mark_events_sent(db, acked, acked=True)
-            for eid, msg in failed:
-                mark_events_sent(db, [eid], error=msg[:500])
+            for eid, msg, crashed in failed:
+                mark_events_sent(db, [eid], error=msg[:500], park=crashed)
                 if first_error is None:
                     first_error = msg
             acked_total += len(acked)
@@ -208,6 +216,15 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
     last_id = state.last_event_id
     applied_total = 0
     max_pages = 50
+
+    db.info["_sync_processing"] = True
+    try:
+        linked = replay_unlinked_room_charges(db)
+    finally:
+        db.info["_sync_processing"] = False
+    if linked:
+        applied_total += linked
+        db.commit()
 
     try:
         for _page in range(max_pages):
