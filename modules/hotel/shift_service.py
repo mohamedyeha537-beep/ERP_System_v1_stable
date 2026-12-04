@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.datetime_local import ensure_utc, format_local_dt, now_local
@@ -257,6 +257,65 @@ def _hotel_shift_operator_label(shift: HotelShift) -> str:
     if getattr(shift, "user", None) is not None and shift.user.username:
         return shift.user.username
     return f"وردية #{shift.id}"
+
+
+def booking_shift_employee_name(db: Session, booking) -> str:
+    """اسم موظف الوردية التي سُجّل فيها الحجز — للطباعة على فاتورة النزيل."""
+    created = getattr(booking, "created_at", None)
+    creator_id = getattr(booking, "created_by_id", None)
+    if created is not None:
+        when = ensure_utc(created)
+        shifts = list(
+            db.scalars(
+                select(HotelShift)
+                .options(
+                    selectinload(HotelShift.employee),
+                    selectinload(HotelShift.user),
+                )
+                .where(HotelShift.opened_at <= when)
+                .where(
+                    or_(
+                        HotelShift.closed_at.is_(None),
+                        HotelShift.closed_at >= when,
+                    )
+                )
+                .order_by(HotelShift.opened_at.desc())
+            ).all()
+        )
+        chosen = None
+        if creator_id is not None:
+            for shift in shifts:
+                if int(shift.user_id) == int(creator_id):
+                    chosen = shift
+                    break
+        if chosen is None and shifts:
+            chosen = shifts[0]
+        if chosen is not None:
+            if (
+                getattr(chosen, "employee", None) is not None
+                and (chosen.employee.full_name_ar or "").strip()
+            ):
+                return chosen.employee.full_name_ar.strip()
+            if (
+                getattr(chosen, "user", None) is not None
+                and (chosen.user.username or "").strip()
+            ):
+                return chosen.user.username.strip()
+    if creator_id is None:
+        return ""
+    from modules.hr.models import Employee
+
+    employee = db.scalar(
+        select(Employee).where(Employee.user_id == int(creator_id)).limit(1)
+    )
+    if employee is not None and (employee.full_name_ar or "").strip():
+        return employee.full_name_ar.strip()
+    from modules.authz.models import User
+
+    creator = db.get(User, int(creator_id))
+    if creator is not None and (creator.username or "").strip():
+        return creator.username.strip()
+    return ""
 
 
 def list_hotel_shifts_index(

@@ -160,6 +160,67 @@ def test_sync_push_applies_remote_product_and_sale(client: TestClient) -> None:
     assert r2.status_code == 200
     assert r2.json()["results"][0]["applied"] is True
 
+    from datetime import timedelta
+    from decimal import Decimal
+
+    now = datetime.now(timezone.utc)
+    newer = (now + timedelta(minutes=5)).isoformat()
+    older = (now - timedelta(hours=5)).isoformat()
+    update_payload = (
+        '{"id": 99, "status": "COMPLETED", "source": "ONLINE", "total": "55.000", '
+        '"lines": [{"id": 1, "product_id": 10, "quantity": 2, "unit_price": "27.500", "line_total": "55.000"}]}'
+    )
+    updated = client.post(
+        "/api/sync/push",
+        json={
+            "events": [
+                {
+                    "event_id": "s99-new",
+                    "site_id": "remote-site",
+                    "action": "UPDATE",
+                    "table_name": "sales",
+                    "record_id": "99",
+                    "payload_json": update_payload,
+                    "source_updated_at": newer,
+                }
+            ]
+        },
+        headers={"X-Sync-API-Key": "sync-key-123"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["results"][0]["applied"] is True
+    assert "updated" in updated.json()["results"][0]["message"]
+
+    stale = client.post(
+        "/api/sync/push",
+        json={
+            "events": [
+                {
+                    "event_id": "s99-old",
+                    "site_id": "remote-site",
+                    "action": "UPDATE",
+                    "table_name": "sales",
+                    "record_id": "99",
+                    "payload_json": update_payload.replace("55.000", "10.000"),
+                    "source_updated_at": older,
+                }
+            ]
+        },
+        headers={"X-Sync-API-Key": "sync-key-123"},
+    )
+    assert stale.status_code == 200
+    assert "stale" in stale.json()["results"][0]["message"]
+
+    from infra.db import get_session_factory
+    from modules.sales.models import Sale
+
+    db = get_session_factory()()
+    try:
+        sale = db.query(Sale).filter(Sale.external_order_id == "remote-site:99").one()
+        assert sale.total == Decimal("55.000")
+    finally:
+        db.close()
+
 
 def test_sync_pull_returns_remote_events(client: TestClient) -> None:
     """`/api/sync/pull` يرجع أحداث المواقع الأخرى للموقع الطالب."""
@@ -1334,6 +1395,22 @@ def test_online_expense_and_purchase_apply_once(client: TestClient) -> None:
         db.close()
 
 
+def test_older_shift_close_does_not_overwrite_a_newer_one() -> None:
+    """إقفال جلسة أقدم لا يرجع فوق إقفال أحدث، والإقفال الأحدث يُطبَّق."""
+    from types import SimpleNamespace
+
+    from modules.sync.service import _incoming_is_stale
+
+    local = SimpleNamespace(
+        updated_at=None,
+        closed_at=datetime(2026, 11, 30, 16, 0, tzinfo=timezone.utc),
+    )
+    older = SimpleNamespace(source_updated_at=datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc))
+    newer = SimpleNamespace(source_updated_at=datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc))
+    assert _incoming_is_stale(local, older, {}) is True
+    assert _incoming_is_stale(local, newer, {}) is False
+
+
 def test_attendance_price_and_transfer_sync(client: TestClient) -> None:
     """حضور وانصراف، سعر شقة، وتحويل خزينة يصلون من السيرفر الآخر."""
     import json
@@ -1481,3 +1558,231 @@ def test_attendance_price_and_transfer_sync(client: TestClient) -> None:
         assert Decimal(str(saved.amount)) == Decimal("25.000")
     finally:
         db.close()
+
+
+def test_online_sale_reaches_pos_once_and_old_cursor_is_not_replayed(client: TestClient) -> None:
+    """طلب الأونلاين الذي يحمل بنوداً يُنشأ مرة واحدة، والمؤشر القديم لا يعيد الطلبات العالقة."""
+    from infra.db import get_session_factory
+    from modules.sales.models import Sale, SaleLine, SaleSource, SaleStatus
+    from modules.sync.models import SyncEvent
+    from sqlalchemy import func, select
+
+    product_payload = (
+        '{"id": 10, "name_ar": "صنف طلب", "sku": "", "barcode": null, "unit": "قطعة", "kind": "FINAL_SELLABLE", '
+        '"sell_price": "20.000", "reorder_level": "0", "is_active": true, "show_in_pos": true, '
+        '"direct_purchase_enabled": true, "notes": null, "category_id": null, "sales_warehouse_id": null, '
+        '"kitchen_department_id": null, "kitchen_section_id": null, "image_filename": null, '
+        '"line_modifier_presets": null, "expiry_tracked": false, "expiry_production_date": null, '
+        '"expiry_date": null, "expiry_warn_days": 7, "price_linked_to_bom": false, "bom_markup_pct": null, '
+        '"reference_unit_cost": null}'
+    )
+    headers = {"X-Sync-API-Key": "sync-key-123"}
+    created = client.post(
+        "/api/sync/push",
+        json={
+            "events": [
+                {
+                    "event_id": "p10-order",
+                    "site_id": "remote-site",
+                    "action": "INSERT",
+                    "table_name": "products",
+                    "record_id": "10",
+                    "payload_json": product_payload,
+                    "source_updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ]
+        },
+        headers=headers,
+    )
+    assert created.status_code == 200
+
+    sale_payload = (
+        '{"id": 501, "status": "COMPLETED", "source": "POS", "total": "20.000", '
+        '"lines": [{"product_id": 10, "quantity": "1"}]}'
+    )
+    body = {
+        "events": [
+            {
+                "event_id": "sale-501-upd",
+                "site_id": "remote-site",
+                "action": "UPDATE",
+                "table_name": "sales",
+                "record_id": "501",
+                "payload_json": sale_payload,
+                "source_updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ]
+    }
+    first = client.post("/api/sync/push", json=body, headers=headers)
+    assert first.status_code == 200
+    assert first.json()["results"][0]["applied"] is True, first.json()
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        from decimal import Decimal
+
+        from modules.catalog.models import Product
+
+        from modules.sync.models import SyncIncomingEvent
+        from modules.sync.service import apply_remote_event
+
+        rows = list(db.scalars(select(Sale).where(Sale.external_order_id == "remote-site:501")).all())
+        assert len(rows) == 1
+        assert rows[0].source == SaleSource.ONLINE
+        assert rows[0].status == SaleStatus.COMPLETED
+        assert len(rows[0].lines) == 1
+
+        db.info["_sync_processing"] = True
+        repeat = SyncIncomingEvent(
+            event_id="sale-501-upd-2",
+            site_id="remote-site",
+            action="UPDATE",
+            table_name="sales",
+            record_id="501",
+            payload_json=sale_payload,
+            source_updated_at=datetime.now(timezone.utc),
+        )
+        ok, msg = apply_remote_event(db, repeat)
+        assert ok is True, msg
+        assert "already" in msg
+        skipped = SyncIncomingEvent(
+            event_id="sale-empty",
+            site_id="remote-site",
+            action="INSERT",
+            table_name="sales",
+            record_id="None",
+            payload_json='{"id": null, "status": "DRAFT", "lines": []}',
+            source_updated_at=datetime.now(timezone.utc),
+        )
+        ok_skip, msg_skip = apply_remote_event(db, skipped)
+        assert ok_skip is True, msg_skip
+        db.rollback()
+        rows_after = list(
+            db.scalars(select(Sale).where(Sale.external_order_id == "remote-site:501")).all()
+        )
+        assert len(rows_after) == 1
+        db.info["_sync_processing"] = False
+
+        product = db.scalar(select(Product).where(Product.name_ar == "صنف طلب"))
+        assert product is not None
+        local_sale = Sale(status=SaleStatus.DRAFT, total=Decimal("0"), source=SaleSource.POS)
+        db.add(local_sale)
+        db.flush()
+        db.add(
+            SaleLine(
+                sale_id=local_sale.id,
+                product_id=product.id,
+                quantity=Decimal("2"),
+                unit_price=Decimal("20.000"),
+                line_total=Decimal("40.000"),
+            )
+        )
+        db.commit()
+        outgoing = list(
+            db.scalars(
+                select(SyncEvent).where(
+                    SyncEvent.table_name == "sales",
+                    SyncEvent.record_id == str(local_sale.id),
+                    SyncEvent.site_id == "site-test",
+                )
+            ).all()
+        )
+        payloads = [ev.payload_json for ev in outgoing]
+        assert any('"lines": []' not in payload and "quantity" in payload for payload in payloads), payloads
+
+        high = int(db.scalar(select(func.max(SyncEvent.id))) or 0)
+    finally:
+        db.close()
+
+    anchor = client.post(
+        "/api/sync/pull",
+        json={"last_event_id": "t-f7246f1f", "anchor": True, "limit": 10, "site_id": "site-test"},
+        headers=headers,
+    )
+    assert anchor.status_code == 200
+    anchor_body = anchor.json()
+    assert anchor_body["events"] == []
+    assert int(anchor_body["high_water_id"]) >= high
+
+    hidden = client.post(
+        "/api/sync/pull",
+        json={"last_event_id": "~", "after_id": high, "limit": 20, "site_id": "site-test"},
+        headers=headers,
+    )
+    assert hidden.status_code == 200
+    assert hidden.json()["events"] == []
+
+
+def test_newer_online_price_wins_and_older_one_keeps_local() -> None:
+    """سعر الأونلاين الأحدث يُطبَّق، والسعر الأقدم لا يمسح تعديل المحلي."""
+    from types import SimpleNamespace
+
+    from modules.sync.service import _incoming_is_stale
+
+    local = SimpleNamespace(
+        updated_at=datetime(2026, 12, 4, 14, 0, tzinfo=timezone.utc),
+        modified_at=None,
+        closed_at=None,
+    )
+    older = SimpleNamespace(source_updated_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc))
+    newer = SimpleNamespace(source_updated_at=datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc))
+    assert _incoming_is_stale(local, older, {"updated_at": "2026-12-04T12:00:00+00:00"}) is True
+    assert _incoming_is_stale(local, newer, {"updated_at": "2026-12-04T16:00:00+00:00"}) is False
+
+
+def test_legacy_pull_cursor_reaches_new_events_and_skips_a_snapshot() -> None:
+    """مؤشر t-… لا يخفي أحداث اليوم، ولقطة الشقق الجماعية لا تُطبَّق."""
+    from modules.sync.client import (
+        is_time_ordered_event_id,
+        legacy_pull_cursor,
+        skip_old_catchup_sale,
+        snapshot_burst_ids,
+    )
+
+    now = datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc)
+    cursor = legacy_pull_cursor("t-f7246f1f", now=now)
+    assert is_time_ordered_event_id(cursor)
+    assert cursor < "20261204160000000000"
+    assert not is_time_ordered_event_id("t-f7246f1f")
+    again = legacy_pull_cursor("ts:20261204120000000000-abcd", now=now)
+    assert again == "20261204120000000000-abcd"
+
+    rooms = [
+        {
+            "event_id": f"2026120415000000000{i}-aa",
+            "table_name": "hotel_rooms",
+            "source_updated_at": "2026-12-04T15:00:00+00:00",
+        }
+        for i in range(8)
+    ]
+    one_price = {
+        "event_id": "20261204150100000000-bb",
+        "table_name": "hotel_rooms",
+        "source_updated_at": "2026-12-04T15:01:00+00:00",
+    }
+    burst = snapshot_burst_ids(rooms + [one_price])
+    assert len(burst) == 8
+    assert one_price["event_id"] not in burst
+
+    old_sale = {
+        "table_name": "sales",
+        "source_updated_at": "2026-12-04T10:00:00+00:00",
+    }
+    fresh_sale = {
+        "table_name": "sales",
+        "source_updated_at": "2026-12-04T15:50:00+00:00",
+    }
+    assert skip_old_catchup_sale(old_sale, now=now) is True
+    assert skip_old_catchup_sale(fresh_sale, now=now) is False
+    old_update = {
+        "table_name": "sales",
+        "action": "UPDATE",
+        "source_updated_at": "2026-12-04T10:00:00+00:00",
+    }
+    assert skip_old_catchup_sale(old_update, now=now) is False
+    checkout = {
+        "table_name": "hotel_bookings",
+        "source_updated_at": "2026-12-04T10:00:00+00:00",
+    }
+    assert skip_old_catchup_sale(checkout, now=now) is False

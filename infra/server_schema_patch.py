@@ -33,6 +33,54 @@ def _bool_ddl(dialect: str, *, default: bool = True) -> str:
     return f"BOOLEAN NOT NULL DEFAULT {'TRUE' if default else 'FALSE'}"
 
 
+def mysql_varchar_matches(
+    column_type: str,
+    is_nullable: str,
+    column_default: str | None,
+    *,
+    length: int,
+    default: str,
+) -> bool:
+    """True when a MySQL column is already the requested VARCHAR definition."""
+    type_ok = (column_type or "").lower().replace(" ", "") == f"varchar({length})"
+    null_ok = (is_nullable or "").upper() == "NO"
+    raw = "" if column_default is None else str(column_default).strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+        raw = raw[1:-1]
+    return type_ok and null_ok and raw.lower() == default.lower()
+
+
+def _mysql_varchar_already(
+    conn,
+    table: str,
+    column: str,
+    *,
+    length: int,
+    default: str,
+) -> bool:
+    row = conn.execute(
+        text(
+            """
+            SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = :table_name
+              AND COLUMN_NAME = :column_name
+            """
+        ),
+        {"table_name": table, "column_name": column},
+    ).first()
+    if row is None:
+        return False
+    return mysql_varchar_matches(
+        str(row[0] or ""),
+        str(row[1] or ""),
+        None if row[2] is None else str(row[2]),
+        length=length,
+        default=default,
+    )
+
+
 def _add_column(conn, table: str, name: str, ddl: str) -> bool:
     cols = _table_columns(conn, table)
     if not cols or name in cols:
@@ -807,12 +855,19 @@ def patch_server_schema(engine: Engine) -> None:
             ):
                 added.append("payment_methods.business_domain")
             if "business_domain" in _table_columns(conn, "payment_methods"):
-                conn.execute(
-                    text(
-                        "ALTER TABLE payment_methods MODIFY COLUMN business_domain "
-                        "VARCHAR(20) NOT NULL DEFAULT 'shared'"
+                if dialect == "mysql" and not _mysql_varchar_already(
+                    conn,
+                    "payment_methods",
+                    "business_domain",
+                    length=20,
+                    default="shared",
+                ):
+                    conn.execute(
+                        text(
+                            "ALTER TABLE payment_methods MODIFY COLUMN business_domain "
+                            "VARCHAR(20) NOT NULL DEFAULT 'shared'"
+                        )
                     )
-                )
                 conn.execute(
                     text(
                         "UPDATE payment_methods SET business_domain = 'shared' "
@@ -1007,10 +1062,15 @@ def patch_server_schema(engine: Engine) -> None:
         if _table_columns(conn, "sales"):
             if _add_column(conn, "sales", "booking_id", "INT NULL"):
                 added.append("sales.booking_id")
+            if _add_column(conn, "sales", "updated_at", "DATETIME NULL"):
+                added.append("sales.updated_at")
             s_idx = {i["name"] for i in inspect(conn).get_indexes("sales")}
             if "ix_sales_booking_id" not in s_idx and "booking_id" in _table_columns(conn, "sales"):
                 conn.execute(text("CREATE INDEX ix_sales_booking_id ON sales (booking_id)"))
                 added.append("ix_sales_booking_id")
+        if _table_columns(conn, "hotel_room_charges"):
+            if _add_column(conn, "hotel_room_charges", "updated_at", "DATETIME NULL"):
+                added.append("hotel_room_charges.updated_at")
 
         if _table_columns(conn, "kitchen_tickets"):
             if _add_column(conn, "kitchen_tickets", "archived_at", "DATETIME NULL"):

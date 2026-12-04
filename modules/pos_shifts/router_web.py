@@ -1537,8 +1537,12 @@ def pos_shift_invoice_panel(
     if sh is None or not _can_view_shift_detail(user, sh):
         return HTMLResponse("", status_code=404)
     from modules.payments.service import list_payment_methods_for_sale_correction
-    from modules.sales.invoice_actions import invoice_action_flags, sale_context_label_ar
-    from modules.sales.service import load_sale_with_lines
+    from modules.sales.invoice_actions import invoice_action_flags
+    from modules.sales.service import (
+        load_sale_with_lines,
+        sale_context_label_ar,
+        sale_room_numbers,
+    )
 
     sale = load_sale_with_lines(db, sale_id)
     if sale is None or sale.pos_shift_id != shift_id or sale.status != SaleStatus.COMPLETED:
@@ -1552,13 +1556,15 @@ def pos_shift_invoice_panel(
         sale_primary_payment_method_id,
     )
 
+    room_number = sale_room_numbers(db, [sale.id]).get(sale.id, "")
     return templates.TemplateResponse(
         "pos_shift_invoice_panel.html",
         {
             "request": request,
             "shift": sh,
             "sale": sale,
-            "context_label": sale_context_label_ar(sale),
+            "room_number": room_number,
+            "context_label": sale_context_label_ar(sale, room_number=room_number),
             "shift_id": shift_id,
             "payment_method_name": sale_payment_method_label(db, sale.id),
             "payment_method_id": sale_primary_payment_method_id(db, sale.id),

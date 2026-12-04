@@ -160,12 +160,6 @@ def build_sale_receipt_text(
         pay_line = None
         if payment_method_name:
             pay_line = f"طريقة الدفع: {payment_method_name}"
-        elif sale.context_type == SaleContext.ROOM:
-            pay_line = (
-                "على حساب الشقة"
-                + (f" {room_hint}" if room_hint else "")
-                + " — يُحصَّل لاحقاً"
-            )
         if pay_line:
             lines.append(_line(pay_line))
         if loyalty_show_earned or (

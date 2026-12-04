@@ -31,6 +31,10 @@ class SyncPushOut(BaseModel):
 
 class SyncPullIn(BaseModel):
     last_event_id: str | None = None
+    # مؤشر رقمي على sync_events.id. المقارنة النصية لمعرّف الحدث تفوّت الطلبات الجديدة.
+    after_id: int | None = Field(default=None, ge=0)
+    # أول اتصال بعد التصحيح: أعِد أعلى رقم حالي بلا تنزيل السجل القديم.
+    anchor: bool = False
     limit: int = Field(default=100, ge=1, le=500)
     site_id: str | None = None
 
@@ -50,6 +54,8 @@ class SyncEventOut(BaseModel):
 class SyncPullOut(BaseModel):
     events: list[SyncEventOut]
     has_more: bool = False
+    next_cursor_id: int | None = None
+    high_water_id: int | None = None
 
 
 class SyncStatus(BaseModel):

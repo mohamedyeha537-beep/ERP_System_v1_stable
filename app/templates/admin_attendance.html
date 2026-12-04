@@ -60,6 +60,17 @@
   }
   .help { background: #eff6ff; border-right: 4px solid #2563eb; padding: 0.7rem 1rem;
           border-radius: 8px; color: #1e3a8a; margin-bottom: 1rem; line-height: 1.7; }
+  .att-print-banner { display: none; }
+  @media print {
+    body.att-report-printing * { visibility: hidden; }
+    body.att-report-printing #attendance-report,
+    body.att-report-printing #attendance-report * { visibility: visible; }
+    body.att-report-printing #attendance-report {
+      position: absolute; left: 0; top: 0; width: 100%;
+    }
+    body.att-report-printing .att-screen-only { display: none !important; }
+    body.att-report-printing .att-print-banner { display: block !important; }
+  }
 </style>
 {% endblock %}
 {% block body %}
@@ -369,29 +380,52 @@
   {% endif %}
 </div>
 
-<div class="card">
-  <h2 style="margin-top: 0">عرض سجل موظف محدد</h2>
-  <form method="get" action="/admin/attendance" class="row" style="gap: 0.4rem; align-items: end">
+<div class="card" id="attendance-report">
+  <div class="att-print-banner">
+    <h2 style="margin:0 0 0.3rem">كشف الحضور والانصراف</h2>
+    <p style="margin:0">
+      <span id="att-print-who">{% if selected_emp %}{{ selected_emp.full_name_ar }}{% else %}كل الموظفين{% endif %}</span>
+      — من {{ att_from }} إلى {{ att_to }}
+      — {{ history|length }} سجل
+    </p>
+  </div>
+  <h2 class="att-screen-only" style="margin-top: 0">كشف الحضور والانصراف</h2>
+  <form method="get" action="/admin/attendance" class="att-screen-only row" style="gap: 0.4rem; align-items: end; flex-wrap: wrap">
+    <input type="hidden" name="att_all" value="1" />
     <div>
       <label for="se">الموظف</label>
-      <select id="se" name="employee_id" required>
-        <option value="">— اختر —</option>
+      <select id="se" name="att_employee">
+        <option value="" {% if not selected_id %}selected{% endif %}>كل الموظفين</option>
         {% for e in employees %}
         <option value="{{ e.id }}" {% if selected_id == e.id %}selected{% endif %}>{{ e.full_name_ar }}</option>
         {% endfor %}
       </select>
     </div>
-    <button class="btn btn-primary" type="submit">عرض آخر 30 يوم</button>
+    <div>
+      <label for="att_from">من</label>
+      <input id="att_from" name="att_from" type="date" value="{{ att_from }}" />
+    </div>
+    <div>
+      <label for="att_to">إلى</label>
+      <input id="att_to" name="att_to" type="date" value="{{ att_to }}" />
+    </div>
+    <button class="btn btn-primary" type="submit">عرض</button>
+    <button class="btn" type="button" onclick="printAttendance()">طباعة</button>
+    <button class="btn" type="button" onclick="printAttendance()">تصدير PDF</button>
   </form>
 
+  {% if show_report %}
+  <h3 style="margin-top: 1rem">
+    {% if selected_emp %}سجل {{ selected_emp.full_name_ar }}{% else %}كل الموظفين{% endif %}
+    — {{ att_from }} إلى {{ att_to }}
+  </h3>
   {% if selected_emp %}
-  <h3 style="margin-top: 1rem">سجل {{ selected_emp.full_name_ar }} — آخر 30 يوم</h3>
-  {% if selected_emp.work_shift %}
-  <p class="muted" style="margin-top:0">الوردية: <strong>{{ selected_emp.work_shift.name_ar }}</strong> — {{ selected_emp.work_shift.schedule_label }} (سماح {{ selected_emp.work_shift.grace_minutes }} د)</p>
-  {% else %}
-  <p class="muted" style="margin-top:0;color:#b45309">⚠ لم تُعيَّن وردية لهذا الموظف — لن يُحسب التأخير أو الإضافي.</p>
+    {% if selected_emp.work_shift %}
+    <p class="muted att-screen-only" style="margin-top:0">الوردية: <strong>{{ selected_emp.work_shift.name_ar }}</strong> — {{ selected_emp.work_shift.schedule_label }} (سماح {{ selected_emp.work_shift.grace_minutes }} د)</p>
+    {% else %}
+    <p class="muted att-screen-only" style="margin-top:0;color:#b45309">⚠ لم تُعيَّن وردية لهذا الموظف — لن يُحسب التأخير أو الإضافي.</p>
+    {% endif %}
   {% endif %}
-  {% if history %}
   {% set total_hours = namespace(v=0.0) %}
   {% set total_late = namespace(v=0) %}
   {% set total_ot = namespace(v=0) %}
@@ -400,6 +434,7 @@
   <table>
     <thead>
       <tr>
+        <th>الموظف</th>
         <th>التاريخ</th>
         <th>دخول</th>
         <th>خروج</th>
@@ -407,14 +442,16 @@
         <th>الحالة</th>
         <th>تأخير</th>
         <th>إضافي</th>
-        <th>موافقة</th>
+        <th class="att-screen-only">موافقة</th>
         <th>ملاحظة</th>
-        <th></th>
+        <th class="att-screen-only"></th>
       </tr>
     </thead>
     <tbody>
       {% for r in history %}
+      {% set emp = employees|selectattr('id','equalto',r.employee_id)|first %}
       <tr>
+        <td><strong>{{ emp.full_name_ar if emp else '?' }}</strong></td>
         <td>{{ pos_format_dt(r.check_in, '%Y-%m-%d') }}</td>
         <td>{{ pos_format_dt(r.check_in, '%H:%M') }}</td>
         <td>{% if r.check_out %}{{ pos_format_dt(r.check_out, '%H:%M') }}{% else %}<span style="color:#16a34a">مفتوحة</span>{% endif %}</td>
@@ -422,20 +459,24 @@
         <td>{% if r.check_out %}{{ r.attendance_status_label }}{% else %}—{% endif %}</td>
         <td>{% if r.check_out and r.late_minutes %}{{ r.late_minutes }} د{% else %}—{% endif %}</td>
         <td>{{ attendance_ot_cell(r) }}</td>
-        <td>{{ attendance_approval_cell_compact(r, can_adjust if can_adjust is defined else can_manage) }}</td>
+        <td class="att-screen-only">{{ attendance_approval_cell_compact(r, can_adjust if can_adjust is defined else can_manage) }}</td>
         <td class="muted">{{ r.notes or '—' }}</td>
-        <td>
+        <td class="att-screen-only">
           {% if (can_adjust if can_adjust is defined else can_manage) and r.check_out %}
-          {% set emp = employees|selectattr('id','equalto',r.employee_id)|first %}
-          {{ attendance_adjust_dialog(r, selected_emp.full_name_ar if selected_emp else (emp.full_name_ar if emp else '?')) }}
+          {{ attendance_adjust_dialog(r, emp.full_name_ar if emp else '?') }}
           {% endif %}
         </td>
       </tr>
+      {% else %}
+      <tr>
+        <td colspan="11" class="muted">لا سجلات حضور في هذه الفترة.</td>
+      </tr>
       {% endfor %}
     </tbody>
+    {% if history %}
     <tfoot>
       <tr style="background:#eff6ff; font-weight:700">
-        <td colspan="3">الإجمالي (30 يوم)</td>
+        <td colspan="4">الإجمالي</td>
         <td>{{ '%.2f'|format(total_hours.v) }} ساعة</td>
         <td></td>
         <td>{{ total_late.v }} د</td>
@@ -443,17 +484,24 @@
           {{ '%.1f'|format(total_ot.v / 60) }} س محسوب
           {% if total_ot_approved.v %}<br><span style="color:#16a34a">{{ '%.1f'|format(total_ot_approved.v / 60) }} س معتمد</span>{% endif %}
         </td>
-        <td colspan="3"></td>
+        <td class="att-screen-only" colspan="3"></td>
       </tr>
     </tfoot>
+    {% endif %}
   </table>
   {% else %}
-  <p class="muted">لا سجلات لهذا الموظف خلال 30 يوماً.</p>
-  {% endif %}
+  <p class="muted att-screen-only" style="margin-top:0.8rem">اختر «كل الموظفين» أو موظفاً ثم اضغط عرض. الفترة الافتراضية آخر 180 يوماً.</p>
   {% endif %}
 </div>
 
 <script>
+  function printAttendance() {
+    var who = document.getElementById('att-print-who');
+    document.title = 'كشف-الحضور-' + (who ? who.textContent.trim() : 'الكل');
+    document.body.classList.add('att-report-printing');
+    window.print();
+    setTimeout(function () { document.body.classList.remove('att-report-printing'); }, 900);
+  }
   function pad(n) { return String(n).padStart(2, '0'); }
   function tick() {
     var d = new Date();

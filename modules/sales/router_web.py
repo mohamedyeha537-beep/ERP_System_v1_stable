@@ -825,6 +825,7 @@ def _cart_lines_ctx(db, sale: Sale | None, request: Request | None = None) -> di
         "delivery_zones": [],
         "customer": None,
         "session_room_id": None,
+        "session_room_number": "",
         "session_room_guest": "",
         "session_room_phone": "",
     }
@@ -878,6 +879,19 @@ def _cart_lines_ctx(db, sale: Sale | None, request: Request | None = None) -> di
                         request.session["draft_room_phone"] = gphone
         except Exception:  # noqa: BLE001
             base["session_room_id"] = None
+    from modules.sales.service import sale_room_numbers
+
+    if sale is not None:
+        base["session_room_number"] = sale_room_numbers(db, [sale.id]).get(sale.id, "")
+    if not base["session_room_number"] and base.get("session_room_id"):
+        try:
+            from modules.hotel.models import HotelRoom
+
+            room = db.get(HotelRoom, int(base["session_room_id"]))
+        except (TypeError, ValueError):
+            room = None
+        if room is not None and (room.number or "").strip():
+            base["session_room_number"] = str(room.number).strip()
     if sale is None:
         base["cart_lines"] = []
         return base

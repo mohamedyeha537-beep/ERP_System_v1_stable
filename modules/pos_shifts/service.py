@@ -944,9 +944,11 @@ class ShiftSaleRow:
 def build_shift_sale_rows(
     db: Session, shift_id: int, user: User | None = None
 ) -> list[ShiftSaleRow]:
-    from modules.sales.invoice_actions import invoice_action_flags, sale_context_label_ar
+    from modules.sales.invoice_actions import invoice_action_flags
+    from modules.sales.service import sale_context_label_ar, sale_room_numbers
 
     sales = list_completed_sales_for_shift(db, shift_id)
+    room_numbers = sale_room_numbers(db, [s.id for s in sales])
     rows: list[ShiftSaleRow] = []
     for s in sales:
         pay = db.execute(
@@ -967,7 +969,9 @@ def build_shift_sale_rows(
                 sale_id=s.id,
                 total=Decimal(str(s.total or 0)).quantize(Decimal("0.001")),
                 context=ctx,
-                context_label=sale_context_label_ar(s),
+                context_label=sale_context_label_ar(
+                    s, room_number=room_numbers.get(s.id)
+                ),
                 created_at=s.created_at,
                 payment_label=pl,
                 can_print=flags.get("can_print", False),

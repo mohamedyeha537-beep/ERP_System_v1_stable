@@ -46,6 +46,7 @@ class Sale(Base):
     source: Mapped[SaleSource] = mapped_column(Enum(SaleSource), default=SaleSource.POS)
     external_order_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     pos_shift_id: Mapped[int | None] = mapped_column(
         ForeignKey("pos_shifts.id", ondelete="SET NULL"), nullable=True, index=True

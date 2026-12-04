@@ -14,13 +14,10 @@ log = logging.getLogger("sync.scheduler")
 _scheduler_thread: threading.Thread | None = None
 _stop_event = threading.Event()
 
-# عند انقطاع الإنترنت أو وجود أحداث معلّقة نعيد المحاولة بسرعة أكبر.
-# وحتى في الهدوء لا ننتظر أكثر من 20 ثانية حتى تصل وجبة اللايف قبل المغادرة.
+# عند انقطاع الإنترنت أو وجود أحداث معلّقة نعيد المحاولة بسرعة.
+# في الهدوء لا ننتظر أكثر من ثانيتين حتى يصل تعديل السعر أو إقفال الجلسة.
 _OFFLINE_RETRY_SECONDS = 2
-_IDLE_MAX_SECONDS = 3
-# إعادة دفع لوحة الشقق من المحلي إلى اللايف. الموظفون يعملون على المحلي.
-_FRONT_DESK_PUSH_SECONDS = 600
-_last_front_desk_push = 0.0
+_IDLE_MAX_SECONDS = 2
 _wake_event = threading.Event()
 
 
@@ -53,25 +50,7 @@ def _sync_loop():
                 status = get_sync_status(db)
                 need_fast_retry = (not status.get("online")) or int(status.get("pending_count") or 0) > 0
 
-                global _last_front_desk_push
-                now_m = time.monotonic()
-                if now_m - _last_front_desk_push >= _FRONT_DESK_PUSH_SECONDS:
-                    from modules.sync.service import queue_hotel_front_desk
-
-                    queued = queue_hotel_front_desk(db)
-                    _last_front_desk_push = now_m
-                    if queued:
-                        need_fast_retry = True
-                        log.info("queued local front desk for live: %s rows", queued)
-
-                # الدفع أولاً حتى تصل الذمة قبل أن يطول السحب.
-                pushed, err_push = client.push_pending(db)
-                if err_push:
-                    need_fast_retry = True
-                    log.warning("scheduled push failed: %s", err_push)
-                elif pushed:
-                    log.info("scheduled push ok: %s events", pushed)
-
+                # السحب أولاً حتى يصل تعديل الأونلاين قبل أن يُدفع صف محلي أقدم.
                 if settings.sync_pull_enabled:
                     if settings.desktop_bootstrap:
                         boot_count, err_boot = client.pull_bootstrap(db)
@@ -86,6 +65,13 @@ def _sync_loop():
                         log.warning("scheduled pull failed: %s", err_pull)
                     elif pulled:
                         log.info("scheduled pull ok: %s events", pulled)
+
+                pushed, err_push = client.push_pending(db)
+                if err_push:
+                    need_fast_retry = True
+                    log.warning("scheduled push failed: %s", err_push)
+                elif pushed:
+                    log.info("scheduled push ok: %s events", pushed)
         except Exception as exc:
             need_fast_retry = True
             log.warning("scheduled sync cycle failed: %s", exc)

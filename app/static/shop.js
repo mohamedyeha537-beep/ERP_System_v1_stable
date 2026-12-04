@@ -2346,19 +2346,21 @@
 
     .then(function () {
 
-      return applyStoredReferral().then(function () {
-
-        return loadCatalog(null);
-
-      });
+      return applyStoredReferral();
 
     })
 
     .catch(function (e) {
 
-      showToast(errorMessage(e, "تعذّر تحميل المتجر"));
+      showToast(errorMessage(e, "تعذّر بدء الطلب — أعد فتح الصفحة"));
 
     });
+
+  loadCatalog(null).catch(function (e) {
+
+    showToast(errorMessage(e, "تعذّر تحميل القائمة"));
+
+  });
 
 })();
 

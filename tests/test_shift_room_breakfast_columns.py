@@ -27,6 +27,7 @@ from modules.pos_shifts.shift_reports import (  # noqa: E402
     list_shifts_index,
 )
 from modules.sales.models import Sale, SaleContext, SaleSource, SaleStatus  # noqa: E402
+from modules.sales.service import sale_context_label_ar, sale_room_numbers  # noqa: E402
 
 
 def _fresh_db() -> None:
@@ -126,3 +127,5 @@ def test_room_breakfast_split_by_shift(db) -> None:
         assert row.breakfast_sales == Decimal("40.000")
         assert row.room_account_sales == Decimal("115.000")
         assert row.sales_total == Decimal("155.000")
+        assert sale_room_numbers(db, [guest.id])[guest.id] == "R1"
+        assert sale_context_label_ar(guest, room_number="R1") == "شقة R1"

@@ -440,6 +440,9 @@ def build_shift_detail_report(db: Session, shift_id: int) -> ShiftDetailReport |
             )
         )
 
+    from modules.sales.service import sale_room_numbers
+
+    room_numbers = sale_room_numbers(db, [s.id for s in completed])
     sale_rows: list[ShiftSaleDetailRow] = []
     for s in completed:
         pay = db.execute(
@@ -453,7 +456,7 @@ def build_shift_detail_report(db: Session, shift_id: int) -> ShiftDetailReport |
             pl = f"{pm.name_ar} ({pm.kind.value if hasattr(pm.kind, 'value') else pm.kind})"
         else:
             pl = "— (شقة/آجل)"
-        ctx = sale_context_label_ar(s, detailed=True)
+        ctx = sale_context_label_ar(s, detailed=True, room_number=room_numbers.get(s.id))
         sale_rows.append(
             ShiftSaleDetailRow(
                 sale_id=s.id,

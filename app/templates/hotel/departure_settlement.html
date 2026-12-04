@@ -19,6 +19,9 @@
     <p class="muted" style="margin:0.25rem 0">تقرير تسوية المغادرة</p>
     <p style="margin:0.35rem 0"><strong>مرجع الحجز:</strong> {{ booking.reference }}</p>
     <p style="margin:0"><strong>النزيل:</strong> {{ booking.display_name }} · {{ booking.guest_phone or '' }}</p>
+    {% if booking_shift_employee %}
+    <p style="margin:0.25rem 0 0"><strong>الموظف:</strong> {{ booking_shift_employee }}</p>
+    {% endif %}
   </div>
 
   <table class="settle-table" style="width:100%;font-size:0.95rem">

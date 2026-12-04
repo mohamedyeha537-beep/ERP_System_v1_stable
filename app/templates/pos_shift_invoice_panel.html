@@ -1,9 +1,15 @@
 <div class="pos-shift-invoice-panel">
   <div class="pos-shift-invoice-panel__meta">
     <p style="margin:0.15rem 0"><strong>فاتورة #{{ sale.id }}</strong></p>
+    {% if room_number %}
+    <p style="margin:0.2rem 0;font-size:1.25rem;font-weight:800;color:#b45309">شقة {{ room_number }}</p>
+    {% else %}
     <p class="muted" style="margin:0.15rem 0;font-size:0.88rem">
       نوع الفاتورة: <strong>{{ context_label }}</strong>
-      {% if sale.created_at %} — {{ pos_format_dt(sale.created_at, '%Y-%m-%d %H:%M') }}{% endif %}
+    </p>
+    {% endif %}
+    <p class="muted" style="margin:0.15rem 0;font-size:0.88rem">
+      {% if sale.created_at %}{{ pos_format_dt(sale.created_at, '%Y-%m-%d %H:%M') }}{% endif %}
     </p>
     <p class="muted" style="margin:0.15rem 0;font-size:0.88rem">
       الإجمالي: <strong>{{ pos_money(sale.total) }}</strong> <span class="money-currency">د.ل</span>

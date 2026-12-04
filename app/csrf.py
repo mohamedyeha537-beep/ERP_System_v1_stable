@@ -40,6 +40,7 @@ _MACHINE_OR_GUEST_API_PREFIXES = (
     "/api/messaging",
     "/api/marketing-room",
     "/api/shop",
+    "/api/order",
     "/api/chat",
     "/api/hotel/guest",
     "/api/suites",

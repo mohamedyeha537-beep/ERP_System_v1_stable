@@ -11,7 +11,7 @@
 {% if _ctx == 'TABLE' and sale.table %}
 {% set _order_lbl = _order_lbl ~ ' — طاولة ' ~ sale.table.name_ar %}
 {% elif _ctx == 'ROOM' %}
-{% set _order_lbl = _order_lbl ~ ' — شقة' %}
+{% set _order_lbl = _order_lbl ~ ' — شقة' ~ ((' ' ~ session_room_number) if session_room_number else '') %}
 {% elif _ctx == 'EXTERNAL' %}
 {% set _order_lbl = _order_lbl ~ ' — خارجي' %}
 {% endif %}
@@ -100,7 +100,7 @@
   <div class="pos-settlement-ctx" style="font-size:0.78rem;color:var(--muted);margin:0.35rem 0 0.25rem">
     نوع الطلب: <strong style="color:#0f172a">{{ ctx_lbl }}</strong>
     {% if ctx == 'TABLE' and sale.table %} — {{ sale.table.name_ar }}{% endif %}
-    {% if ctx == 'ROOM' and session_room_id %} — شقة #{{ session_room_id }}{% endif %}
+    {% if ctx == 'ROOM' and session_room_number %} — شقة {{ session_room_number }}{% endif %}
   </div>
 
   {% if not kitchen_workflow_enabled %}

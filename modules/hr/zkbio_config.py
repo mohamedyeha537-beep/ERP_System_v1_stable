@@ -71,24 +71,17 @@ def zkbio_settings_configured(db: Session) -> bool:
 
 
 def get_zkbio_db_config(db: Session) -> ZkBioDbConfig | None:
-    """Merge POS settings with attsite.ini (password usually from ini only)."""
+    """Local ZKBioTime install uses attsite.ini. POS settings are for the live server only."""
     ini = read_attsite_ini()
+    if ini is not None:
+        return ini
     host = (get_setting(db, "zk_biotime_host") or "").strip()
     if not host:
-        if ini is not None:
-            host = ini.host
-        else:
-            return None
-    port = get_int(db, "zk_biotime_port", ini.port if ini else 7496)
-    dbname = (get_setting(db, "zk_biotime_db") or "").strip()
-    if not dbname:
-        dbname = (ini.dbname if ini else "") or "biotime"
-    user = (get_setting(db, "zk_biotime_user") or "").strip()
-    if not user:
-        user = (ini.user if ini else "") or "postgres"
+        return None
+    port = get_int(db, "zk_biotime_port", 7496)
+    dbname = (get_setting(db, "zk_biotime_db") or "").strip() or "biotime"
+    user = (get_setting(db, "zk_biotime_user") or "").strip() or "postgres"
     password = (get_setting(db, "zk_biotime_password") or "").strip()
-    if not password and ini is not None:
-        password = ini.password
     if not password:
         env_pwd = (os.getenv("ZK_BIOTIME_PASSWORD") or "").strip()
         if env_pwd:

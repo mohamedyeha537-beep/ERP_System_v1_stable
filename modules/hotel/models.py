@@ -115,6 +115,7 @@ class RoomCharge(Base):
         default=lambda: datetime.now(timezone.utc),
         index=True,
     )
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

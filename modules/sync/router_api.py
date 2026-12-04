@@ -4,7 +4,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.deps import LoggedInUser, get_db_session, require_permission
@@ -143,11 +143,25 @@ def sync_pull(
 ):
     """ترجع أحداث من السيرفر المركزي للموقع الطالب."""
     puller_site = body.site_id or service.get_site_id()
+    if body.anchor:
+        # لا نُرجع الطلبات العالقة. السحب التالي يبدأ بعد آخر صف موجود الآن.
+        high_water = db.scalar(select(func.max(SyncEvent.id))) or 0
+        return SyncPullOut(
+            events=[],
+            has_more=False,
+            high_water_id=int(high_water),
+            next_cursor_id=int(high_water),
+        )
+
     stmt = select(SyncEvent).where(SyncEvent.site_id != puller_site)
-    if body.last_event_id:
-        stmt = stmt.where(SyncEvent.event_id > body.last_event_id)
-    stmt = stmt.order_by(SyncEvent.event_id).limit(body.limit)
-    rows = db.execute(stmt).scalars().all()
+    if body.after_id is not None:
+        stmt = stmt.where(SyncEvent.id > int(body.after_id)).order_by(SyncEvent.id)
+    elif body.last_event_id:
+        stmt = stmt.where(SyncEvent.event_id > body.last_event_id).order_by(SyncEvent.event_id)
+    else:
+        stmt = stmt.order_by(SyncEvent.id)
+    stmt = stmt.limit(body.limit)
+    rows = list(db.execute(stmt).scalars().all())
 
     out = [
         {
@@ -161,7 +175,12 @@ def sync_pull(
         }
         for r in rows
     ]
-    return SyncPullOut(events=out, has_more=len(out) >= body.limit)
+    next_cursor = int(rows[-1].id) if rows else body.after_id
+    return SyncPullOut(
+        events=out,
+        has_more=len(out) >= body.limit,
+        next_cursor_id=next_cursor,
+    )
 
 
 @router.post("/bootstrap")

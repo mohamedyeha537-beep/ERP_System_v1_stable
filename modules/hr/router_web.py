@@ -523,12 +523,16 @@ def attendance_page(
     db: DBSession,
     user: User = Depends(_view_perm),
     employee_id: int | None = Query(None),
+    att_employee: str | None = Query(None),
+    att_from: str | None = Query(None),
+    att_to: str | None = Query(None),
+    att_all: int = Query(0),
     error: str | None = Query(None),
     saved: int = Query(0),
 ):
     from infra.schema_bootstrap import ensure_schema_patched
 
-    ensure_schema_patched(force=True)
+    ensure_schema_patched()
     employees = hr.list_employees(db, only_active=False)
     # الجلسات المفتوحة الآن
     open_sessions = []
@@ -537,20 +541,36 @@ def attendance_page(
             o = hr.open_attendance_for(db, e.id)
             if o is not None:
                 open_sessions.append((e, o))
+    from datetime import timedelta
+
+    from app.datetime_local import local_day_start_utc
+    from modules.hr.attendance_report import parse_report_dates, resolve_report_employee_id
+
+    report_employee_id = resolve_report_employee_id(employee_id, att_employee)
+    att_start_date, att_end_date = parse_report_dates(
+        att_from, att_to, today=now_local().date()
+    )
     # سجلات اليوم لكل الموظفين
     now = datetime.now(timezone.utc)
     today_s = now.replace(hour=0, minute=0, second=0, microsecond=0)
     today_recs = hr.list_attendance(
-        db, employee_id=employee_id, start=today_s, limit=200
+        db, employee_id=report_employee_id, start=today_s, limit=200
     )
-    # سجلات تاريخية للموظف المحدد
+    # التقرير: موظف واحد أو الكل، والفترة الافتراضية 180 يوماً حتى تظهر البصمات الأقدم من شهر.
+    show_report = bool(
+        report_employee_id or att_all or (att_from or "").strip() or (att_to or "").strip()
+    )
     history = []
     selected_emp = None
-    if employee_id:
-        selected_emp = hr.get_employee(db, employee_id)
-        from datetime import timedelta
+    if report_employee_id:
+        selected_emp = hr.get_employee(db, report_employee_id)
+    if show_report:
         history = hr.list_attendance(
-            db, employee_id=employee_id, start=now - timedelta(days=30), limit=200
+            db,
+            employee_id=report_employee_id,
+            start=local_day_start_utc(att_start_date),
+            end=local_day_start_utc(att_end_date + timedelta(days=1)),
+            limit=5000,
         )
     from modules.authz.capability import is_treasury_clerk_user
     from modules.authz.service import user_has_permission
@@ -589,9 +609,9 @@ def attendance_page(
         }
     try:
         ot_summary = hr.overtime_summary(
-            db, employee_id=employee_id if employee_id else None
+            db, employee_id=report_employee_id
         )
-        ot_summary_all = hr.overtime_summary(db) if employee_id else ot_summary
+        ot_summary_all = hr.overtime_summary(db) if report_employee_id else ot_summary
     except Exception:
         ot_summary = {
             "today_hours": Decimal("0"),
@@ -608,7 +628,10 @@ def attendance_page(
             "today_recs": today_recs,
             "history": history,
             "selected_emp": selected_emp,
-            "selected_id": employee_id,
+            "selected_id": report_employee_id,
+            "show_report": show_report,
+            "att_from": att_start_date.isoformat(),
+            "att_to": att_end_date.isoformat(),
             "can_record": can_record,
             "can_adjust": can_adjust,
             "can_manage": can_manage,

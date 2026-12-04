@@ -938,7 +938,7 @@
     {% if payment_ledger and folio_scope|default('all') != 'restaurant' %}
     {% set _ledger_pos_n = namespace(n=0) %}
     {% for m in payment_ledger %}{% if m.sale_id %}{% set _ledger_pos_n.n = _ledger_pos_n.n + 1 %}{% endif %}{% endfor %}
-    <div id="payment-ledger-section" style="margin-top:0.35rem;scroll-margin-top:1rem">
+    <div id="payment-ledger-section" style="margin-top:0.35rem;scroll-margin-top:1rem" data-ref="{{ booking.reference }}">
       <h3 style="margin:0 0 0.45rem;font-size:1rem">حركة الحساب بالترتيب</h3>
       <p class="muted" style="font-size:0.88rem;margin:0 0 0.65rem">
         مجموع إيصالات القبض المسجّلة: <strong>{{ payments_gross }} د.ل</strong>
@@ -947,6 +947,22 @@
         {% endif %}
         — صافي المطبّق على الحساب: <strong>{{ folio.paid }} د.ل</strong>
         — المستحق: <strong>{{ folio.total }} د.ل</strong>
+      </p>
+      <div class="folio-ledger-tools no-print" style="display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center;margin:0 0 0.65rem">
+        <span style="font-size:0.85rem;font-weight:700;color:#334155">عرض الحركة:</span>
+        <button type="button" class="btn btn-sm btn-primary folio-filter-btn" data-folio-filter="all">الكل</button>
+        <button type="button" class="btn btn-sm folio-filter-btn" data-folio-filter="due">المستحق فقط</button>
+        <button type="button" class="btn btn-sm folio-filter-btn" data-folio-filter="paid">المدفوع فقط</button>
+        <button type="button" class="btn btn-sm" id="folio-print-btn">طباعة</button>
+        <button type="button" class="btn btn-sm" id="folio-pdf-btn" title="يفتح نافذة الطباعة — اختر Microsoft Print to PDF أو Save as PDF">تصدير PDF</button>
+        <span class="muted" id="folio-filter-count" style="font-size:0.82rem"></span>
+      </div>
+      <p class="folio-print-banner" style="display:none;margin:0 0 0.55rem;font-size:1rem">
+        <strong>كشف الحساب</strong>
+        — {{ booking.reference }}
+        {% if booking.room %} — شقة {{ booking.room.number }}{% endif %}
+        {% if booking_shift_employee %} — الموظف: {{ booking_shift_employee }}{% endif %}
+        — <span id="folio-print-filter-label">الكل</span>
       </p>
       {% if (can_reverse_entry|default(false) or can_repair_room_charges|default(false)) and _ledger_pos_n.n > 0 %}
       <form method="post" action="/admin/hotel/bookings/{{ booking.id }}/room-charges/detach-selected" id="ledger-bulk-detach-form" style="margin:0 0 0.55rem">
@@ -982,7 +998,7 @@
         <thead>
           <tr>
             {% if (can_reverse_entry|default(false) or can_repair_room_charges|default(false)) and _ledger_pos_n.n > 0 %}
-            <th style="width:2rem"></th>
+            <th class="folio-screen-only" style="width:2rem"></th>
             {% endif %}
             <th>التاريخ والوقت</th>
             <th>البيان</th>
@@ -990,14 +1006,14 @@
             <th>عليه (+)</th>
             <th>دائن / إرجاع (−)</th>
             <th>الرصيد بعد الحركة</th>
-            <th>المستند</th>
+            <th class="folio-screen-only">المستند</th>
           </tr>
         </thead>
         <tbody>
           {% for m in payment_ledger %}
-          <tr>
+          <tr data-ledger-side="{% if m.debit and m.debit > 0 %}due{% elif m.credit and m.credit > 0 %}paid{% else %}other{% endif %}" data-debit="{{ m.debit or 0 }}" data-credit="{{ m.credit or 0 }}">
             {% if (can_reverse_entry|default(false) or can_repair_room_charges|default(false)) and _ledger_pos_n.n > 0 %}
-            <td>
+            <td class="folio-screen-only">
               {% if m.sale_id %}
               <input class="ledger-pos-cb" type="checkbox" name="sale_ids" value="{{ m.sale_id }}" form="ledger-bulk-detach-form" />
               {% endif %}
@@ -1024,7 +1040,7 @@
               {% elif m.running_balance < 0 %}رصيد للنزيل: {{ -m.running_balance }} د.ل
               {% else %}خالص{% endif %}
             </td>
-            <td>
+            <td class="folio-screen-only">
               {% if m.sale_id %}
               <a style="font-size:0.82rem" target="_blank" rel="noopener"
                  href="/pos/receipt/{{ m.sale_id }}?doc=invoice&amp;back=/admin/hotel/bookings/{{ booking.id }}">🖨 عرض / طباعة</a>
@@ -1100,8 +1116,90 @@
             </td>
           </tr>
           {% endfor %}
+          <tr id="folio-filter-empty" hidden>
+            <td colspan="8" class="muted">لا توجد حركات في هذا العرض.</td>
+          </tr>
         </tbody>
       </table>
+      <style>
+        @media print {
+          body.folio-ledger-printing * { visibility: hidden; }
+          body.folio-ledger-printing #payment-ledger-section,
+          body.folio-ledger-printing #payment-ledger-section * { visibility: visible; }
+          body.folio-ledger-printing #payment-ledger-section {
+            position: absolute;
+            inset: 0 auto auto 0;
+            width: 100%;
+            background: #fff;
+          }
+          body.folio-ledger-printing .folio-screen-only,
+          body.folio-ledger-printing .folio-ledger-tools,
+          body.folio-ledger-printing #ledger-bulk-detach-form {
+            display: none !important;
+          }
+          body.folio-ledger-printing .folio-print-banner { display: block !important; }
+          body.folio-ledger-printing tr[hidden] { display: none !important; }
+        }
+      </style>
+      <script>
+      (function () {
+        var root = document.getElementById("payment-ledger-section");
+        if (!root || root.dataset.folioFilterReady === "1") return;
+        root.dataset.folioFilterReady = "1";
+        var labels = { all: "الكل", due: "المستحق فقط", paid: "المدفوع فقط" };
+        var mode = "all";
+        function money(n) {
+          return (Math.round(n * 1000) / 1000).toFixed(3);
+        }
+        function apply() {
+          var dueSum = 0;
+          var paidSum = 0;
+          var n = 0;
+          root.querySelectorAll("tbody tr[data-ledger-side]").forEach(function (tr) {
+            var side = tr.getAttribute("data-ledger-side");
+            var show = mode === "all" || side === mode;
+            tr.hidden = !show;
+            if (!show) return;
+            n += 1;
+            dueSum += parseFloat(tr.getAttribute("data-debit") || "0") || 0;
+            paidSum += parseFloat(tr.getAttribute("data-credit") || "0") || 0;
+          });
+          var empty = document.getElementById("folio-filter-empty");
+          if (empty) empty.hidden = n !== 0;
+          var count = document.getElementById("folio-filter-count");
+          if (count) {
+            count.textContent = n + " حركة — مستحق " + money(dueSum) + " — مدفوع " + money(paidSum);
+          }
+          var lab = document.getElementById("folio-print-filter-label");
+          if (lab) lab.textContent = labels[mode] || labels.all;
+          root.querySelectorAll(".folio-filter-btn").forEach(function (btn) {
+            btn.classList.toggle("btn-primary", btn.getAttribute("data-folio-filter") === mode);
+          });
+        }
+        root.addEventListener("click", function (ev) {
+          var btn = ev.target.closest(".folio-filter-btn");
+          if (!btn) return;
+          mode = btn.getAttribute("data-folio-filter") || "all";
+          apply();
+        });
+        function printLedger() {
+          document.body.classList.add("folio-ledger-printing");
+          var prev = document.title;
+          var ref = root.getAttribute("data-ref") || "";
+          document.title = "كشف-الحساب-" + ref + "-" + (labels[mode] || "الكل");
+          window.print();
+          window.setTimeout(function () {
+            document.body.classList.remove("folio-ledger-printing");
+            document.title = prev;
+          }, 900);
+        }
+        var printBtn = document.getElementById("folio-print-btn");
+        var pdfBtn = document.getElementById("folio-pdf-btn");
+        if (printBtn) printBtn.addEventListener("click", printLedger);
+        if (pdfBtn) pdfBtn.addEventListener("click", printLedger);
+        apply();
+      })();
+      </script>
     </div>
     {% elif folio_scope|default('all') != 'restaurant' %}
     <p class="muted" style="margin:0.5rem 0 0">لا توجد حركات مسجّلة على هذا الحجز بعد.</p>

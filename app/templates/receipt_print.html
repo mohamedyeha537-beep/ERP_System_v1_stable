@@ -68,6 +68,9 @@
         {% if sale.table %}
         <p style="margin: 0.15rem 0 0; font-size: 0.95rem; font-weight: 700; color: #1d4ed8">الطاولة: {{ sale.table.name_ar }}</p>
         {% endif %}
+        {% if room_hint %}
+        <p style="margin: 0.15rem 0 0; font-size: 1.05rem; font-weight: 800; color: #b45309">شقة: {{ room_hint }}</p>
+        {% endif %}
         {% if sale.source.value == 'ONLINE' %}
         <p style="margin: 0.15rem 0 0; font-size: 0.8rem">مصدر: أونلاين{% if sale.external_order_id %} — {{ sale.external_order_id }}{% endif %}</p>
         {% endif %}
@@ -158,15 +161,13 @@
         <span><strong>{{ receipt_amount_customer_total_display }} <span class="money-currency">د.ل</span></strong></span>
       </div>
       {% endif %}
-      {% if (is_delivery and payment_is_bank) or payment_method_name or is_room_receipt %}
+      {% if (is_delivery and payment_is_bank) or payment_method_name %}
       <div class="receipt-footer-row">
         <span class="receipt-footer-pay">
           {% if is_delivery and payment_is_bank %}
           طريقة الدفع: <strong>تحويل مصرفي</strong>
           {% elif payment_method_name %}
           طريقة الدفع: <strong>{{ payment_method_name }}</strong>
-          {% elif is_room_receipt %}
-          الفاتورة على <strong>حساب الشقة{% if room_hint %} {{ room_hint }}{% endif %}</strong> — يُحصَّل لاحقاً
           {% endif %}
         </span>
       </div>

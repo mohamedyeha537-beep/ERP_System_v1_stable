@@ -144,3 +144,12 @@ class TestFormPostRegression:
         }
         resp = client.post("/auth/login", files=files, follow_redirects=False)
         assert resp.status_code == 302, resp.text[:300]
+
+    def test_qr_order_session_is_not_blocked_by_csrf(self, client: TestClient) -> None:
+        """ضيف الطاولة يفتح الجلسة بلا نموذج إدارة، فتظهر قائمة الأصناف."""
+        resp = client.post(
+            "/api/order/session",
+            json={"channel": "table", "location_token": "missing-token"},
+        )
+        assert "e=csrf" not in resp.text
+        assert resp.status_code in (200, 400, 403, 404)

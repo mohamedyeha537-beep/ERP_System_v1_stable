@@ -211,9 +211,17 @@ def list_pos_shift_orders_hub(
             ),
         ),
     )
+    # طلب أُنشئ على السيرفر الآخر ووصل بالمزامنة. لا يُعاد ربطه بجلسة الكاشير المحلية.
+    synced_order_filter = and_(
+        Sale.source == SaleSource.ONLINE,
+        Sale.external_order_id.isnot(None),
+        ~Sale.external_order_id.like("webchat:%"),
+        ~Sale.external_order_id.like("webstore:%"),
+        Sale.status != SaleStatus.CANCELLED,
+    )
     stmt = (
         select(Sale)
-        .where(or_(pos_filter, web_chat_filter))
+        .where(or_(pos_filter, web_chat_filter, synced_order_filter))
         .options(
             selectinload(Sale.table),
             selectinload(Sale.customer),
@@ -224,11 +232,21 @@ def list_pos_shift_orders_hub(
     )
     sales = list(db.scalars(stmt).all())
     for s in sales:
-        ensure_sale_shift(db, s, pos_shift_id)
+        external = (s.external_order_id or "").strip()
+        synced_from_other_server = (
+            s.source == SaleSource.ONLINE
+            and external
+            and not external.startswith(("webchat:", "webstore:"))
+        )
+        if not synced_from_other_server:
+            ensure_sale_shift(db, s, pos_shift_id)
         if s.status == SaleStatus.DRAFT:
             sync_served_from_kds(db, s)
 
     sale_ids = [s.id for s in sales]
+    from modules.sales.service import sale_room_numbers
+
+    room_numbers = sale_room_numbers(db, sale_ids)
     kmap = _kitchen_agg(db, sale_ids)
     handoffs: dict[int, DeliveryHandoff] = {}
     if sale_ids:
@@ -315,6 +333,9 @@ def list_pos_shift_orders_hub(
         pm_id = sale_primary_payment_method_id(db, s.id)
         label = sale_pos_order_label(s)
         apt = _room_charge_apt_label(room_ch)
+        if not apt:
+            settled_number = room_numbers.get(s.id, "")
+            apt = f" #{settled_number}" if settled_number else ""
         if apt and label in ("شقة", "طلب"):
             label = f"شقة{apt}"
         items_summary = ""

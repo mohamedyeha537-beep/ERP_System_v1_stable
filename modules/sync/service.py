@@ -111,8 +111,13 @@ _PURCHASE_TABLES = (
     "payment_transfers",
     "hotel_booking_payment_refunds",
     "refund_payments",
+    "customers",
+    "customer_wallet_transactions",
+    "wallet_refund_requests",
     "hr_attendance",
     "hr_employees",
+    "hotel_shifts",
+    "pos_shifts",
 )
 _PRIORITY_TABLES = _DEBT_TABLES + _PURCHASE_TABLES + (
     "hotel_room_charges",
@@ -164,6 +169,23 @@ _FK_TABLE_HINTS: dict[tuple[str, str], str] = {
 }
 
 MAX_SYNC_RETRIES = 50
+
+# حذف قادم من الطرف الآخر لا يمسح تشغيلاً محلياً. التعديل الأحدث يصل، والحذف البعيد يُتجاهل.
+_LOCAL_PROTECTED_TABLES = frozenset(
+    {
+        "hotel_bookings",
+        "hotel_rooms",
+        "hotel_booking_room_assignments",
+        "hotel_booking_payments",
+        "hotel_booking_debts",
+        "hotel_booking_payment_refunds",
+        "customers",
+        "customer_wallet_transactions",
+        "wallet_refund_requests",
+        "refund_payments",
+        "payment_transfers",
+    }
+)
 
 
 def now_utc() -> datetime:
@@ -285,9 +307,10 @@ def _is_tracked(instance: Any) -> bool:
 
 
 def queue_hotel_front_desk(db: ORMSession) -> int:
-    """يعيد صف حالة الشقق والحجوزات الحالية حتى يطابق الأونلاين المحلي.
+    """إعادة إرسال كل الشقق والحجوزات. لا تُستدعى من المجدول.
 
-    يُستدعى مرة عند الحاجة، لا في كل دورة. الطابع الزمني يصبح الآن فيفوز على نسخة أقدم.
+    ختم الوقت على صف لم يتغير يجعل المحلي يفوز على تعديل أحدث تم في الأونلاين.
+    المزامنة التلقائية ترسل الصف الذي تغيّر فقط.
     """
     from modules.hotel.booking_models import HotelBooking, HotelBookingDebt, HotelBookingPayment
     from modules.hotel.models import HotelRoom
@@ -311,10 +334,11 @@ def queue_hotel_front_desk(db: ORMSession) -> int:
 def queue_event(db: ORMSession, instance: Any, action: str) -> SyncEvent | None:
     if not _is_tracked(instance):
         return None
-    # ثبّت updated_at قبل التسلسل حتى يفوز الحدث الأحدث عند الدفع/السحب
+    # وقت هذا الحفظ هو معيار «الأحدث يفوز»، حتى للجداول بلا updated_at مثل الجلسات.
+    changed_at = now_utc()
     if action != SyncEventAction.DELETE.value and hasattr(instance, "updated_at"):
         try:
-            setattr(instance, "updated_at", now_utc())
+            setattr(instance, "updated_at", changed_at)
         except Exception:
             pass
     event = SyncEvent(
@@ -324,10 +348,78 @@ def queue_event(db: ORMSession, instance: Any, action: str) -> SyncEvent | None:
         table_name=instance.__tablename__,
         record_id=_record_pk(instance),
         payload_json=_serialize_record(instance),
-        source_updated_at=_source_timestamp(instance),
+        source_updated_at=changed_at if action != SyncEventAction.DELETE.value else _source_timestamp(instance),
     )
     db.add(event)
     return event
+
+
+def _sale_lines_in_session(session: ORMSession, sale_id: int) -> list[Any]:
+    """بنود الفاتورة الحاضرة في الجلسة. لا نستعلم أثناء after_flush حتى لا تُستبدل الكائنات."""
+    from modules.sales.models import SaleLine
+
+    found: list[Any] = []
+    seen: set[int] = set()
+    for obj in list(session.new) + list(session.identity_map.values()):
+        if not isinstance(obj, SaleLine) or obj.sale_id != sale_id:
+            continue
+        marker = id(obj)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        found.append(obj)
+    return found
+
+
+def _sale_event_payload(session: ORMSession, instance: Any) -> str:
+    """لقطة الفاتورة بعد حصولها على رقم، ومعها البنود حتى لو أُضيفت في نفس الطلب."""
+    data = {
+        col.name: _serialize_value(getattr(instance, col.name, None))
+        for col in instance.__table__.columns
+    }
+    sale_id = getattr(instance, "id", None)
+    if sale_id is None:
+        data["lines"] = []
+        return json.dumps(data, ensure_ascii=False)
+    data["lines"] = [
+        {
+            "id": line.id,
+            "product_id": line.product_id,
+            "quantity": _serialize_value(line.quantity),
+            "unit_price": _serialize_value(line.unit_price),
+            "line_total": _serialize_value(line.line_total),
+            "line_note": line.line_note,
+        }
+        for line in _sale_lines_in_session(session, int(sale_id))
+    ]
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _queue_sale_snapshot(session: ORMSession, instance: Any, action: str) -> None:
+    if action != SyncEventAction.DELETE.value and getattr(instance, "id", None) is None:
+        return
+    record_id = _record_pk(instance)
+    payload = _sale_event_payload(session, instance)
+    changed_at = now_utc()
+    held = session.info.setdefault("_sync_sale_events", {})
+    target = held.get(record_id)
+    if target is not None:
+        target.payload_json = payload
+        target.source_updated_at = changed_at
+        if action == SyncEventAction.INSERT.value:
+            target.action = action
+        return
+    event = SyncEvent(
+        event_id=_generate_event_id(),
+        site_id=get_site_id(),
+        action=action,
+        table_name="sales",
+        record_id=record_id,
+        payload_json=payload,
+        source_updated_at=changed_at,
+    )
+    session.add(event)
+    held[record_id] = event
 
 
 def _before_flush(session: ORMSession, flush_context: Any, instances: Any) -> None:
@@ -337,6 +429,8 @@ def _before_flush(session: ORMSession, flush_context: Any, instances: Any) -> No
     if not settings.sync_enabled:
         return
     queued = session.info.setdefault("_sync_queued", set())
+    sale_pending: list[Any] = session.info.setdefault("_sync_sale_pending", [])
+    sale_inserts: set[int] = session.info.setdefault("_sync_sale_inserts", set())
     session.info["_sync_processing"] = True
     try:
         for action, collection in (
@@ -345,6 +439,16 @@ def _before_flush(session: ORMSession, flush_context: Any, instances: Any) -> No
             (SyncEventAction.DELETE.value, session.deleted),
         ):
             for instance in list(collection):
+                table_name = getattr(instance, "__tablename__", None)
+                if table_name == "sale_lines" and action != SyncEventAction.DELETE.value:
+                    parent = getattr(instance, "sale", None)
+                    if parent is None and getattr(instance, "sale_id", None):
+                        from modules.sales.models import Sale
+
+                        parent = session.get(Sale, instance.sale_id)
+                    if parent is not None and id(parent) not in {id(row) for row in sale_pending}:
+                        sale_pending.append(parent)
+                    continue
                 if not _is_tracked(instance):
                     continue
                 if isinstance(
@@ -352,16 +456,54 @@ def _before_flush(session: ORMSession, flush_context: Any, instances: Any) -> No
                     (SyncEvent, SyncIncomingEvent, SyncState, SyncRecordMap),
                 ):
                     continue
+                if table_name == "sales" and action != SyncEventAction.DELETE.value:
+                    # قبل الحفظ رقم الفاتورة ما زال فارغاً والبنود لم تُكتب. نلتقطها بعد الحفظ.
+                    if id(instance) not in {id(row) for row in sale_pending}:
+                        sale_pending.append(instance)
+                    if action == SyncEventAction.INSERT.value:
+                        sale_inserts.add(id(instance))
+                    continue
                 if id(instance) in queued:
                     continue
                 queue_event(session, instance, action)
                 queued.add(id(instance))
+        for instance in list(sale_pending):
+            if getattr(instance, "id", None) is None:
+                continue
+            action = (
+                SyncEventAction.INSERT.value
+                if id(instance) in sale_inserts
+                else SyncEventAction.UPDATE.value
+            )
+            _queue_sale_snapshot(session, instance, action)
+    finally:
+        session.info["_sync_processing"] = False
+
+
+def _after_flush(session: ORMSession, flush_context: Any) -> None:
+    pending = session.info.pop("_sync_sale_pending", [])
+    inserts = session.info.pop("_sync_sale_inserts", set())
+    if not pending or session.info.get("_sync_processing"):
+        return
+    settings = get_settings()
+    if not settings.sync_enabled:
+        return
+    session.info["_sync_processing"] = True
+    try:
+        for instance in pending:
+            action = (
+                SyncEventAction.INSERT.value
+                if id(instance) in inserts
+                else SyncEventAction.UPDATE.value
+            )
+            _queue_sale_snapshot(session, instance, action)
     finally:
         session.info["_sync_processing"] = False
 
 
 def _after_commit(session: ORMSession) -> None:
     """بعد حفظ دفعة أو ذمة، أيقظ المزامنة فوراً بدل انتظار الدورة."""
+    session.info.pop("_sync_sale_events", None)
     queued = session.info.get("_sync_queued")
     if not queued:
         return
@@ -375,6 +517,7 @@ def _after_commit(session: ORMSession) -> None:
 
 
 event.listen(ORMSession, "before_flush", _before_flush)
+event.listen(ORMSession, "after_flush", _after_flush)
 event.listen(ORMSession, "after_commit", _after_commit)
 
 
@@ -507,13 +650,46 @@ def _remote_version(event: SyncIncomingEvent, payload: dict[str, Any] | None = N
     return max(values) if values else None
 
 
+def _local_version(db: ORMSession | None, obj: Any) -> datetime | None:
+    """آخر وقت معروف للصف: updated_at، ثم آخر حدث محلي، ثم الإنشاء أو التسوية."""
+    candidates: list[datetime] = []
+    for attr in ("updated_at", "modified_at", "closed_at"):
+        parsed = _parse_dt(getattr(obj, attr, None))
+        if parsed is not None:
+            candidates.append(parsed)
+    if getattr(obj, "is_settled", False):
+        settled = _parse_dt(getattr(obj, "settled_at", None))
+        if settled is not None:
+            candidates.append(settled)
+    table = getattr(obj, "__tablename__", None)
+    pk = getattr(obj, "id", None)
+    if db is not None and table and pk is not None:
+        latest = db.scalar(
+            select(SyncEvent.source_updated_at)
+            .where(
+                SyncEvent.table_name == table,
+                SyncEvent.record_id == str(pk),
+            )
+            .order_by(SyncEvent.id.desc())
+            .limit(1)
+        )
+        parsed = _parse_dt(latest)
+        if parsed is not None:
+            candidates.append(parsed)
+    created = _parse_dt(getattr(obj, "created_at", None))
+    if created is not None:
+        candidates.append(created)
+    return max(candidates) if candidates else None
+
+
 def _incoming_is_stale(
     obj: Any,
     event: SyncIncomingEvent,
     payload: dict[str, Any] | None = None,
+    db: ORMSession | None = None,
 ) -> bool:
     """الأحدث يفوز: تخطّي الحدث إن كان الصف المحلي أحدث أو بنفس الوقت."""
-    local = _parse_dt(getattr(obj, "updated_at", None))
+    local = _local_version(db, obj)
     remote = _remote_version(event, payload)
     if local is None or remote is None:
         return False
@@ -906,6 +1082,8 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
     m = _get_map(db, event.site_id, event.table_name, str(remote_id))
 
     if event.action == SyncEventAction.DELETE.value:
+        if event.table_name in _LOCAL_PROTECTED_TABLES:
+            return True, "skipped remote delete; local row kept"
         target_id = m.local_record_id if m else str(remote_id)
         obj = (
             db.get(model, _cast_pk(target_id, pk_col))
@@ -956,6 +1134,20 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
     if obj is None and event.table_name == "hotel_bookings" and payload.get("reference"):
         obj = db.scalar(select(model).where(model.reference == str(payload["reference"])))
         found_existing = obj is not None
+    if event.table_name == "hotel_rooms" and str(payload.get("number") or "").strip():
+        number = str(payload["number"]).strip()
+        if obj is None or str(getattr(obj, "number", "") or "") != number:
+            by_number = db.scalar(select(model).where(model.number == number))
+            if by_number is not None:
+                obj = by_number
+                found_existing = True
+    if obj is None and event.table_name == "customers" and str(payload.get("phone") or "").strip():
+        by_phone = db.scalar(
+            select(model).where(model.phone == str(payload["phone"]).strip())
+        )
+        if by_phone is not None:
+            obj = by_phone
+            found_existing = True
     if obj is None:
         # محاولة إنشاء باستخدام نفس المعرّف إن كان متاحاً
         obj = (
@@ -974,7 +1166,7 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
 
     # الأحدث زمناً يفوز في الاتجاهين، بما فيها الحجوزات والشقق والوجبات.
     is_bootstrap = (event.site_id or "") == "desktop-bootstrap"
-    if found_existing and not is_bootstrap and _incoming_is_stale(obj, event, payload):
+    if found_existing and not is_bootstrap and _incoming_is_stale(obj, event, payload, db):
         return True, "skipped stale remote event"
 
     if (
@@ -1039,29 +1231,94 @@ def apply_generic_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool,
     return True, f"applied {event.action}"
 
 
+def _find_existing_sale(db: ORMSession, event: SyncIncomingEvent, record_id: str):
+    from modules.sales.models import Sale
+
+    external_order_id = f"{event.site_id}:{record_id}"
+    existing = db.scalar(select(Sale).where(Sale.external_order_id == external_order_id))
+    if existing is not None:
+        return existing
+    mapped = _get_map(db, event.site_id, "sales", record_id)
+    if mapped is not None:
+        try:
+            existing = db.get(Sale, int(mapped.local_record_id))
+        except (TypeError, ValueError):
+            existing = None
+        if existing is not None:
+            return existing
+    try:
+        return db.get(Sale, int(record_id))
+    except (TypeError, ValueError):
+        return None
+
+
+def _apply_existing_sale_update(
+    db: ORMSession,
+    sale: Any,
+    event: SyncIncomingEvent,
+    payload: dict[str, Any],
+    record_id: str,
+) -> tuple[bool, str]:
+    """يحدّث مبلغ فاتورة موجودة إذا كان الحدث أحدث. لا ينشئ فاتورة ثانية ولا يلمس المخزون."""
+    if _incoming_is_stale(sale, event, payload, db):
+        _set_map(db, event.site_id, "sales", record_id, sale.id)
+        return True, f"skipped stale sale {sale.id}"
+
+    lines = payload.get("lines") or payload.get("sale_lines") or []
+    by_id = {int(line.id): line for line in list(getattr(sale, "lines", []) or [])}
+    for raw in lines:
+        if not isinstance(raw, dict) or raw.get("id") is None:
+            continue
+        try:
+            line = by_id.get(int(raw["id"]))
+        except (TypeError, ValueError):
+            line = None
+        if line is None:
+            continue
+        if raw.get("quantity") is not None:
+            line.quantity = _as_decimal(raw.get("quantity"))
+        if raw.get("unit_price") is not None:
+            line.unit_price = _as_decimal(raw.get("unit_price"))
+        if raw.get("line_total") is not None:
+            line.line_total = _as_decimal(raw.get("line_total"))
+    if payload.get("total") is not None:
+        sale.total = _as_decimal(payload.get("total"))
+    remote = _remote_version(event, payload)
+    if remote is not None and hasattr(sale, "updated_at"):
+        sale.updated_at = remote
+    _set_map(db, event.site_id, "sales", record_id, sale.id)
+    return True, f"sale {sale.id} updated"
+
+
 def apply_sale_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, str]:
     try:
         payload = json.loads(event.payload_json)
     except Exception as exc:
         return False, f"invalid payload json: {exc}"
 
+    record_id = str(event.record_id or "").strip()
+    if record_id in ("", "None", "null"):
+        # لقطة أُرسلت قبل أن تحصل الفاتورة على رقم. التحديث التالي يحمل البنود.
+        return True, "skipped sale without id"
+
     lines = payload.get("lines") or payload.get("sale_lines")
+    existing = _find_existing_sale(db, event, record_id)
+    if existing is not None:
+        return _apply_existing_sale_update(db, existing, event, payload, record_id)
     if not lines:
-        return False, "sale has no lines"
-
-
+        return True, "skipped sale without lines"
 
     mapped_lines = []
     for line in lines:
         product_id = line.get("product_id") if isinstance(line, dict) else line[0]
         qty = line.get("quantity") if isinstance(line, dict) else line[1]
-        mapped = _map_fk(db, event.site_id, "products", product_id)
-        if mapped is None:
+        mapped_product = _map_fk(db, event.site_id, "products", product_id)
+        if mapped_product is None:
             # نفس المعرّف إن وُجد المنتج محلياً (نسخ متطابقة / أول مزامنة)
-            mapped = product_id
-        mapped_lines.append((int(mapped), Decimal(str(qty))))
+            mapped_product = product_id
+        mapped_lines.append((int(mapped_product), Decimal(str(qty))))
 
-    external_order_id = f"{event.site_id}:{event.record_id}"
+    external_order_id = f"{event.site_id}:{record_id}"
     try:
         sale = create_online_sale_completed(
             db,
@@ -1069,7 +1326,13 @@ def apply_sale_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, st
             lines=mapped_lines,
             user_id=None,
         )
-        _set_map(db, event.site_id, "sales", str(event.record_id), sale.id)
+        _set_map(db, event.site_id, "sales", record_id, sale.id)
+        try:
+            from modules.kds.service import create_tickets_for_sale
+
+            create_tickets_for_sale(db, int(sale.id))
+        except Exception:
+            log.warning("kitchen ticket for synced sale %s failed", sale.id, exc_info=True)
     except SalesError as exc:
         return False, str(exc)
     except Exception as exc:
@@ -1083,10 +1346,9 @@ def apply_remote_event(db: ORMSession, event: SyncIncomingEvent) -> tuple[bool, 
         # رصيد المطعم/المغسلة يصل عبر hotel_room_charges.
         return True, "skipped remote sale payment; folio uses room charges"
     if event.table_name == "sales":
-        if event.action == SyncEventAction.INSERT.value:
-            return apply_sale_event(db, event)
-        # تحديثات الفواتير من السحابة غالباً تتعارض (وردية/تواريخ) — لا توقف سحب الحجوزات والأسعار
-        return True, "sales update/delete skipped"
+        if event.action == SyncEventAction.DELETE.value:
+            return True, "sales delete skipped"
+        return apply_sale_event(db, event)
     if event.table_name == "sale_payments" and event.action != SyncEventAction.INSERT.value:
         return True, "sale_payments update/delete skipped"
     if event.table_name in TRACKED_TABLES:

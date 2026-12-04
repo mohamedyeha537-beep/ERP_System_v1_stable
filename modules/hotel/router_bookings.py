@@ -2567,11 +2567,20 @@ def booking_detail(
     except Exception:  # noqa: BLE001
         hotel_settle_source_methods = []
 
+    booking_shift_employee = ""
+    try:
+        from modules.hotel.shift_service import booking_shift_employee_name
+
+        booking_shift_employee = booking_shift_employee_name(db, booking)
+    except Exception:  # noqa: BLE001
+        booking_shift_employee = ""
+
     return templates.TemplateResponse(
         "hotel/booking_detail.html",
         {
             "request": request,
             "booking": booking,
+            "booking_shift_employee": booking_shift_employee,
             "future_booking_url": future_booking_url,
             "folio": folio,
             "guest_account": guest_account,
@@ -5068,11 +5077,19 @@ def booking_departure_settlement_page(
         )
     folio = build_folio(db, booking_id)
     guest_account = build_guest_account(db, booking_id)
+    booking_shift_employee = ""
+    try:
+        from modules.hotel.shift_service import booking_shift_employee_name
+
+        booking_shift_employee = booking_shift_employee_name(db, booking)
+    except Exception:  # noqa: BLE001
+        booking_shift_employee = ""
     return templates.TemplateResponse(
         "hotel/departure_settlement.html",
         {
             "request": request,
             "booking": booking,
+            "booking_shift_employee": booking_shift_employee,
             "preview": preview,
             "folio": folio,
             "guest_account": guest_account,
@@ -8556,11 +8573,19 @@ def booking_receipt_print(
                     receipt_at = ca
 
         doc_title = DOC_KIND_LABELS.get(doc_kind, "إيصال قبض")
+        booking_shift_employee = ""
+        try:
+            from modules.hotel.shift_service import booking_shift_employee_name
+
+            booking_shift_employee = booking_shift_employee_name(db, booking)
+        except Exception:  # noqa: BLE001
+            booking_shift_employee = ""
         return templates.TemplateResponse(
             "hotel/booking_receipt.html",
             {
                 "request": request,
                 "booking": booking,
+                "booking_shift_employee": booking_shift_employee,
                 "folio": folio,
                 "invoice_line_groups": invoice_line_groups,
                 "debt_breakdown": debt_breakdown,

@@ -308,7 +308,30 @@ def _sale_context_type_value(s: Sale) -> str:
     return s.context_type.value if s.context_type else "TABLE"
 
 
-def sale_context_label_ar(s: Sale, *, detailed: bool = False) -> str:
+def sale_room_numbers(db: Session, sale_ids: list[int]) -> dict[int, str]:
+    """رقم الشقة الظاهر للنزيل — من قيد الحساب، لا من رقم الصف."""
+    ids = [int(i) for i in sale_ids if i]
+    if not ids:
+        return {}
+    from modules.hotel.models import RoomCharge
+
+    rows = db.scalars(
+        select(RoomCharge)
+        .where(RoomCharge.sale_id.in_(ids))
+        .options(selectinload(RoomCharge.room))
+    ).all()
+    found: dict[int, str] = {}
+    for charge in rows:
+        room = charge.room
+        number = (getattr(room, "number", None) or "").strip() if room is not None else ""
+        if number and int(charge.sale_id) not in found:
+            found[int(charge.sale_id)] = number
+    return found
+
+
+def sale_context_label_ar(
+    s: Sale, *, detailed: bool = False, room_number: str | None = None
+) -> str:
     """تسمية عربية لنوع الطلب — لا تُرجع قيم enum إنجليزية."""
     ctx = _sale_context_type_value(s)
     if ctx == "TABLE":
@@ -320,6 +343,9 @@ def sale_context_label_ar(s: Sale, *, detailed: bool = False) -> str:
             return f"طاولة #{s.table_id}"
         return "طاولة — غير محددة"
     if ctx == "ROOM":
+        number = (room_number or "").strip()
+        if number:
+            return f"شقة {number}"
         return "شقة"
     if ctx == "EXTERNAL":
         ext = s.external_order_type.value if s.external_order_type else "PICKUP"

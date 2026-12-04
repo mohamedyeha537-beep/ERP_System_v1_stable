@@ -81,19 +81,8 @@ def restaurant_sale_doc_title(
     room_hint: str | None = None,
     is_room_receipt: bool = False,
 ) -> str:
-    """عنوان ورقة المطعم المطبوعة.
-
-    - مقيدة على شقة → «فاتورة مقيدة على شقة رقم …»
-    - أي نوع آخر → «فاتورة»
-    """
-    from modules.sales.models import SaleContext
-
-    hint = (room_hint or "").strip()
-    on_room = bool(is_room_receipt) or getattr(sale, "context_type", None) == SaleContext.ROOM
-    if on_room:
-        if hint:
-            return f"فاتورة مقيدة على شقة رقم {hint}"
-        return "فاتورة مقيدة على شقة"
+    """عنوان ورقة المطعم. رقم الشقة يُكتب مرة واحدة في سطر «شقة»."""
+    _ = (sale, room_hint, is_room_receipt)
     return "فاتورة"
 
 

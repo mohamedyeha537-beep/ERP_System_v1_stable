@@ -157,6 +157,9 @@
           <p style="margin:0.25rem 0 0;font-size:1.05rem;font-weight:700">{{ doc_title|default('فاتورة حجز') }}</p>
           <p style="margin:0.15rem 0 0;font-size:0.9rem;font-weight:700;color:#1d4ed8">رقم المستند: {{ doc_number|default(booking.reference) }}</p>
           <p style="margin:0.15rem 0 0;font-size:0.85rem">مرجع الحجز: {{ booking.reference }} — {{ pos_format_dt(booking.created_at, '%Y-%m-%d %H:%M') if booking.created_at else '' }}</p>
+          {% if booking_shift_employee %}
+          <p style="margin:0.2rem 0 0;font-size:0.95rem;font-weight:800">الموظف: {{ booking_shift_employee }}</p>
+          {% endif %}
           {% if ip and ip.room_label and ip.room_label != '—' %}
           <p class="rcp-room-big" style="margin:0.35rem 0 0">الشقة: #{{ ip.room_label }}{% if ip.room_type %} <span style="font-size:0.82rem;font-weight:600;color:#64748b">({{ ip.room_type }})</span>{% endif %}</p>
           {% elif booking.room %}

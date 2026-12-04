@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -29,6 +30,88 @@ log = logging.getLogger("sync.client")
 
 # دفعة قصيرة حتى يعود السحب خلال ثوانٍ ولا تبقى وجبة اللايف خلف مئات الأحداث.
 _PUSH_CYCLE_LIMIT = 40
+# مؤشر قديم نصي. «~» يأتي بعد كل معرّف، فيُرجع السيرفر غير المحدَّث صفحة فارغة ولا يعيد السجل العالق.
+_LEGACY_CURSOR_SENTINEL = "~"
+
+
+def _parse_row_cursor(token: str | None) -> int | None:
+    if not token or not str(token).startswith("id:"):
+        return None
+    try:
+        return int(str(token)[3:])
+    except ValueError:
+        return None
+
+
+_TIME_EVENT_ID = re.compile(r"^20\d{12}")
+_CATCHUP_HOURS = 36
+_OLD_SALE_MINUTES = 20
+_SALE_CATCHUP_TABLES = frozenset({"sales", "sale_payments"})
+
+
+def is_time_ordered_event_id(event_id: str | None) -> bool:
+    """معرّف يبدأ بالتاريخ. المعرّفات القديمة t-… تأتي بعده أبجدياً ولا تُعاد تطبيقها."""
+    return bool(_TIME_EVENT_ID.match(str(event_id or "")))
+
+
+def legacy_pull_cursor(stored: str | None, *, now: datetime) -> str:
+    """مؤشر السحب من سيرفر ما زال يقارن المعرّف نصياً.
+
+    المؤشر t-… أعلى من كل معرّف بتاريخ، فيُخفي السعر والمغادرة الجديدة.
+    نبدأ من آخر 36 ساعة، ثم نتابع من آخر معرّف زمني وصل.
+    """
+    token = str(stored or "")
+    if token.startswith("ts:"):
+        token = token[3:]
+    if is_time_ordered_event_id(token):
+        return token
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    floor = now.astimezone(timezone.utc) - timedelta(hours=_CATCHUP_HOURS)
+    return floor.strftime("%Y%m%d%H%M%S%f")
+
+
+def snapshot_burst_ids(events: list[dict[str, Any]]) -> set[str]:
+    """لقطة جماعية للشقق أو الحجوزات في نفس الثانية. لا تُطبَّق حتى لا تمسح المحلي."""
+    counts: dict[tuple[str, str], int] = {}
+    for ev in events:
+        table = str(ev.get("table_name") or "")
+        if table not in ("hotel_rooms", "hotel_bookings"):
+            continue
+        stamp = str(ev.get("source_updated_at") or "")[:19]
+        key = (table, stamp)
+        counts[key] = counts.get(key, 0) + 1
+    limits = {"hotel_rooms": 8, "hotel_bookings": 12}
+    burst = {key for key, count in counts.items() if count >= limits[key[0]]}
+    if not burst:
+        return set()
+    return {
+        str(ev.get("event_id") or "")
+        for ev in events
+        if (str(ev.get("table_name") or ""), str(ev.get("source_updated_at") or "")[:19]) in burst
+    }
+
+
+def skip_old_catchup_sale(event: dict[str, Any], *, now: datetime) -> bool:
+    """طلب جديد أقدم من 20 دقيقة في جولة اللحاق لا يُنشأ مرة ثانية.
+
+    تعديل فاتورة موجودة (تسوية أو مبلغ) يمر حتى لو كان أقدم، حتى لا يبقى فرق بين السيرفرين.
+    """
+    if str(event.get("table_name") or "") not in _SALE_CATCHUP_TABLES:
+        return False
+    action = str(event.get("action") or "").strip().lower()
+    if action in ("update", "delete"):
+        return False
+    raw = str(event.get("source_updated_at") or "").replace("Z", "+00:00")
+    try:
+        src = datetime.fromisoformat(raw)
+    except Exception:
+        return True
+    if src.tzinfo is None:
+        src = src.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc) - src.astimezone(timezone.utc) > timedelta(minutes=_OLD_SALE_MINUTES)
 
 
 def _json_default(obj: Any) -> Any:
@@ -214,6 +297,8 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
 
     state = get_or_create_sync_state(db, get_site_id())
     last_id = state.last_event_id
+    after_id = _parse_row_cursor(last_id)
+    time_cursor = None if after_id is not None else legacy_pull_cursor(last_id, now=datetime.now(timezone.utc))
     applied_total = 0
     max_pages = 50
 
@@ -228,11 +313,21 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
 
     try:
         for _page in range(max_pages):
-            pull = SyncPullIn(
-                last_event_id=last_id,
-                limit=settings.sync_batch_size,
-                site_id=get_site_id(),
-            )
+            if after_id is not None:
+                pull = SyncPullIn(
+                    last_event_id=_LEGACY_CURSOR_SENTINEL,
+                    after_id=after_id,
+                    limit=settings.sync_batch_size,
+                    site_id=get_site_id(),
+                )
+            else:
+                # السيرفر الحالي يقارن المعرّف نصياً. مؤشر زمني يُرجع السعر والمغادرة
+                # دون المعرّفات القديمة t-… التي تسبقها أبجدياً كل التواريخ.
+                pull = SyncPullIn(
+                    last_event_id=time_cursor,
+                    limit=settings.sync_batch_size,
+                    site_id=get_site_id(),
+                )
             resp = _http_post(
                 f"{base}/api/sync/pull",
                 pull.model_dump(mode="json"),
@@ -241,21 +336,44 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
             if not resp or "events" not in resp:
                 break
 
-            events = resp.get("events") or []
+            events = list(resp.get("events") or [])
             if not events:
                 break
 
-            last_event_id_out = last_id
+            if after_id is None:
+                fresh: list[dict[str, Any]] = []
+                stopped_on_legacy = False
+                for ev_data in events:
+                    if not is_time_ordered_event_id(str(ev_data.get("event_id") or "")):
+                        stopped_on_legacy = True
+                        break
+                    fresh.append(ev_data)
+                events = fresh
+                if not events:
+                    break
+            else:
+                stopped_on_legacy = False
+
+            now_pull = datetime.now(timezone.utc)
+            burst_ids = snapshot_burst_ids(events)
             db.info["_sync_processing"] = True
             try:
                 for ev_data in events:
+                    if str(ev_data.get("event_id") or "") in burst_ids:
+                        log.info(
+                            "skip snapshot burst %s %s",
+                            ev_data.get("table_name"),
+                            ev_data.get("record_id"),
+                        )
+                        continue
+                    if after_id is None and skip_old_catchup_sale(ev_data, now=now_pull):
+                        continue
                     existing = db.scalar(
                         select(SyncIncomingEvent).where(
                             SyncIncomingEvent.event_id == ev_data["event_id"]
                         )
                     )
                     if existing is not None:
-                        last_event_id_out = ev_data["event_id"]
                         continue
                     ev = SyncIncomingEvent(
                         event_id=ev_data["event_id"],
@@ -284,9 +402,7 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
                                     msg,
                                 )
                             db.flush()
-                        last_event_id_out = ev.event_id
                     except Exception as ev_exc:
-                        last_event_id_out = ev_data["event_id"]
                         log.warning(
                             "incoming event %s raised: %s",
                             ev_data.get("event_id"),
@@ -295,6 +411,15 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
             finally:
                 db.info["_sync_processing"] = False
 
+            if after_id is not None:
+                next_cursor = resp.get("next_cursor_id")
+                if next_cursor is None:
+                    break
+                after_id = int(next_cursor)
+                stored_cursor = f"id:{after_id}"
+            else:
+                stored_cursor = f"ts:{events[-1]['event_id']}"
+                time_cursor = events[-1]["event_id"]
             # update_sync_state يعمل expire_all ويمسح last_event_id إن كُتب قبله.
             update_sync_state(
                 db,
@@ -303,11 +428,10 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
                 last_error=None,
             )
             state = get_or_create_sync_state(db, get_site_id())
-            state.last_event_id = last_event_id_out
-            last_id = last_event_id_out
+            state.last_event_id = stored_cursor
             db.commit()
 
-            if not resp.get("has_more"):
+            if stopped_on_legacy or not resp.get("has_more"):
                 break
 
         if applied_total == 0:
