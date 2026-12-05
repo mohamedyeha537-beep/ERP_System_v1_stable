@@ -139,11 +139,37 @@ def is_laundry_scope_user(user) -> bool:
     return False
 
 
+def is_kds_only_user(user) -> bool:
+    """عامل شاشة مطبخ فقط — دور KDS أو صلاحية kds:view وحدها."""
+    if user is None or is_system_admin(user):
+        return False
+    if is_laundry_scope_user(user):
+        return False
+    from modules.authz.service import KDS_WORKER_ROLE_NAME_AR, user_permission_codes
+
+    roles = [
+        (getattr(r, "name_ar", None) or "").strip()
+        for r in list(getattr(user, "roles", None) or [])
+    ]
+    named = [r for r in roles if r]
+    if named == [KDS_WORKER_ROLE_NAME_AR]:
+        return True
+    return user_permission_codes(user) == {"kds:view"}
+
+
+def kds_only_allowed_path(path: str) -> bool:
+    if _allowed_prefix(path, _ALWAYS_ALLOWED_PREFIXES):
+        return True
+    if path.startswith("/admin/kds"):
+        return True
+    return False
+
+
 def lands_on_hotel_dashboard(user) -> bool:
     """هل يجب تجاوز الصفحة الرئيسية العامة إلى لوحة الشقق؟"""
     if user is None or is_system_admin(user):
         return False
-    if is_laundry_scope_user(user):
+    if is_laundry_scope_user(user) or is_kds_only_user(user):
         return False
     if is_hotel_scope_user(user):
         return True
@@ -160,6 +186,8 @@ def default_landing_path(user) -> str:
         return "/pos/treasury/desk"
     if is_laundry_scope_user(user):
         return "/laundry"
+    if is_kds_only_user(user):
+        return "/admin/kds"
     if lands_on_hotel_dashboard(user):
         return "/admin/hotel/dashboard"
     if is_restaurant_scope_user(user):
@@ -190,6 +218,10 @@ def domain_scope_redirect_path(user, path: str) -> str | None:
             return None
         # لا إدارة أصناف ولا باقي الفندق لموظف المغسلة
         return "/laundry"
+    if is_kds_only_user(user):
+        if path in ("/", "") or not kds_only_allowed_path(path):
+            return "/admin/kds"
+        return None
     if lands_on_hotel_dashboard(user):
         # لا نعرض صفحة الروابط السريعة (/) — لوحة الشقق مباشرة
         if path in ("/", "") or not hotel_scope_allowed_path(path):

@@ -24,7 +24,8 @@
       {% if loop.last and crumb.url == request.url.path %}
       <span aria-current="page">{{ crumb.label }}</span>
       {% else %}
-      <a href="{{ crumb.url }}">{{ crumb.label }}</a>
+      {# أول فتات «الرئيسية» يتبع هبوط المستخدم (مطبخ/فندق/…) لا المسار العام / #}
+      <a href="{% if loop.first and crumb.label == 'الرئيسية' %}{{ home_url }}{% else %}{{ crumb.url }}{% endif %}">{{ crumb.label }}</a>
       {% endif %}
     </li>
     {% endfor %}

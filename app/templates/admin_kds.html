@@ -348,7 +348,7 @@
   <p class="muted" style="margin:0">{{ kds_error }}</p>
   <p style="margin:0.75rem 0 0">
     <a class="btn btn-primary" href="/admin/kds">إعادة المحاولة</a>
-    <a class="btn" href="/">الرئيسية</a>
+    <a class="btn" href="{{ pos_home_url(request) if pos_home_url is defined else '/admin/kds' }}">الرئيسية</a>
   </p>
 </div>
 {% else %}
@@ -366,10 +366,12 @@
   <h1 style="margin:0">شاشة المطبخ (KDS)</h1>
   <div style="display:flex; gap:0.4rem;flex-wrap:wrap">
     <button type="button" class="btn btn-primary" id="kds-test-sound-btn">🔊 تجربة الصوت</button>
+    {% if not limited_kds_worker %}
     <a class="btn" href="/admin/kitchen-departments">أقسام المطبخ</a>
     <a class="btn" href="/admin/printing">الطباعة والوكيل</a>
     <a class="btn" href="/admin/tables">الطاولات</a>
     <a class="btn" href="/catalog/categories">فئات POS (قديم)</a>
+    {% endif %}
   </div>
 </div>
 <div id="kds-audio-unlock-banner" class="card" style="border-color:#fcd34d;background:#fffbeb;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem">
@@ -409,7 +411,9 @@
   كل قسم تجهيز (شواء، معجنات…) له شاشة وتذكرة منفصلة. استخدم <strong>ورقة التجميع</strong> لجمع كل الأصناف للطاولة.
 </p>
 <div class="card" style="border-color:#93c5fd;background:#eff6ff;margin:0.5rem 0;padding:0.65rem 0.9rem;font-size:0.9rem;line-height:1.55">
-  <strong>طباعة عادية:</strong> زر «طباعة عادية» يرسل التذكرة لوكيل الكمبيوتر (USB/ويندوز) حسب قسم الطابعة.
+  <strong>الطباعة:</strong>
+  «طباعة عادية» ترسل التذكرة لوكيل الكمبيوتر (USB) حسب قسم الطابعة.
+  «طباعة ويندوز» تفتح حوار الطباعة في المتصفح لاختيار طابعة ويندوز.
   فاتورة الزبون تُطبع من كمبيوتر الكاشير بعد التحصيل.
 </div>
 {% if request.query_params.get('agent_print') == 'ok' %}
@@ -563,6 +567,7 @@
       <form method="post" action="/admin/kds/{{ t.id }}/agent-print?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline">
         <button class="btn btn-primary" type="submit" style="font-weight:800;background:#0f766e;border-color:#0f766e">🖨 طباعة عادية</button>
       </form>
+      <a class="btn" href="/admin/kds/print/{{ t.id }}?autoprint=1" target="_blank" rel="noopener" style="font-weight:800;border-color:#1d4ed8;color:#1d4ed8;background:#eff6ff">🖨 طباعة ويندوز</a>
       {% if not limited_kds_worker %}
       <form method="post" action="/admin/kds/{{ t.id }}/reset?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% endif %}" style="display:inline">
         <button class="btn" type="submit">إعادة</button>

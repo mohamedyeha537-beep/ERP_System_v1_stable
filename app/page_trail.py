@@ -135,7 +135,7 @@ _RULES: list[tuple[re.Pattern[str], str, str, tuple[TrailItem, ...]]] = [
     (re.compile(r"^/admin/roles$"), "/admin/settings", "الإعدادات", (TrailItem("/admin/roles", "الأدوار"),)),
     (re.compile(r"^/admin/users$"), "/admin/settings", "الإعدادات", (TrailItem("/admin/users", "المستخدمون"),)),
     (re.compile(r"^/admin/tables$"), "/", "الرئيسية", (TrailItem("/admin/tables", "الطاولات"),)),
-    (re.compile(r"^/admin/kds$"), "/", "الرئيسية", (TrailItem("/admin/kds", "شاشة المطبخ"),)),
+    (re.compile(r"^/admin/kds$"), "/admin/kds", "شاشة المطبخ", (TrailItem("/admin/kds", "شاشة المطبخ"),)),
     (re.compile(r"^/admin/kitchen-departments$"), "/admin/kds", "شاشة المطبخ", ()),
     (re.compile(r"^/admin/backup$"), "/admin/settings", "الإعدادات", (TrailItem("/admin/backup", "النسخ الاحتياطي"),)),
     (re.compile(r"^/admin/printing$"), "/admin/settings", "الإعدادات", (TrailItem("/admin/printing", "الطباعة"),)),

@@ -1026,7 +1026,15 @@ def create_app():
         if user is None:
             return RedirectResponse("/auth/login", status_code=302)
 
-        from modules.authz.domain_scope import default_landing_path, lands_on_hotel_dashboard
+        from modules.authz.domain_scope import (
+            default_landing_path,
+            is_kds_only_user,
+            lands_on_hotel_dashboard,
+        )
+
+        # عامل المطبخ: شاشة KDS مباشرة (لا لوحة تحكم / نقطة بيع)
+        if is_kds_only_user(user):
+            return RedirectResponse("/admin/kds", status_code=302)
 
         # موظفو الفندق: لوحة الشقق مباشرة بدل صفحة الأيقونات المكررة
         if lands_on_hotel_dashboard(user):
@@ -1047,6 +1055,10 @@ def create_app():
         """مسار صريح للوحة التحكم — لا يُعاد توجيهه إلى /pos."""
         if user is None:
             return RedirectResponse("/auth/login", status_code=302)
+        from modules.authz.domain_scope import is_kds_only_user
+
+        if is_kds_only_user(user):
+            return RedirectResponse("/admin/kds", status_code=302)
         return _render_control_dashboard(request, db, user)
 
     from sqlalchemy.exc import OperationalError as _SyncOpErr

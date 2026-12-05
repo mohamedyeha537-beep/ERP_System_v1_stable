@@ -170,17 +170,20 @@ async def login_submit(request: Request, db: DBSession):
     else:
         ensure_csrf_token(request.session)
     request.session["user_id"] = user.id
+    from modules.authz.domain_scope import default_landing_path, is_kds_only_user
     from modules.authz.kiosk import is_cashier_kiosk_user, is_laundry_kiosk_user
     from modules.platform.business_domain import (
         is_hotel_scope_user,
         is_restaurant_scope_user,
     )
 
+    # مطبخ فقط — قبل أي هبوط على نقطة البيع
+    if is_kds_only_user(user):
+        return RedirectResponse("/admin/kds", status_code=status.HTTP_302_FOUND)
     if is_laundry_kiosk_user(user):
         return RedirectResponse("/laundry/pin", status_code=status.HTTP_302_FOUND)
     if is_cashier_kiosk_user(user):
         return RedirectResponse("/pos", status_code=status.HTTP_302_FOUND)
-    from modules.authz.domain_scope import default_landing_path
 
     if is_hotel_scope_user(user):
         from modules.authz.kiosk import requires_hotel_shift_pin

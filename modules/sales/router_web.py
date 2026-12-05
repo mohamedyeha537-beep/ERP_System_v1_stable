@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.deps import DBSession, require_any_permission, require_permission
+from app.deps import DBSession, require_any_permission, require_login, require_permission
 from app.jinja_env import templates
 from modules.authz.models import User
 from modules.authz.permissions import (
@@ -1548,9 +1548,20 @@ def pos_live_poll(
 def pos_screen(
     request: Request,
     db: DBSession,
-    user: User = Depends(require_permission(SALES_CREATE)),
+    user: User = Depends(require_login),
 ):
     from modules.authz.capability import treasury_clerk_desk_redirect
+    from modules.authz.domain_scope import is_kds_only_user
+    from modules.authz.permissions import KDS_VIEW
+    from modules.authz.service import user_has_permission
+
+    # عامل المطبخ لا يملك نقطة البيع — وجّهه لشاشة KDS بدل JSON 403
+    if not user_has_permission(user, SALES_CREATE):
+        if is_kds_only_user(user) or user_has_permission(user, KDS_VIEW):
+            return RedirectResponse("/admin/kds", status_code=302)
+        raise HTTPException(
+            status_code=403, detail="ليس لديك صلاحية لهذا الإجراء."
+        )
 
     blocked = treasury_clerk_desk_redirect(user)
     if blocked is not None:

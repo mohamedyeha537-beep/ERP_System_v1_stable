@@ -75,6 +75,11 @@ def _ticket_allowed(scope: str, ticket) -> bool:
 
 
 def _limited_kds_worker(user: User) -> bool:
+    """عامل مطبخ فقط أو نطاق قسم محدود — بلا أرشفة/إدارة."""
+    from modules.authz.domain_scope import is_kds_only_user
+
+    if is_kds_only_user(user):
+        return True
     return _kds_scope(user) != "ALL"
 
 
@@ -543,14 +548,13 @@ def print_ticket(
     request: Request,
     user: User = Depends(_perm),
 ):
-    if _limited_kds_worker(user):
-        return RedirectResponse("/admin/kds", status_code=302)
+    """طباعة عبر حوار ويندوز/المتصفح (window.print) — مستقلة عن وكيل الطباعة."""
     import json
 
     from modules.sales.models import KitchenTicket
 
     t = db.get(KitchenTicket, tid)
-    if t is None or t.sale is None:
+    if t is None or t.sale is None or not _ticket_allowed(_kds_scope(user), t):
         return RedirectResponse("/admin/kds", status_code=302)
     from modules.kds.service import complimentary_line_for_ticket, _section_label, lines_for_section_ticket
 
