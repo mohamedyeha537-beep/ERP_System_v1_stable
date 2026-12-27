@@ -359,7 +359,11 @@ def _collect_rows(
         domain_vals = purchase_domain_db_values(domain)
         user_ids = {int(tf.created_by_id) for tf in xfers if tf.created_by_id}
         emp_names = _user_display_names(db, user_ids)
+        from modules.payments.service import transfer_counts_in_balance
+
         for tf in xfers:
+            if not transfer_counts_in_balance(getattr(tf, "status", None)):
+                continue
             from_m = tf.from_method
             to_m = tf.to_method
             if domain_vals is not None:

@@ -33,6 +33,7 @@ from modules.payments.service import (
     is_purchase_custody_payment_method,
     method_current_balance,
     record_manual_transfer,
+    transfer_counts_in_balance,
 )
 from modules.payments.shift_handoff_service import (
     ensure_main_treasury_payment_methods,
@@ -643,6 +644,8 @@ def session_movements(db: Session, opened_at: datetime) -> DayMovement:
     )
     cash_in = bank_in = payments_out = advances_out = Decimal("0")
     for tr in xfers:
+        if not transfer_counts_in_balance(getattr(tr, "status", None)):
+            continue
         amt = money3(tr.amount)
         to_pm = tr.to_method
         from_pm = tr.from_method
@@ -1396,6 +1399,15 @@ def confirm_custody_transfer_draft(
     st = (getattr(draft, "status", None) or "").strip().upper()
     if st != TRANSFER_STATUS_DRAFT:
         raise TreasuryDeskError("هذه المعاملة ليست مسودة.")
+    orig_id = getattr(draft, "replaces_transfer_id", None)
+    if orig_id:
+        from modules.payments.transfer_correction import posted_replacement_for
+
+        other = posted_replacement_for(db, int(orig_id))
+        if other is not None and int(other.id) != int(draft.id):
+            raise TreasuryDeskError(
+                f"نُفّذ تصحيح آخر بالتحويل #{int(other.id)}. لا يمكن تأكيد هذه المسودة."
+            )
     amt = money3(draft.amount)
     if amt <= 0:
         raise TreasuryDeskError("مبلغ المسودة غير صالح.")

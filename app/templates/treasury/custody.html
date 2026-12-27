@@ -178,6 +178,7 @@
             {% if t.is_draft %}
             <a class="btn btn-sm" href="/pos/treasury/custody?edit={{ t.id }}">تحرير</a>
             {% else %}
+            <a class="btn btn-sm" href="/reports/transactions/transfer/{{ t.id }}">تصحيح</a>
             <form method="post" action="/pos/treasury/custody/transfers/{{ t.id }}/reopen-draft" style="margin:0;display:inline" onsubmit="return confirm('إعادة هذا التحويل كمسودة للتصحيح؟ سيُزال من الأرصدة حتى التأكيد.');">
               {% include "_csrf_field.html" %}
               <button class="btn btn-sm" type="submit">إعادة كمسودة</button>

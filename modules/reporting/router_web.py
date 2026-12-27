@@ -15,6 +15,7 @@ from app.jinja_env import templates
 from modules.authz.capability import can_approve_treasury_handoff
 from modules.authz.models import User
 from modules.authz.permissions import (
+    GL_REVERSE_ENTRY,
     PAYMENTS_MANAGE,
     REPORTS_VIEW,
     TREASURY_HANDOFF_APPROVE,
@@ -429,6 +430,28 @@ def reports_transfer_detail(
     from_name = label_from_info_map(gl_info, tf.from_method) if tf.from_method else "—"
     to_name = label_from_info_map(gl_info, tf.to_method) if tf.to_method else "—"
     tt = tf.transfer_type.value if getattr(tf.transfer_type, "value", None) else str(tf.transfer_type)
+    from modules.payments.transfer_correction import (
+        live_replacement_for,
+        posted_replacement_for,
+        transfer_is_correctable,
+        transfer_status,
+    )
+
+    can_correct = user_has_permission(user, GL_REVERSE_ENTRY) or is_system_admin(user)
+    status = transfer_status(tf)
+    replacement = posted_replacement_for(db, int(tf.id)) if can_correct else None
+    live_replacement = live_replacement_for(db, int(tf.id)) if can_correct else None
+    status_now = transfer_status(tf)
+    draft_replacement = (
+        live_replacement is not None
+        and replacement is None
+    )
+    show_correct = (
+        can_correct
+        and transfer_is_correctable(tf)
+        and status_now in ("POSTED", "VOIDED", "")
+        and not draft_replacement
+    )
     return templates.TemplateResponse(
         "reports_transfer_detail.html",
         {
@@ -439,9 +462,196 @@ def reports_transfer_detail(
             "to_name": to_name,
             "employee_name": _employee_name_for_user_id(db, tf.created_by_id),
             "can_edit_note": is_system_admin(user),
+            "can_correct_transfer": show_correct,
+            "transfer_status": status,
+            "replacement_transfer": replacement,
+            "live_replacement": live_replacement,
             "note_saved": request.query_params.get("saved") == "note",
             "note_error": request.query_params.get("note_err") or "",
+            "correct_ok": request.query_params.get("corrected") == "1",
+            "correct_msg": (request.query_params.get("msg") or "").strip(),
+            "correct_err": (request.query_params.get("err") or "").strip(),
         },
+    )
+
+
+def _require_transfer_corrector(user: User) -> None:
+    from fastapi import HTTPException
+    from modules.platform.business_domain import is_system_admin
+
+    if user_has_permission(user, GL_REVERSE_ENTRY) or is_system_admin(user):
+        return
+    raise HTTPException(status_code=403, detail="تصحيح التحويل متاح للأدمن فقط.")
+
+
+@router.post("/transactions/transfer/{transfer_id}/reverse", response_class=HTMLResponse)
+def reports_transfer_reverse(
+    transfer_id: int,
+    db: DBSession,
+    user: User = Depends(_perm),
+    reason: str = Form(""),
+):
+    from modules.payments.transfer_correction import (
+        TransferCorrectionError,
+        reverse_posted_manual_transfer,
+    )
+
+    _require_transfer_corrector(user)
+    try:
+        reverse_posted_manual_transfer(
+            db,
+            transfer_id=int(transfer_id),
+            user_id=int(user.id),
+            reason=(reason or "").strip() or "تصحيح تحويل خزينة",
+        )
+        db.commit()
+    except TransferCorrectionError as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/reports/transactions/transfer/{int(transfer_id)}?err="
+            + quote(str(exc)),
+            status_code=303,
+        )
+    return RedirectResponse(
+        f"/reports/transactions/transfer/{int(transfer_id)}/correct?reversed=1",
+        status_code=303,
+    )
+
+
+@router.get("/transactions/transfer/{transfer_id}/correct", response_class=HTMLResponse)
+def reports_transfer_correct_form(
+    transfer_id: int,
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+):
+    from modules.gl.wallet_labels import label_from_info_map, wallet_gl_info_map
+    from modules.payments.models import PaymentTransfer
+    from modules.payments.service import (
+        list_payment_methods_transfer_sources,
+        list_payment_methods_transfer_targets,
+        method_current_balance,
+    )
+    from modules.payments.transfer_correction import (
+        extract_bank_ref_from_note,
+        live_replacement_for,
+        posted_replacement_for,
+        transfer_is_correctable,
+        transfer_status,
+    )
+    from modules.payments.service import TRANSFER_STATUS_VOIDED
+
+    _require_transfer_corrector(user)
+    tf = db.get(PaymentTransfer, int(transfer_id))
+    if tf is None:
+        return RedirectResponse(
+            "/reports/transactions?kind=transfer&note_err="
+            + quote("التحويل غير موجود."),
+            status_code=302,
+        )
+    if not transfer_is_correctable(tf):
+        return RedirectResponse(
+            f"/reports/transactions/transfer/{int(transfer_id)}?err="
+            + quote("يمكن تصحيح التحويلات اليدوية فقط."),
+            status_code=303,
+        )
+    replacement = posted_replacement_for(db, int(tf.id))
+    live = live_replacement_for(db, int(tf.id))
+    if live is not None and (replacement is None or int(live.id) != int(replacement.id)):
+        return RedirectResponse(
+            f"/reports/transactions/transfer/{int(tf.id)}?err="
+            + quote(f"يوجد تصحيح قائم بالتحويل #{int(live.id)}."),
+            status_code=303,
+        )
+    if replacement is not None:
+        return RedirectResponse(
+            f"/reports/transactions/transfer/{int(replacement.id)}?corrected=1&msg="
+            + quote(f"التصحيح منفَّذ مسبقاً بالتحويل #{int(replacement.id)}."),
+            status_code=303,
+        )
+    if transfer_status(tf) != TRANSFER_STATUS_VOIDED:
+        gl_info = wallet_gl_info_map(db)
+        return templates.TemplateResponse(
+            "reports_transfer_correct.html",
+            {
+                "request": request,
+                "tf": tf,
+                "from_name": label_from_info_map(gl_info, tf.from_method) if tf.from_method else "—",
+                "to_name": label_from_info_map(gl_info, tf.to_method) if tf.to_method else "—",
+                "sources": [],
+                "targets": [],
+                "balances": {},
+                "bank_ref": extract_bank_ref_from_note(tf.note),
+                "reversed_ok": False,
+                "needs_reverse": True,
+                "error": (request.query_params.get("err") or "").strip(),
+            },
+        )
+    gl_info = wallet_gl_info_map(db)
+    sources = list_payment_methods_transfer_sources(db, only_active=True)
+    targets = list_payment_methods_transfer_targets(db, only_active=True)
+    bals = {
+        int(m.id): method_current_balance(db, int(m.id))
+        for m in (*sources, *targets)
+    }
+    return templates.TemplateResponse(
+        "reports_transfer_correct.html",
+        {
+            "request": request,
+            "tf": tf,
+            "from_name": label_from_info_map(gl_info, tf.from_method) if tf.from_method else "—",
+            "to_name": label_from_info_map(gl_info, tf.to_method) if tf.to_method else "—",
+            "sources": sources,
+            "targets": targets,
+            "balances": bals,
+            "bank_ref": extract_bank_ref_from_note(tf.note),
+            "reversed_ok": request.query_params.get("reversed") == "1",
+            "needs_reverse": False,
+            "error": (request.query_params.get("err") or "").strip(),
+        },
+    )
+
+
+@router.post("/transactions/transfer/{transfer_id}/correct", response_class=HTMLResponse)
+def reports_transfer_correct_submit(
+    transfer_id: int,
+    db: DBSession,
+    user: User = Depends(_perm),
+    from_payment_method_id: int = Form(...),
+    to_payment_method_id: int = Form(...),
+    amount: str = Form(...),
+    note: str = Form(""),
+    bank_ref: str = Form(""),
+):
+    from modules.payments.transfer_correction import (
+        TransferCorrectionError,
+        execute_corrected_manual_transfer,
+    )
+
+    _require_transfer_corrector(user)
+    try:
+        corrected = execute_corrected_manual_transfer(
+            db,
+            replaces_transfer_id=int(transfer_id),
+            from_payment_method_id=int(from_payment_method_id),
+            to_payment_method_id=int(to_payment_method_id),
+            amount=Decimal(str(amount)),
+            user_id=int(user.id),
+            note=(note or "").strip() or None,
+            bank_ref=(bank_ref or "").strip() or None,
+        )
+        db.commit()
+    except (TransferCorrectionError, ArithmeticError, ValueError) as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/reports/transactions/transfer/{int(transfer_id)}/correct?err="
+            + quote(str(exc)),
+            status_code=303,
+        )
+    return RedirectResponse(
+        f"/reports/transactions/transfer/{int(corrected.id)}?corrected=1&msg="
+        + quote("نُفّذت العملية الصحيحة بعد عكس التحويل السابق."),
+        status_code=303,
     )
 
 

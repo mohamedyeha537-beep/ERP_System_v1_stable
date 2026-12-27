@@ -18,7 +18,11 @@ from modules.payments.models import (
     RefundPayment,
     SalePayment,
 )
-from modules.payments.service import list_payment_methods, wallet_breakdown
+from modules.payments.service import (
+    list_payment_methods,
+    transfer_counts_in_balance,
+    wallet_breakdown,
+)
 from modules.pos_shifts.models import PosShift, PosShiftStatus
 
 
@@ -733,6 +737,8 @@ def list_ledger_entries(
         .where(PaymentTransfer.to_payment_method_id.in_(method_ids))
     ).all()
     for tr, pm in tin:
+        if not transfer_counts_in_balance(getattr(tr, "status", None)):
+            continue
         amt = Decimal(str(tr.amount or 0)).quantize(Decimal("0.001"))
         if amt <= 0:
             continue
@@ -779,6 +785,8 @@ def list_ledger_entries(
         .where(PaymentTransfer.from_payment_method_id.in_(method_ids))
     ).all()
     for tr, pm in tout:
+        if not transfer_counts_in_balance(getattr(tr, "status", None)):
+            continue
         amt = Decimal(str(tr.amount or 0)).quantize(Decimal("0.001"))
         if amt <= 0:
             continue

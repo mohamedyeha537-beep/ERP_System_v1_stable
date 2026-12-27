@@ -18,6 +18,16 @@
   <p style="margin:0;color:#b91c1c">{{ note_error }}</p>
 </div>
 {% endif %}
+{% if correct_ok and correct_msg %}
+<div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
+  <p style="margin:0">{{ correct_msg }}</p>
+</div>
+{% endif %}
+{% if correct_err %}
+<div class="card" style="border-color:#fecaca;background:#fef2f2;margin-bottom:0.75rem">
+  <p style="margin:0;color:#b91c1c">{{ correct_err }}</p>
+</div>
+{% endif %}
 
 <div class="card">
   <h2 style="margin-top:0">بيانات المعاملة</h2>
@@ -35,6 +45,26 @@
       <tr><th>إلى حساب</th><td>{{ to_name }}</td></tr>
       <tr><th>المبلغ</th><td><strong>{{ pos_money(tf.amount) }}</strong> <span class="money-currency">د.ل</span></td></tr>
       <tr>
+        <th>الحالة</th>
+        <td>
+          {% if transfer_status == 'VOIDED' %}ملغى / معكوس
+          {% elif transfer_status == 'DRAFT' %}مسودة
+          {% else %}منشور{% endif %}
+        </td>
+      </tr>
+      {% if tf.replaces_transfer_id %}
+      <tr>
+        <th>تصحيح لتحويل</th>
+        <td><a href="/reports/transactions/transfer/{{ tf.replaces_transfer_id }}">#{{ tf.replaces_transfer_id }}</a></td>
+      </tr>
+      {% endif %}
+      {% if replacement_transfer %}
+      <tr>
+        <th>العملية الصحيحة</th>
+        <td><a href="/reports/transactions/transfer/{{ replacement_transfer.id }}">#{{ replacement_transfer.id }}</a></td>
+      </tr>
+      {% endif %}
+      <tr>
         <th>البيان / الملاحظة</th>
         <td>
           {% if tf.note %}
@@ -47,6 +77,32 @@
     </tbody>
   </table>
 </div>
+
+{% if can_correct_transfer %}
+<div class="card" style="border-color:#f59e0b;background:#fffbeb">
+  <h2 style="margin-top:0;color:#b45309">تصحيح العملية (أدمن)</h2>
+  <p class="muted" style="margin-top:0;font-size:0.88rem;line-height:1.6">
+    إذا نُفّذ التحويل من خزينة خطأ، اعكس العملية أولاً حتى تعود الأرصدة، ثم نفّذ التحويل من الحساب الصحيح.
+    تحويلات اعتماد الجلسة لا تُصحَّح من هنا.
+  </p>
+  {% if transfer_status == 'POSTED' or not transfer_status %}
+  <form method="post" action="/reports/transactions/transfer/{{ tf.id }}/reverse" style="margin:0 0 0.75rem"
+        onsubmit="return confirm('عكس هذه العملية وإلغاء أثرها على الأرصدة؟');">
+    {% include "_csrf_field.html" %}
+    <label>سبب التصحيح
+      <input name="reason" required minlength="3" maxlength="200" value="تصحيح تحويل من الحساب الخطأ"
+             style="min-width:18rem;padding:0.4rem;margin-inline-start:0.4rem" />
+    </label>
+    <button class="btn" type="submit" style="border-color:#f59e0b;background:#fff7ed;color:#9a3412">عكس العملية</button>
+  </form>
+  <a class="btn btn-primary" href="/reports/transactions/transfer/{{ tf.id }}/correct">تصحيح العملية</a>
+  {% elif transfer_status == 'VOIDED' and not replacement_transfer %}
+  <a class="btn btn-primary" href="/reports/transactions/transfer/{{ tf.id }}/correct">تنفيذ العملية الصحيحة</a>
+  {% elif replacement_transfer %}
+  <p style="margin:0">تم التصحيح بالتحويل <a href="/reports/transactions/transfer/{{ replacement_transfer.id }}">#{{ replacement_transfer.id }}</a>.</p>
+  {% endif %}
+</div>
+{% endif %}
 
 {% if can_edit_note %}
 <div class="card">
