@@ -20,6 +20,8 @@
         <div>{{ line.product.name_ar }}</div>
         {% if product_is_staff_consumption(line.product) %}
         <div class="muted" style="font-size:0.72rem">استهلاك موظفين — لا يُحصَّل</div>
+        {% elif line_included_breakfast_free(line) %}
+        <div class="muted" style="font-size:0.72rem">إفطار مشمول — مجاني</div>
         {% endif %}
         {% if line.line_note %}
         <div class="pos-line-note-text">↳ {{ line.line_note }}</div>
@@ -84,7 +86,7 @@
         {{ pos_qty(line.quantity) }}
         {% endif %}
       </td>
-      <td>{% if product_is_staff_consumption(line.product) %}{{ pos_money(0) }}{% else %}{{ pos_money(line.unit_price) }}{% endif %}</td>
+      <td>{% if product_is_staff_consumption(line.product) or line_included_breakfast_free(line) %}{{ pos_money(0) }}{% else %}{{ pos_money(line.unit_price) }}{% endif %}</td>
       <td>{{ pos_money(line.line_total) }}</td>
       <td class="pos-cart-actions">
         {% if sale and line_deletable %}

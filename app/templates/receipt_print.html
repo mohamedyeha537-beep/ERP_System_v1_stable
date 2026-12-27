@@ -123,7 +123,7 @@
               {% endif %}
             </td>
             <td class="num">{{ pos_qty(line.quantity) }}</td>
-            <td class="num">{% if product_is_staff_consumption(line.product) %}{{ pos_money(0) }}{% else %}{{ pos_money(line.unit_price) }}{% endif %}</td>
+            <td class="num">{% if product_is_staff_consumption(line.product) or line_included_breakfast_free(line) %}{{ pos_money(0) }}{% else %}{{ pos_money(line.unit_price) }}{% endif %}</td>
             <td class="num">{{ pos_money(line.line_total) }}</td>
           </tr>
           {% endfor %}

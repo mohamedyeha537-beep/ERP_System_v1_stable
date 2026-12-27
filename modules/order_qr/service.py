@@ -397,7 +397,6 @@ def finalize_room_qr_order(db: Session, session, room: HotelRoom):
     """طلب شقة: يُقيَّد على حساب الشقة (حجز نشط) + واتساب + جلسة البيع."""
     import json
 
-    from modules.hotel.breakfast_settle import product_is_hotel_breakfast
     from modules.messaging.chat_order_service import (
         PHASE_SUBMITTED,
         attach_online_sale_to_open_shift,
@@ -462,15 +461,6 @@ def finalize_room_qr_order(db: Session, session, room: HotelRoom):
         add_line_to_sale(db, sale.id, pid, qty, user_id=None)
         sale = load_sale_with_lines(db, sale.id)
         assert sale is not None
-        if product_is_hotel_breakfast(product):
-            for sl in sale.lines:
-                if int(sl.product_id) == pid:
-                    sl.unit_price = Decimal("0.000")
-                    sl.line_total = Decimal("0.000")
-            sale.total = sum(
-                (Decimal(str(x.line_total or 0)) for x in sale.lines),
-                Decimal("0"),
-            ).quantize(Decimal("0.001"))
 
     try:
         send_draft_to_kitchen(db, sale.id, None, room_session_ok=True)

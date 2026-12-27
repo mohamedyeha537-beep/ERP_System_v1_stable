@@ -400,6 +400,7 @@ def _normalize_return_lines(
         raise RefundsError("اختر بنداً واحداً على الأقل للترجيع.")
 
     from modules.catalog.staff_consumption import product_is_staff_consumption
+    from modules.hotel.breakfast_settle import product_is_hotel_breakfast
 
     sale_line_map = {line.id: line for line in sale.lines}
     normalized: list[tuple[SaleLine, Decimal, Decimal, bool]] = []
@@ -425,7 +426,11 @@ def _normalize_return_lines(
                 f"الكمية المرتجعة للصنف «{product_name}» تتجاوز المتاح للترجيع."
             )
         staff_line = product_is_staff_consumption(getattr(line, "product", None))
-        if staff_line:
+        included_breakfast_free = (
+            Decimal(str(line.line_total or 0)) <= Decimal("0.0005")
+            and product_is_hotel_breakfast(getattr(line, "product", None))
+        )
+        if staff_line or included_breakfast_free:
             line_total = Decimal("0.000")
         else:
             line_total = (qty * Decimal(str(line.unit_price or 0))).quantize(
@@ -442,6 +447,10 @@ def _normalize_return_lines(
         raise RefundsError("اختر بنداً واحداً على الأقل للترجيع.")
     if total <= 0 and not all(
         product_is_staff_consumption(getattr(line, "product", None))
+        or (
+            Decimal(str(getattr(line, "line_total", 0) or 0)) <= Decimal("0.0005")
+            and product_is_hotel_breakfast(getattr(line, "product", None))
+        )
         for line, _qty, _lt, _restock in normalized
     ):
         raise RefundsError("قيمة المرتجع يجب أن تكون أكبر من صفر.")
@@ -702,7 +711,7 @@ def create_sale_return(
 
     if room_charge is not None and paid_total <= 0:
         mode = SaleReturnMode.REDUCE_RECEIVABLE
-    elif paid_total > 0:
+    elif paid_total > 0 and total > Decimal("0.0005"):
         refundable_cash_left = (paid_total - refunded_paid_before).quantize(
             Decimal("0.001")
         )
@@ -758,7 +767,16 @@ def create_sale_return(
     remaining_after = (
         remaining_before - sale_return.total
     ).quantize(Decimal("0.001"))
-    if remaining_after <= 0:
+    returned_after = returned_qty_by_sale_line(db, sale_id)
+    qty_left = False
+    for ln in sale.lines:
+        left = (
+            Decimal(str(ln.quantity or 0)) - returned_after.get(ln.id, Decimal("0"))
+        ).quantize(Decimal("0.0001"))
+        if left > 0:
+            qty_left = True
+            break
+    if remaining_after <= 0 and not qty_left:
         sale_return.return_type = SaleReturnType.FULL
 
     _return_components(
@@ -818,10 +836,13 @@ def create_sale_return(
         )
 
     if room_charge is not None and sale_outstanding_total(db, sale.id) <= 0:
-        room_charge.is_settled = True
-        room_charge.settled_at = datetime.now(timezone.utc)
-        room_charge.settled_by_id = created_by_id
-        room_charge.settlement_payment_method_id = None
+        from modules.hotel.breakfast_settle import pending_mixed_breakfast_cost
+
+        if pending_mixed_breakfast_cost(db, sale) <= Decimal("0.0005"):
+            room_charge.is_settled = True
+            room_charge.settled_at = datetime.now(timezone.utc)
+            room_charge.settled_by_id = created_by_id
+            room_charge.settlement_payment_method_id = None
 
     db.flush()
     from modules.dashboard_notify.constants import REFUNDS

@@ -121,9 +121,16 @@ def build_sale_receipt_text(
                     lines.append(_line(f"  × {qty}"))
                 else:
                     from modules.catalog.staff_consumption import product_is_staff_consumption
+                    from modules.hotel.breakfast_settle import product_is_hotel_breakfast
 
+                    included_free = (
+                        Decimal(str(ln.line_total or 0)) <= Decimal("0.0005")
+                        and product_is_hotel_breakfast(ln.product)
+                    )
                     unit = format_money_plain(
-                        0 if product_is_staff_consumption(ln.product) else ln.unit_price
+                        0
+                        if product_is_staff_consumption(ln.product) or included_free
+                        else ln.unit_price
                     )
                     total = format_money_plain(ln.line_total)
                     lines.append(_line(f"  {qty} x {unit} = {total} د.ل"))

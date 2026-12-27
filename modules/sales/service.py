@@ -816,6 +816,9 @@ def remove_line(db: Session, sale_id: int, line_id: int) -> Sale:
 
 def _recalc_sale_total(db: Session, sale: Sale) -> None:
     db.refresh(sale, ["lines"])
+    from modules.hotel.breakfast_settle import apply_included_breakfast_pricing
+
+    apply_included_breakfast_pricing(db, sale)
     t = sum((ln.line_total for ln in sale.lines), Decimal("0"))
     sale.total = t.quantize(Decimal("0.001"))
     db.flush()
@@ -993,6 +996,7 @@ def complete_sale(
         raise SalesError("لا يمكن إتمام هذه الفاتورة.")
     if not sale.lines:
         raise SalesError("الفاتورة فارغة.")
+    _recalc_sale_total(db, sale)
 
     if pos_shift_id is not None:
         if user_id is None:

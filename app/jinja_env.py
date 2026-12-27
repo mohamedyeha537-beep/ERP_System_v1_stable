@@ -723,7 +723,20 @@ def _product_is_staff_consumption(product) -> bool:
     return product_is_staff_consumption(product)
 
 
+def _line_included_breakfast_free(line) -> bool:
+    from decimal import Decimal
+
+    from modules.hotel.breakfast_settle import product_is_hotel_breakfast
+
+    if line is None:
+        return False
+    if Decimal(str(getattr(line, "line_total", 0) or 0)) > Decimal("0.0005"):
+        return False
+    return product_is_hotel_breakfast(getattr(line, "product", None))
+
+
 templates.env.globals["product_is_staff_consumption"] = _product_is_staff_consumption
+templates.env.globals["line_included_breakfast_free"] = _line_included_breakfast_free
 templates.env.globals["product_modifiers"] = _product_modifiers
 templates.env.globals["product_image_url"] = _product_image_url
 templates.env.globals["guest_id_document_url"] = _guest_id_document_url

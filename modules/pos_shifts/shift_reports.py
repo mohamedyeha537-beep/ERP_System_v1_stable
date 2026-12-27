@@ -156,7 +156,10 @@ def _room_breakfast_totals_by_shift(
     المصدر: فواتير سياق الشقة (ROOM) و/أو المرتبطة بقيد hotel_room_charges.
     """
     from modules.catalog.models import Product
-    from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+    from modules.hotel.breakfast_settle import (
+        included_breakfast_cost_amount,
+        sale_is_hotel_breakfast,
+    )
     from modules.hotel.models import RoomCharge
     from modules.sales.models import SaleLine
 
@@ -207,13 +210,19 @@ def _room_breakfast_totals_by_shift(
         if sale is None:
             continue
         amt = Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
-        if amt <= 0:
+        mixed_bf = included_breakfast_cost_amount(db, sale)
+        if amt <= 0 and mixed_bf <= 0:
             continue
         sid = int(shift_id)
         if sale_is_hotel_breakfast(db, sale):
             breakfast_sum[sid] = (breakfast_sum[sid] + amt).quantize(Decimal("0.001"))
         else:
-            room_sum[sid] = (room_sum[sid] + amt).quantize(Decimal("0.001"))
+            if mixed_bf > 0:
+                breakfast_sum[sid] = (breakfast_sum[sid] + mixed_bf).quantize(
+                    Decimal("0.001")
+                )
+            if amt > 0:
+                room_sum[sid] = (room_sum[sid] + amt).quantize(Decimal("0.001"))
 
     return {
         sid: (breakfast_sum.get(sid, zero), room_sum.get(sid, zero))

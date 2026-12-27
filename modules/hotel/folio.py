@@ -733,13 +733,23 @@ def list_booking_breakfast_hotel_costs(
         sid = int(rc.sale_id)
         if sid in seen:
             continue
-        if not sale_is_hotel_breakfast(db, rc.sale):
+        from modules.hotel.breakfast_settle import pending_mixed_breakfast_cost
+
+        mixed_due = pending_mixed_breakfast_cost(db, rc.sale)
+        if not sale_is_hotel_breakfast(db, rc.sale) and mixed_due <= Decimal("0.0005"):
             continue
         pending_bf.append(rc)
     bf_dues = sale_outstanding_totals(db, [int(rc.sale_id) for rc in pending_bf])
     for rc in pending_bf:
         sid = int(rc.sale_id)
-        due = bf_dues.get(sid, Decimal("0")).quantize(Decimal("0.001"))
+        from modules.hotel.breakfast_settle import pending_mixed_breakfast_cost
+
+        mixed_due = pending_mixed_breakfast_cost(db, rc.sale)
+        due = (
+            mixed_due
+            if mixed_due > Decimal("0.0005")
+            else bf_dues.get(sid, Decimal("0")).quantize(Decimal("0.001"))
+        )
         if due <= Decimal("0.0005"):
             continue
         seen.add(sid)

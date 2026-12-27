@@ -1264,6 +1264,11 @@ def hotel_settle_room_page(
 
         charge_is_breakfast[c.id] = sale_is_hotel_breakfast(db, c.sale)
 
+    from modules.hotel.breakfast_settle import pending_mixed_breakfast_cost
+
+    charge_mixed_bf = {
+        c.id: pending_mixed_breakfast_cost(db, c.sale) for c in open_list
+    }
     breakfast_open_total = Decimal("0")
     guest_open_total = Decimal("0")
     breakfast_open_count = 0
@@ -1271,12 +1276,17 @@ def hotel_settle_room_page(
     if breakfast_included_enabled:
         for c in open_list:
             due = Decimal(str(charge_totals.get(c.id) or 0))
+            mixed_bf = Decimal(str(charge_mixed_bf.get(c.id) or 0))
             if charge_is_breakfast.get(c.id):
                 breakfast_open_total += due
                 breakfast_open_count += 1
             else:
-                guest_open_total += due
-                guest_open_count += 1
+                if due > Decimal("0.0005"):
+                    guest_open_total += due
+                    guest_open_count += 1
+                if mixed_bf > Decimal("0.0005"):
+                    breakfast_open_total += mixed_bf
+                    breakfast_open_count += 1
     else:
         guest_open_total = room_open_total(db, room_id)
         guest_open_count = len(open_list)
@@ -1411,6 +1421,7 @@ def hotel_settle_room_page(
             "charge_paid": charge_paid,
 
             "charge_is_breakfast": charge_is_breakfast,
+            "charge_mixed_bf": charge_mixed_bf,
             "breakfast_included_enabled": breakfast_included_enabled,
             "settle_tab": settle_tab,
             "breakfast_open_total": breakfast_open_total,

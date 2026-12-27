@@ -63,7 +63,11 @@
 
 <div class="card">
   <h2 style="margin-top:0">تنفيذ استرداد جديد</h2>
-  {% if summary.net_total <= 0 %}
+  {% set ns_ref = namespace(left=false) %}
+  {% for row in summary.lines %}
+    {% if row.remaining_qty > 0 %}{% set ns_ref.left = true %}{% endif %}
+  {% endfor %}
+  {% if not ns_ref.left %}
   <p class="muted">تم استرداد كامل قيمة الفاتورة مسبقاً.</p>
   {% else %}
   <form method="post" action="/refunds/sale/{{ summary.sale.id }}">

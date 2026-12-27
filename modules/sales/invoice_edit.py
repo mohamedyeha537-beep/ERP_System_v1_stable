@@ -643,6 +643,9 @@ def apply_open_sale_money_discount(
         ln.unit_price = price
         ln.line_total = (qty * price).quantize(Decimal("0.001"))
     db.flush()
+    from modules.hotel.breakfast_settle import apply_included_breakfast_pricing
+
+    apply_included_breakfast_pricing(db, sale)
     sale.total = sum(
         (Decimal(str(ln.line_total or 0)) for ln in sale.lines), Decimal("0")
     ).quantize(Decimal("0.001"))

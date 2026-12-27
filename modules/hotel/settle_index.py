@@ -228,7 +228,13 @@ def _meal_flags(db: Session, sale_ids: list[int], breakfast_on: bool) -> dict[in
     return flags
 
 
-def _open_meal_rows(db: Session, query, *, breakfast_on: bool = False):
+def _open_meal_rows(
+    db: Session,
+    query,
+    *,
+    breakfast_on: bool = False,
+    emit_mixed_breakfast: bool = False,
+):
     """Page by the first selected column (unique ID); classify only unpaid invoices."""
     from modules.hotel.folio import is_laundry_service
 
@@ -247,11 +253,27 @@ def _open_meal_rows(db: Session, query, *, breakfast_on: bool = False):
             and not is_laundry_service(row.note)
         ] if linked else rows
         balances = _maps_for_sales(db, [row.sale_id for row in candidates])
-        open_rows = [(row, due) for row in candidates if (due := _outstanding(row, *balances)) > 0]
-        flags = _meal_flags(db, [row.sale_id for row, _ in open_rows], breakfast_on)
-        for row, due in open_rows:
-            if row.sale_id in flags:
+        from modules.hotel.breakfast_settle import pending_mixed_breakfast_costs_many
+
+        mixed_map = (
+            pending_mixed_breakfast_costs_many(db, [row.sale_id for row in candidates])
+            if emit_mixed_breakfast and breakfast_on
+            else {}
+        )
+        open_rows = []
+        for row in candidates:
+            due = _outstanding(row, *balances)
+            mixed_bf = mixed_map.get(int(row.sale_id), Decimal("0"))
+            if due > 0 or mixed_bf > 0:
+                open_rows.append((row, due, mixed_bf))
+        flags = _meal_flags(db, [row.sale_id for row, _, _ in open_rows], breakfast_on)
+        for row, due, mixed_bf in open_rows:
+            if row.sale_id not in flags:
+                continue
+            if due > 0:
                 yield row, due, flags[row.sale_id]
+            if emit_mixed_breakfast and mixed_bf > 0:
+                yield row, mixed_bf, True
         if len(rows) < _BATCH_SIZE:
             break
 
@@ -290,7 +312,9 @@ def load_settle_index(
     )
     by_room: dict[int, list] = {}
     guests: dict[int, list[str]] = {}
-    for rc, due, is_breakfast in _open_meal_rows(db, charges, breakfast_on=breakfast_on):
+    for rc, due, is_breakfast in _open_meal_rows(
+        db, charges, breakfast_on=breakfast_on, emit_mixed_breakfast=True
+    ):
         rid = int(rc.room_id)
         name = (rc.guest_name_snapshot or "").strip()
         guests.setdefault(rid, [])

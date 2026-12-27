@@ -65,7 +65,8 @@ def sale_looks_like_hotel_breakfast(db: Session, sale: Sale | None) -> bool:
     if sale is None:
         return False
     sid = getattr(sale, "id", None)
-    cache = db.info.setdefault("_breakfast_sale_cache", {}) if db is not None else None
+    info = getattr(db, "info", None) if db is not None else None
+    cache = info.setdefault("_breakfast_sale_cache", {}) if isinstance(info, dict) else None
     if cache is not None and sid is not None and int(sid) in cache:
         return bool(cache[int(sid)])
     lines = list(getattr(sale, "lines", None) or [])
@@ -100,6 +101,189 @@ def sale_is_hotel_breakfast(db: Session, sale: Sale | None) -> bool:
     if not hotel_breakfast_included_enabled(db):
         return False
     return sale_looks_like_hotel_breakfast(db, sale)
+
+
+_ZERO_MONEY = Decimal("0.000")
+
+
+def invalidate_breakfast_sale_cache(db: Session | None, sale_id: int | None) -> None:
+    if db is None or sale_id is None:
+        return
+    cache = db.info.get("_breakfast_sale_cache")
+    if isinstance(cache, dict):
+        cache.pop(int(sale_id), None)
+
+
+def _line_product(db: Session, line):
+    product = getattr(line, "product", None)
+    if product is None and getattr(line, "product_id", None):
+        from modules.catalog.models import Product
+
+        product = db.get(Product, int(line.product_id))
+    return product
+
+
+def line_is_hotel_breakfast(db: Session, line) -> bool:
+    """بند إفطار: علم الصنف أو الاسم/الفئة أو لقطة الاسم."""
+    if line is None:
+        return False
+    product = _line_product(db, line)
+    if product_is_hotel_breakfast(product):
+        return True
+    snap = getattr(line, "product_name", None) or getattr(line, "name_ar", None)
+    return text_looks_like_breakfast(snap)
+
+
+def sale_has_mixed_included_breakfast(db: Session, sale: Sale | None) -> bool:
+    """فاتورة فيها إفطار مشمول ومعه أصناف أخرى، والإعداد مفعّل."""
+    if sale is None or not hotel_breakfast_included_enabled(db):
+        return False
+    lines = list(getattr(sale, "lines", None) or [])
+    if not lines:
+        return False
+    breakfast_n = 0
+    other_n = 0
+    for ln in lines:
+        if line_is_hotel_breakfast(db, ln):
+            breakfast_n += 1
+        else:
+            other_n += 1
+    return breakfast_n > 0 and other_n > 0
+
+
+def included_breakfast_cost_amount(db: Session, sale: Sale | None) -> Decimal:
+    """تكلفة بنود الإفطار على فاتورة مختلطة (سعر الوحدة × الكمية)."""
+    if not sale_has_mixed_included_breakfast(db, sale):
+        return _ZERO_MONEY
+    total = Decimal("0")
+    for ln in list(getattr(sale, "lines", None) or []):
+        if not line_is_hotel_breakfast(db, ln):
+            continue
+        qty = Decimal(str(getattr(ln, "quantity", 0) or 0))
+        price = Decimal(str(getattr(ln, "unit_price", 0) or 0))
+        total += (qty * price).quantize(Decimal("0.001"))
+    return total.quantize(Decimal("0.001"))
+
+
+def hotel_breakfast_cost_recorded(db: Session, sale_id: int | None) -> bool:
+    """هل سُجّلت تكلفة إفطار فندق لهذه الفاتورة؟"""
+    if not sale_id:
+        return False
+    from sqlalchemy.orm import undefer
+
+    from modules.hotel.booking_models import HotelBookingService
+
+    rows = db.scalars(
+        select(HotelBookingService)
+        .options(
+            undefer(HotelBookingService.sale_id),
+            undefer(HotelBookingService.charged_to_guest),
+        )
+        .where(HotelBookingService.sale_id == int(sale_id))
+    ).all()
+    for svc in rows:
+        if bool(getattr(svc, "charged_to_guest", True)):
+            continue
+        note_txt = f"{svc.name_ar or ''} {svc.notes or ''}"
+        if text_looks_like_breakfast(note_txt):
+            return True
+    return False
+
+
+def pending_mixed_breakfast_cost(db: Session, sale: Sale | None) -> Decimal:
+    """تكلفة إفطار فاتورة مختلطة لم تُسوَّ بعد كتكلفة فندق."""
+    amt = included_breakfast_cost_amount(db, sale)
+    if amt <= Decimal("0.0005"):
+        return _ZERO_MONEY
+    sid = getattr(sale, "id", None) if sale is not None else None
+    if hotel_breakfast_cost_recorded(db, int(sid) if sid else None):
+        return _ZERO_MONEY
+    return amt
+
+
+def pending_mixed_breakfast_costs_many(
+    db: Session, sale_ids: list[int]
+) -> dict[int, Decimal]:
+    """تكلفة الإفطار المختلط لعدة فواتير دون تحميل كائن البيع."""
+    ids = sorted({int(i) for i in sale_ids if i})
+    out = {sid: _ZERO_MONEY for sid in ids}
+    if not ids or not hotel_breakfast_included_enabled(db):
+        return out
+    from modules.catalog.models import Product, ProductCategory
+    from modules.sales.models import SaleLine
+    from sqlalchemy.orm import joinedload, load_only
+
+    lines_by_sale: dict[int, list] = {sid: [] for sid in ids}
+    for ln in db.scalars(
+        select(SaleLine)
+        .options(
+            load_only(
+                SaleLine.sale_id,
+                SaleLine.product_id,
+                SaleLine.quantity,
+                SaleLine.unit_price,
+            ),
+            joinedload(SaleLine.product)
+            .load_only(Product.name_ar, Product.is_hotel_breakfast)
+            .joinedload(Product.category)
+            .load_only(ProductCategory.name_ar),
+        )
+        .where(SaleLine.sale_id.in_(ids))
+    ).unique():
+        lines_by_sale.setdefault(int(ln.sale_id), []).append(ln)
+    recorded = {
+        sid for sid in ids if hotel_breakfast_cost_recorded(db, sid)
+    }
+    for sid, lines in lines_by_sale.items():
+        if sid in recorded or not lines:
+            continue
+        breakfast_n = 0
+        other_n = 0
+        cost = Decimal("0")
+        for ln in lines:
+            if line_is_hotel_breakfast(db, ln):
+                breakfast_n += 1
+                qty = Decimal(str(ln.quantity or 0))
+                price = Decimal(str(ln.unit_price or 0))
+                cost += (qty * price).quantize(Decimal("0.001"))
+            else:
+                other_n += 1
+        if breakfast_n > 0 and other_n > 0:
+            out[sid] = cost.quantize(Decimal("0.001"))
+    return out
+
+
+def apply_included_breakfast_pricing(db: Session, sale: Sale | None) -> None:
+    """الإفطار يبقى مجانياً على الفاتورة المختلطة؛ فاتورة الإفطار وحدها تحتفظ بتكلفتها."""
+    if sale is None:
+        return
+    db.info.pop("_hotel_breakfast_included_enabled", None)
+    invalidate_breakfast_sale_cache(db, getattr(sale, "id", None))
+    lines = list(getattr(sale, "lines", None) or [])
+    if not lines:
+        return
+    from modules.catalog.staff_consumption import (
+        charged_line_total,
+        product_is_staff_consumption,
+    )
+
+    mixed = sale_has_mixed_included_breakfast(db, sale)
+    for ln in lines:
+        if not line_is_hotel_breakfast(db, ln):
+            continue
+        product = _line_product(db, ln)
+        if product_is_staff_consumption(product):
+            ln.line_total = _ZERO_MONEY
+            continue
+        if mixed:
+            ln.line_total = _ZERO_MONEY
+        else:
+            ln.line_total = charged_line_total(
+                product,
+                Decimal(str(ln.quantity or 0)),
+                Decimal(str(ln.unit_price or 0)),
+            )
+    db.flush()
 
 
 def list_open_breakfast_charge_ids(
@@ -328,13 +512,18 @@ def list_breakfast_cost_rows(
 
         for rc in db.scalars(open_q).unique().all():
             sale = rc.sale or db.get(Sale, int(rc.sale_id))
-            if not sale_looks_like_hotel_breakfast(db, sale):
+            mixed_cost = pending_mixed_breakfast_cost(db, sale)
+            looks_bf = sale_looks_like_hotel_breakfast(db, sale)
+            if not looks_bf and mixed_cost <= Decimal("0.0005"):
                 continue
             sid = int(sale.id)
             # لا تُظهر كمعلّق إن سُجّلت بالفعل كتكلفة فندق
             if sid in hotel_sale_ids:
                 continue
-            due = sale_outstanding_total(db, sid).quantize(Decimal("0.001"))
+            if looks_bf:
+                due = sale_outstanding_total(db, sid).quantize(Decimal("0.001"))
+            else:
+                due = mixed_cost
             if due <= Decimal("0.0005"):
                 continue
             pending_total += due

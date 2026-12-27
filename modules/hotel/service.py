@@ -793,6 +793,10 @@ def room_open_total(
             if sale_is_hotel_breakfast(db, sale):
                 continue
         total += sale_outstanding_total(db, rc.sale_id)
+        from modules.hotel.breakfast_settle import pending_mixed_breakfast_cost
+
+        if include_hotel_breakfast:
+            total += pending_mixed_breakfast_cost(db, sale)
     return total.quantize(Decimal("0.001"))
 
 
@@ -842,27 +846,46 @@ def settle_index_charges_by_room(
         rows: list[SettleIndexCharge] = []
         for rc in open_charges_for_room(db, room.id):
             due = sale_outstanding_total(db, rc.sale_id).quantize(Decimal("0.001"))
-            if due <= Decimal("0.0005"):
-                continue
             sale = rc.sale
             if sale is None:
                 sale = db.get(Sale, int(rc.sale_id))
             if sale is not None and sale_is_hotel_laundry(db, sale):
                 continue
+            from modules.hotel.breakfast_settle import pending_mixed_breakfast_cost
+
+            mixed_bf = pending_mixed_breakfast_cost(db, sale)
+            if due <= Decimal("0.0005") and mixed_bf <= Decimal("0.0005"):
+                continue
             booking_id = _resolve_booking_id_for_charge(db, rc)
-            rows.append(
-                SettleIndexCharge(
-                    charge_id=int(rc.id),
-                    sale_id=int(rc.sale_id),
-                    outstanding=due,
-                    guest_name=(rc.guest_name_snapshot or "").strip(),
-                    booking_id=int(booking_id) if booking_id is not None else None,
-                    can_settle=booking_id is not None,
-                    is_breakfast=bool(
-                        sale is not None and sale_is_hotel_breakfast(db, sale)
-                    ),
+            guest_name = (rc.guest_name_snapshot or "").strip()
+            can_settle = booking_id is not None
+            bid = int(booking_id) if booking_id is not None else None
+            if due > Decimal("0.0005"):
+                rows.append(
+                    SettleIndexCharge(
+                        charge_id=int(rc.id),
+                        sale_id=int(rc.sale_id),
+                        outstanding=due,
+                        guest_name=guest_name,
+                        booking_id=bid,
+                        can_settle=can_settle,
+                        is_breakfast=bool(
+                            sale is not None and sale_is_hotel_breakfast(db, sale)
+                        ),
+                    )
                 )
-            )
+            if mixed_bf > Decimal("0.0005"):
+                rows.append(
+                    SettleIndexCharge(
+                        charge_id=int(rc.id),
+                        sale_id=int(rc.sale_id),
+                        outstanding=mixed_bf,
+                        guest_name=guest_name,
+                        booking_id=bid,
+                        can_settle=can_settle,
+                        is_breakfast=True,
+                    )
+                )
         if rows:
             out[int(room.id)] = rows
     return out
@@ -1451,10 +1474,15 @@ def _ensure_booking_service_for_settled_sale(
     from modules.hotel.folio import folio_pos_charge_description
     from modules.hotel.room_charge_admin import sale_in_stay_window
 
+    from sqlalchemy.orm import undefer
+
     existing = db.scalar(
-        select(HotelBookingService.id).where(
+        select(HotelBookingService.id)
+        .options(undefer(HotelBookingService.charged_to_guest))
+        .where(
             HotelBookingService.booking_id == int(booking_id),
             HotelBookingService.sale_id == int(sale.id),
+            HotelBookingService.charged_to_guest.is_(bool(charged_to_guest)),
         )
     )
     if existing is not None:
@@ -1516,7 +1544,10 @@ def _collect_settle_dues(
     hotel_breakfast_only: bool | None = None,
 ) -> list[tuple[RoomCharge, Sale, Decimal, int]]:
     """يجمع الفواتير المستحقة للتسوية مع التحقق من نوع الإفطار عند الحاجة."""
-    from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
+    from modules.hotel.breakfast_settle import (
+        pending_mixed_breakfast_cost,
+        sale_is_hotel_breakfast,
+    )
     from modules.refunds.service import sale_outstanding_total
 
     try:
@@ -1546,16 +1577,24 @@ def _collect_settle_dues(
         if sale is None or sale.status != SaleStatus.COMPLETED:
             continue
         due = sale_outstanding_total(db, sale.id).quantize(Decimal("0.001"))
-        if due <= Decimal("0.0005"):
-            continue
         is_bf = sale_is_hotel_breakfast(db, sale)
-        if hotel_breakfast_only is True and not is_bf:
-            raise HotelError(
-                f"الفاتورة #{sale.id} ليست إفطاراً مشمولاً — "
-                "استخدم زر «تسوية» العادي لوجبات النزيل."
-            )
-        if hotel_breakfast_only is False and is_bf:
-            continue
+        mixed_bf = pending_mixed_breakfast_cost(db, sale)
+        if hotel_breakfast_only is True:
+            if is_bf:
+                if due <= Decimal("0.0005"):
+                    continue
+            elif mixed_bf > Decimal("0.0005"):
+                due = mixed_bf
+            else:
+                raise HotelError(
+                    f"الفاتورة #{sale.id} ليست إفطاراً مشمولاً — "
+                    "استخدم زر «تسوية» العادي لوجبات النزيل."
+                )
+        else:
+            if due <= Decimal("0.0005"):
+                continue
+            if hotel_breakfast_only is False and is_bf:
+                continue
         from modules.hotel.laundry_service import sale_is_hotel_laundry
 
         if sale_is_hotel_laundry(db, sale):
@@ -1808,13 +1847,25 @@ def _settle_charges_hotel_to_restaurant(
     newly_settled: list[RoomCharge] = []
     primary_from = int(xfer_rows[0].from_payment_method_id)
 
+    from modules.hotel.breakfast_settle import (
+        pending_mixed_breakfast_cost,
+        sale_is_hotel_breakfast,
+    )
+    from modules.refunds.service import sale_outstanding_total
+
     for rc, sale, due, booking_id in dues:
-        try:
-            record_sale_payment(
-                db, sale.id, clearing_pm_id, due, for_hotel_settle=True
-            )
-        except PaymentsError as exc:
-            raise HotelError(str(exc)) from exc
+        mixed_bf_only = (
+            hotel_breakfast_only is True
+            and not sale_is_hotel_breakfast(db, sale)
+            and pending_mixed_breakfast_cost(db, sale) > Decimal("0.0005")
+        )
+        if not mixed_bf_only:
+            try:
+                record_sale_payment(
+                    db, sale.id, clearing_pm_id, due, for_hotel_settle=True
+                )
+            except PaymentsError as exc:
+                raise HotelError(str(exc)) from exc
 
         _ensure_booking_service_for_settled_sale(
             db,
@@ -1825,11 +1876,14 @@ def _settle_charges_hotel_to_restaurant(
             charged_to_guest=charged_to_guest,
         )
 
-        rc.is_settled = True
-        rc.settled_at = now
-        rc.settled_by_id = user_id
-        rc.settlement_payment_method_id = primary_from
-        newly_settled.append(rc)
+        extras_left = sale_outstanding_total(db, sale.id).quantize(Decimal("0.001"))
+        mixed_left = pending_mixed_breakfast_cost(db, sale)
+        if extras_left <= Decimal("0.0005") and mixed_left <= Decimal("0.0005"):
+            rc.is_settled = True
+            rc.settled_at = now
+            rc.settled_by_id = user_id
+            rc.settlement_payment_method_id = primary_from
+            newly_settled.append(rc)
 
     db.flush()
     booking_ids = {

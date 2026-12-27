@@ -154,7 +154,7 @@
 {% if can_settle_transfer and breakfast_included_enabled and linked_booking and settle_tab == 'breakfast' and breakfast_open_count %}
 {% set ns_bf = namespace(n=0) %}
 {% for c in open_charges %}
-  {% if charge_is_breakfast.get(c.id, false) %}{% set ns_bf.n = ns_bf.n + 1 %}{% endif %}
+  {% if charge_is_breakfast.get(c.id, false) or (charge_mixed_bf.get(c.id, 0)|float > 0) %}{% set ns_bf.n = ns_bf.n + 1 %}{% endif %}
 {% endfor %}
 {% if ns_bf.n > 0 %}
 <form method="post" action="/hotel/settle/room/{{ room.id }}/pay" style="margin:0.75rem 0 0"
@@ -208,10 +208,11 @@
       </thead>
       <tbody>
         {% for c in open_charges %}
-        {% set due = charge_totals.get(c.id, c.sale.total) %}
+        {% set mixed_bf = charge_mixed_bf.get(c.id, 0) %}
         {% set paid = charge_paid.get(c.id, 0) %}
-        {% set is_bf = charge_is_breakfast.get(c.id, false) %}
-        {% if breakfast_included_enabled and ((settle_tab == 'breakfast' and not is_bf) or (settle_tab != 'breakfast' and is_bf)) %}
+        {% set is_bf = charge_is_breakfast.get(c.id, false) or (settle_tab == 'breakfast' and mixed_bf|float > 0) %}
+        {% set due = mixed_bf if (settle_tab == 'breakfast' and mixed_bf|float > 0 and not charge_is_breakfast.get(c.id, false)) else charge_totals.get(c.id, c.sale.total) %}
+        {% if breakfast_included_enabled and ((settle_tab == 'breakfast' and not is_bf) or (settle_tab != 'breakfast' and charge_is_breakfast.get(c.id, false)) or (settle_tab != 'breakfast' and due|float <= 0)) %}
         {% else %}
         <tr{% if is_bf %} style="background:#fff7ed"{% endif %}>
           {% if settle_tab != 'breakfast' %}
