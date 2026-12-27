@@ -34,8 +34,11 @@
       <strong>منتج نهائي مركّب</strong> (برجر، بيتزا): يُباع من الكاشير — أضف له تركيبة، وسيُخصم مخزون المكوّنات عند البيع.
     </p>
     <div id="sell-price-block">
-      <label for="sell_price">سعر البيع (د.ل)</label>
+      <label for="sell_price">{% if staff_consumption is defined and staff_consumption %}تكلفة الاستهلاك (د.ل){% else %}سعر البيع (د.ل){% endif %}</label>
       <input id="sell_price" name="sell_price" value="{{ product.sell_price if product and product.sell_price is not none else '' }}" />
+      {% if staff_consumption is defined and staff_consumption %}
+      <p class="muted" style="margin-top:-0.15rem;font-size:0.85rem">هذه التكلفة للتقرير المالي فقط، ولا تُضاف إلى المبلغ الذي يُحصَّل من الكاشير.</p>
+      {% endif %}
     </div>
     <label for="reference_unit_cost">سعر التكلفة المرجعي (د.ل / وحدة)</label>
     <input
@@ -139,7 +142,13 @@
     <img src="{{ product_image_url(product.image_filename) }}" alt="" style="max-width: 200px; border-radius: 8px; border: 1px solid var(--border)" />
     {% endif %}
     <label for="sku">رمز SKU (اختياري)</label>
+    {% if staff_consumption is defined and staff_consumption %}
+    <input type="hidden" name="sku" value="{{ product.sku }}" />
+    <input id="sku" value="{{ product.sku }}" readonly />
+    <input type="hidden" name="pos_only" value="on" />
+    {% else %}
     <input id="sku" name="sku" value="{{ product.sku if product and product.sku else '' }}" />
+    {% endif %}
     <label for="unit">الوحدة</label>
     <select id="unit" name="unit" required>
       {% set selected_unit = product.unit if product else 'قطعة' %}

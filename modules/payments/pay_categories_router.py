@@ -1,15 +1,15 @@
-"""إدارة بنود سندات الصرف (مصروف تشغيلي + خدمات) — للأدمن."""
+"""إدارة بنود سندات الصرف (مصروف تشغيلي + خدمات)."""
 from __future__ import annotations
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.deps import DBSession, require_login
+from app.deps import DBSession, require_any_permission
 from app.jinja_env import templates
 from modules.authz.models import User
-from modules.platform.business_domain import is_system_admin
+from modules.authz.permissions import PAYMENTS_MANAGE, PURCHASES_MANAGE
 from modules.gl.models import GlAccount
 from modules.payments.pay_categories import (
     KIND_OPERATING,
@@ -18,21 +18,14 @@ from modules.payments.pay_categories import (
     delete_pay_category,
     ensure_pay_category_gl_maps,
     load_pay_categories,
-    save_pay_categories,
     update_pay_category,
 )
 from modules.pos_shifts.expense_categories import list_expense_gl_accounts
 
 router = APIRouter(prefix="/admin/treasury-pay-categories", tags=["treasury-pay-categories"])
 
-
-def _require_admin(user: User = Depends(require_login)) -> User:
-    if not is_system_admin(user):
-        raise HTTPException(status_code=403, detail="إدارة البنود متاحة لمدير النظام فقط.")
-    return user
-
-
-_perm = _require_admin
+# أدمن النظام يملك الصلاحيات؛ أمين الخزينة/المشتريات يحتاج إضافة بنود يومياً
+_perm = require_any_permission(PAYMENTS_MANAGE, PURCHASES_MANAGE)
 
 
 def _categories_for_admin(db) -> list[dict]:
@@ -53,9 +46,14 @@ def categories_page(
     db: DBSession,
     _: User = Depends(_perm),
 ):
+    from modules.payments.pay_categories import seed_default_pay_categories
+
+    try:
+        seed_default_pay_categories(db)
+        db.commit()
+    except Exception:
+        db.rollback()
     cats = _categories_for_admin(db)
-    save_pay_categories(db, cats)
-    db.commit()
     return templates.TemplateResponse(
         "admin_treasury_pay_categories.html",
         {

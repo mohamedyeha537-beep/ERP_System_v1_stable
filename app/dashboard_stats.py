@@ -154,6 +154,7 @@ class DashboardStats:
     ar_invoice_count: int = 0
     ar_unpaid_count: int = 0
     ar_partial_count: int = 0
+    room_settlement_fallback: Decimal | None = None
 
     #: ذمم حجوزات الفندق (بعد المغادرة) — للتحصيل الكامل/الجزئي
     hotel_ar_outstanding_total: Decimal = Decimal("0")
@@ -383,9 +384,26 @@ def _recent_hotel_payments(db: Session, limit: int = 6) -> list[RecentHotelPayme
     return out
 
 
+_COLLECT_CACHE: dict[str, tuple[float, DashboardStats]] = {}
+_COLLECT_TTL_SEC = 12.0
+
+
 def collect(db: Session, domain=None) -> DashboardStats:
     """تجمع كل إحصائيات اللوحة في كائن واحد."""
+    import time
+
+    from infra.config import get_settings
     from modules.platform.business_domain import BusinessDomain, domain_label
+
+    cache_key = str(getattr(domain, "value", domain) or "all")
+    try:
+        env = (get_settings().app_env or "").strip().lower()
+    except Exception:
+        env = ""
+    if env != "test":
+        hit = _COLLECT_CACHE.get(cache_key)
+        if hit is not None and (time.monotonic() - hit[0]) < _COLLECT_TTL_SEC:
+            return hit[1]
 
     now = datetime.now(timezone.utc)
     today_s, today_e = _day_bounds(now, 0)
@@ -558,7 +576,7 @@ def collect(db: Session, domain=None) -> DashboardStats:
                     wallet_names=c.wallet_names or [],
                     wallet_ops_total=c.wallet_ops_total,
                     wallet_gl_diff=None,
-                    gl_book_balance=None,
+                    gl_book_balance=c.gl_book_balance,
                 )
             )
         stats.gl_treasury_cards = fixed_cards
@@ -583,6 +601,13 @@ def collect(db: Session, domain=None) -> DashboardStats:
     if not is_gl_enabled(db):
         stats.treasury_source = "wallets"
         stats.gl_treasury_cards = []
+
+    if domain == BusinessDomain.RESTAURANT and not any(
+        c.code == "1200" and c.gl_book_balance is not None for c in gl_cards
+    ):
+        from modules.hotel.settle_index import load_room_settlement_total
+
+        stats.room_settlement_fallback = load_room_settlement_total(db)
 
     try:
         from modules.gl.reports import build_profit_loss
@@ -643,4 +668,6 @@ def collect(db: Session, domain=None) -> DashboardStats:
     except Exception:  # noqa: BLE001
         stats.daily_burden = None
 
+    if env != "test":
+        _COLLECT_CACHE[cache_key] = (time.monotonic(), stats)
     return stats

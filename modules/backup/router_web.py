@@ -88,6 +88,7 @@ def backup_home(
     notice: str | None = Query(None),
 ):
     backups = backup_service.list_backups()
+    soft_open_preview = backup_service.preview_soft_open_day(db)
     return templates.TemplateResponse(
         "admin_backup.html",
         {
@@ -103,6 +104,8 @@ def backup_home(
             "error": error,
             "notice": notice,
             "auto": _auto_page(db, request),
+            "soft_open_preview": soft_open_preview,
+            "soft_open_confirm_phrase": backup_service.SOFT_OPEN_CONFIRM_PHRASE,
         },
     )
 
@@ -580,6 +583,64 @@ def clear_restaurant_ops_route(
             "حجوزات الفندق لم تُمسح."
         )
     )
+
+
+@router.post("/soft-open-day", response_class=HTMLResponse)
+def soft_open_day_route(
+    db: DBSession,
+    user: User = Depends(_perm),
+    confirm: str = Form(""),
+    include_settlements: str = Form("1"),
+    restore_inventory: str = Form(""),
+):
+    """افتتاح كيوم جديد: مستوى ٣ + تصفير تسوية وجبات الشقق (أداة فقط — لا تُنفَّذ تلقائياً)."""
+    phrase = backup_service.SOFT_OPEN_CONFIRM_PHRASE
+    if confirm.strip() != phrase:
+        return _backup_redirect(
+            error=f"يجب كتابة عبارة التأكيد بالضبط: {phrase}"
+        )
+    do_settlements = (include_settlements or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+        "نعم",
+    )
+    do_restore = (restore_inventory or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+        "نعم",
+    )
+    try:
+        backup_service.make_backup()
+    except Exception:
+        pass
+    counts = backup_service.soft_open_as_new_day(
+        db,
+        user_id=getattr(user, "id", None),
+        include_restaurant_ops=True,
+        include_room_settlements=do_settlements,
+        restore_settlement_inventory=do_restore,
+    )
+    notice = (
+        "تم افتتاح المطعم كيوم جديد. "
+        f"مبيعات: {counts.get('sales', 0)} — "
+        f"جلسات: {counts.get('pos_shifts', 0)} — "
+        f"مشتريات: {counts.get('purchases', 0)} — "
+        f"أرصدة صفر: {counts.get('stock_balances_zeroed', 0)}"
+    )
+    if do_settlements:
+        notice += (
+            f" — تسوية مفتوحة قبل: {counts.get('settlement_open_before', 0)}"
+            f" / ملغاة: {counts.get('settlement_voided', 0)}"
+        )
+        first_err = counts.get("settlement_first_error")
+        if first_err:
+            notice += f" — تحذير تسوية: {first_err}"
+    notice += ". حجوزات الفندق والأصناف والعملاء لم تُمسح."
+    return _backup_redirect(notice=notice)
 
 
 @router.post("/reset/factory", response_class=HTMLResponse)

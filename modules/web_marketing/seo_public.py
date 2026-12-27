@@ -147,6 +147,7 @@ def _image_urls(db: Session, base: str, today: str) -> list[tuple[str, str, str]
             select(Product).where(
                 Product.is_active.is_(True),
                 Product.show_in_shop.is_(True),
+                Product.pos_only.is_(False),
                 Product.image_filename.isnot(None),
             )
         ).all():

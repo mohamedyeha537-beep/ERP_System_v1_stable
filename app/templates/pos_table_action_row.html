@@ -1,0 +1,56 @@
+{# صف واحد: إرسال للتجهيز · نقل طاولة · قيد شقة — نص بلا التفاف #}
+{% set _can_send_kitchen = kitchen_workflow_enabled and not sale_sent_kitchen
+  and ((ctx == 'TABLE' and sale.table_id) or (ctx == 'ROOM' and session_room_id)
+       or (ctx == 'EXTERNAL' and customer and (ext_mode != 'DELIVERY' or sale.delivery_zone_id))) %}
+{% if ctx == 'TABLE' and sale.table_id %}
+<div class="pos-table-action-row" role="group" aria-label="إجراءات الطاولة">
+  {% if _can_send_kitchen %}
+  <form method="post" action="/pos/send-kitchen" id="send-kitchen-form" class="pos-table-action-cell">
+    {% include "_csrf_field.html" %}
+    <button type="submit" class="btn pos-table-action-btn pos-table-action-btn--kitchen" title="إرسال للتجهيز">
+      إرسال للتجهيز
+    </button>
+  </form>
+  {% endif %}
+
+  <div class="pos-table-action-cell">
+    <button type="button" class="btn pos-table-xfer-btn pos-table-action-btn pos-table-action-btn--xfer" id="pos-table-xfer-open"
+      data-sale-id="{{ sale.id }}" title="نقل إلى طاولة أخرى">
+      نقل لطاولة أخرى
+    </button>
+  </div>
+
+  {% if can_hotel_charge %}
+  <form method="post" action="/pos/settle-as-room" class="pos-table-action-cell">
+    {% include "_csrf_field.html" %}
+    <button type="submit" class="btn pos-table-action-btn pos-table-action-btn--room" title="تسجيل على حساب الشقة">
+      تسجيل على حساب الشقة
+    </button>
+  </form>
+  {% endif %}
+</div>
+<div id="pos-xfer-line-data" hidden>
+  {% for line in cart_lines|default([]) %}
+  {% set sent_q = line.kitchen_sent_qty if line.kitchen_sent_qty is not none else 0 %}
+  {% if sent_q|float <= 0 %}
+  <span class="pos-xfer-line-opt"
+    data-id="{{ line.id }}"
+    data-name="{{ line.product.name_ar }}"
+    data-total="{{ '%.3f'|format(line.line_total|float) }}"></span>
+  {% endif %}
+  {% endfor %}
+</div>
+<div id="pos-xfer-table-data" hidden>
+  {% for cell in table_board|default([]) %}
+  {% if not cell.is_selected %}
+  <span class="pos-xfer-table-opt"
+    data-id="{{ cell.id }}"
+    data-label="{{ cell.label }}{% if cell.show_badge %} ({{ cell.item_count }} صنف){% endif %}"
+    data-busy="{{ 1 if cell.show_badge else 0 }}"></span>
+  {% endif %}
+  {% endfor %}
+</div>
+<p class="muted pos-table-action-hint">
+  كامل الطاولة بدون كود · نقل أصناف محددة بكود مشرف فقط
+</p>
+{% endif %}

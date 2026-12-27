@@ -399,6 +399,7 @@ def _pos_treasury_debts_alert(request: Request) -> dict:
         path.startswith("/pos/treasury")
         or path.startswith("/admin/expenses")
         or path.startswith("/admin/purchases")
+        or path.startswith("/admin/suppliers")
         or path.startswith("/admin/payroll")
         or path.startswith("/admin/attendance")
         or path.startswith("/admin/advances")
@@ -716,6 +717,13 @@ def _guest_document_view_path(booking_id: int, guest_id: int) -> str:
     return guest_document_view_path(booking_id, guest_id)
 
 
+def _product_is_staff_consumption(product) -> bool:
+    from modules.catalog.staff_consumption import product_is_staff_consumption
+
+    return product_is_staff_consumption(product)
+
+
+templates.env.globals["product_is_staff_consumption"] = _product_is_staff_consumption
 templates.env.globals["product_modifiers"] = _product_modifiers
 templates.env.globals["product_image_url"] = _product_image_url
 templates.env.globals["guest_id_document_url"] = _guest_id_document_url

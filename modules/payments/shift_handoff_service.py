@@ -78,9 +78,9 @@ def ensure_main_treasury_payment_method(
         if kind == PaymentMethodKind.CASH
         else MAIN_TREASURY_BANK_PM_NAME
     )
-    row = db.execute(
-        select(PaymentMethod).where(PaymentMethod.name_ar == name)
-    ).scalar_one_or_none()
+    from modules.payments.service import payment_method_by_name
+
+    row = payment_method_by_name(db, name)
     if row is None:
         row = PaymentMethod(
             name_ar=name,
@@ -97,15 +97,23 @@ def ensure_main_treasury_payment_method(
         db.add(row)
         db.flush()
     else:
-        row.kind = kind
-        row.is_active = True
-        row.is_system = True
-        row.can_receive = False
-        row.can_pay = True
-        row.can_fund = True
-        row.show_on_dashboard = True
-        row.business_domain = PaymentMethodDomain.RESTAURANT
-        db.flush()
+        wanted = {
+            "kind": kind,
+            "is_active": True,
+            "is_system": True,
+            "can_receive": False,
+            "can_pay": True,
+            "can_fund": True,
+            "show_on_dashboard": True,
+            "business_domain": PaymentMethodDomain.RESTAURANT,
+        }
+        dirty = False
+        for field, value in wanted.items():
+            if getattr(row, field) != value:
+                setattr(row, field, value)
+                dirty = True
+        if dirty:
+            db.flush()
     return row
 
 
@@ -114,6 +122,13 @@ def ensure_main_treasury_payment_methods(db: Session) -> dict[str, PaymentMethod
         "CASH": ensure_main_treasury_payment_method(db, PaymentMethodKind.CASH),
         "BANK": ensure_main_treasury_payment_method(db, PaymentMethodKind.BANK),
     }
+
+
+def payment_method_visible_on_treasury(pm: PaymentMethod | None) -> bool:
+    """حساب يظهر في حركة الخزينة: بطاقة اللوحة أو محفظة قبض الكاشير."""
+    if pm is None:
+        return False
+    return bool(pm.show_on_dashboard or is_pos_cashier_collection_wallet(pm))
 
 
 def is_pos_cashier_collection_wallet(pm: PaymentMethod) -> bool:
@@ -170,15 +185,10 @@ def list_cashier_wallet_methods(
 
 
 def ensure_cashier_collection_wallets_on_dashboard(db: Session) -> list[PaymentMethod]:
-    """إظهار محافظ قبض الكاشير في لوحة الخزينة (لا تُخفى عند تفعيل GL)."""
+    """محافظ قبض الكاشير للوحة الخزينة — العرض لا يعتمد على كتابة GET."""
     out: list[PaymentMethod] = []
     for kind in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
-        for pm in list_cashier_wallet_methods(db, kind, only_active=True):
-            if not pm.show_on_dashboard:
-                pm.show_on_dashboard = True
-            out.append(pm)
-    if out:
-        db.flush()
+        out.extend(list_cashier_wallet_methods(db, kind, only_active=True))
     return out
 
 

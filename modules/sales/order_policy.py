@@ -38,6 +38,7 @@ KEY_UNSENT_REMINDER = "pos_unsent_reminder_sec"
 KEY_TABLE_COMPLIMENTARY_ENABLED = "pos_table_complimentary_enabled"
 KEY_TABLE_COMPLIMENTARY_PRODUCT_ID = "pos_table_complimentary_product_id"
 KEY_TABLE_COMPLIMENTARY_NAME = "pos_table_complimentary_name"
+KEY_INVOICE_MONEY_DISCOUNT_ENABLED = "pos_invoice_money_discount_enabled"
 
 DEFAULT_TABLE_COMPLIMENTARY_NAME = "ضيافة ترحيبية مجانية"
 
@@ -83,6 +84,7 @@ POLICY_DEFAULTS: dict[str, str] = {
     KEY_TABLE_COMPLIMENTARY_ENABLED: "1",
     KEY_TABLE_COMPLIMENTARY_PRODUCT_ID: "0",
     KEY_TABLE_COMPLIMENTARY_NAME: DEFAULT_TABLE_COMPLIMENTARY_NAME,
+    KEY_INVOICE_MONEY_DISCOUNT_ENABLED: "1",
 }
 
 
@@ -110,6 +112,7 @@ class OrderPolicy:
     table_complimentary_enabled: bool = True
     table_complimentary_product_id: int | None = None
     table_complimentary_name: str = DEFAULT_TABLE_COMPLIMENTARY_NAME
+    invoice_money_discount_enabled: bool = True
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -194,6 +197,9 @@ def load_order_policy(db: Session) -> OrderPolicy:
             )
             or DEFAULT_TABLE_COMPLIMENTARY_NAME
         ).strip()[:120],
+        invoice_money_discount_enabled=get_bool(
+            db, KEY_INVOICE_MONEY_DISCOUNT_ENABLED, True
+        ),
     )
 
 
@@ -273,6 +279,11 @@ def save_order_policy(db: Session, policy: OrderPolicy) -> None:
         db,
         KEY_TABLE_COMPLIMENTARY_NAME,
         (policy.table_complimentary_name or DEFAULT_TABLE_COMPLIMENTARY_NAME).strip()[:120],
+    )
+    set_setting(
+        db,
+        KEY_INVOICE_MONEY_DISCOUNT_ENABLED,
+        "1" if policy.invoice_money_discount_enabled else "0",
     )
 
 
@@ -451,4 +462,29 @@ def policy_from_form(form: dict) -> OrderPolicy:
             str(form.get("table_complimentary_name") or DEFAULT_TABLE_COMPLIMENTARY_NAME)
             .strip()[:120]
         ),
+        invoice_money_discount_enabled=_on("invoice_money_discount_enabled"),
     )
+
+
+def invoice_money_discount_enabled(db: Session | None) -> bool:
+    return get_bool(db, KEY_INVOICE_MONEY_DISCOUNT_ENABLED, True)
+
+
+def user_can_see_invoice_money_discount(user, db: Session | None) -> bool:
+    """خصم المشرف يظهر للكاشير ومحرّر الفاتورة وأدمن النظام بعد تفعيل الإعداد."""
+    from modules.authz.permissions import SALES_CREATE, SALES_EDIT_INVOICE
+    from modules.authz.service import user_has_permission
+    from modules.platform.business_domain import is_system_admin
+
+    if user is None or not invoice_money_discount_enabled(db):
+        return False
+    if is_system_admin(user):
+        return True
+    return user_has_permission(user, SALES_CREATE) or user_has_permission(
+        user, SALES_EDIT_INVOICE
+    )
+
+
+def user_can_apply_invoice_money_discount(user, db: Session | None) -> bool:
+    """من يرى الزر يمكنه طلب التطبيق؛ التنفيذ نفسه يطلب رمز/كود التفويض."""
+    return user_can_see_invoice_money_discount(user, db)

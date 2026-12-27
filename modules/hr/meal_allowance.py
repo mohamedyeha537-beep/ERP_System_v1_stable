@@ -139,34 +139,44 @@ def checkout_employee_options(
     return out
 
 
-def consume_wallet_for_sale(
+def _ensure_period_wallet(db: Session, employee_id: int) -> EmployeeMealWallet:
+    """محفظة الشهر الحالي — تُنشأ برصيد 0 إن لزم لوسم وجبة شخصية."""
+    period = current_period_label()
+    wallet = get_employee_wallet(db, employee_id, period)
+    if wallet is not None:
+        return wallet
+    return ensure_meal_wallet(
+        db,
+        employee_id=employee_id,
+        period_label=period,
+        allowance_amount=Decimal("0"),
+        is_active=True,
+    )
+
+
+def record_employee_meal_for_sale(
     db: Session,
     *,
     employee_id: int,
     sale_id: int,
     sale_total: Decimal,
-    requested_cover: Decimal,
+    covered_amount: Decimal,
+    personal_amount: Decimal,
     created_by_id: int | None,
-) -> tuple[EmployeeMealRedemption | None, Decimal, Decimal]:
-    """Returns (redemption, covered_amount, personal_amount)."""
+    note: str = "",
+) -> EmployeeMealRedemption:
+    """يسجّل وجبة موظف على الفاتورة (حتى لو التغطية 0 = دفع شخصي كامل)."""
     total = Decimal(str(sale_total or 0)).quantize(Decimal("0.001"))
-    if total <= 0:
-        return None, Decimal("0"), Decimal("0")
-    wallet = get_employee_wallet(db, employee_id)
-    if wallet is None:
-        raise EmployeeMealError("لا يوجد رصيد وجبات نشط لهذا الموظف في الشهر الحالي.")
-    available = wallet_balance(db, wallet)
-    cover = min(total, available, Decimal(str(requested_cover or total))).quantize(Decimal("0.001"))
-    if cover < 0:
-        cover = Decimal("0")
-    personal = (total - cover).quantize(Decimal("0.001"))
-    if cover <= 0:
-        return None, Decimal("0"), personal
+    cover = max(Decimal(str(covered_amount or 0)), Decimal("0")).quantize(Decimal("0.001"))
+    personal = max(Decimal(str(personal_amount or 0)), Decimal("0")).quantize(Decimal("0.001"))
+    if total < 0:
+        total = Decimal("0")
     existing = db.scalar(
         select(EmployeeMealRedemption).where(EmployeeMealRedemption.sale_id == sale_id)
     )
     if existing is not None:
         raise EmployeeMealError("تم تسجيل وجبة موظف لهذه الفاتورة مسبقاً.")
+    wallet = _ensure_period_wallet(db, employee_id)
     row = EmployeeMealRedemption(
         wallet_id=wallet.id,
         employee_id=employee_id,
@@ -175,11 +185,193 @@ def consume_wallet_for_sale(
         covered_amount=cover,
         personal_amount=personal,
         created_by_id=created_by_id,
-        note=f"استهلاك وجبة من رصيد {wallet.period_label}",
+        note=(note or "").strip()
+        or (
+            f"استهلاك وجبة من رصيد {wallet.period_label}"
+            if cover > 0
+            else f"وجبة موظف — دفع شخصي ({wallet.period_label})"
+        ),
     )
     db.add(row)
     db.flush()
+    return row
+
+
+def consume_wallet_for_sale(
+    db: Session,
+    *,
+    employee_id: int,
+    sale_id: int,
+    sale_total: Decimal,
+    requested_cover: Decimal,
+    created_by_id: int | None,
+) -> tuple[EmployeeMealRedemption, Decimal, Decimal]:
+    """Returns (redemption, covered_amount, personal_amount). دائماً يسجّل الاستهلاك."""
+    total = Decimal(str(sale_total or 0)).quantize(Decimal("0.001"))
+    if total < 0:
+        total = Decimal("0")
+    wallet = get_employee_wallet(db, employee_id)
+    if wallet is None:
+        raise EmployeeMealError("لا يوجد رصيد وجبات نشط لهذا الموظف في الشهر الحالي.")
+    available = wallet_balance(db, wallet)
+    cover = min(total, available, Decimal(str(requested_cover or total))).quantize(
+        Decimal("0.001")
+    )
+    if cover < 0:
+        cover = Decimal("0")
+    personal = (total - cover).quantize(Decimal("0.001"))
+    row = record_employee_meal_for_sale(
+        db,
+        employee_id=employee_id,
+        sale_id=sale_id,
+        sale_total=total,
+        covered_amount=cover,
+        personal_amount=personal,
+        created_by_id=created_by_id,
+        note=f"استهلاك وجبة من رصيد {wallet.period_label}",
+    )
     return row, cover, personal
+
+
+def reverse_employee_meal_for_sale(db: Session, sale_id: int) -> bool:
+    """يعكس استهلاك المحفظة ومصروف الاستحقاق المرتبط بالفاتورة."""
+    row = db.scalar(
+        select(EmployeeMealRedemption).where(EmployeeMealRedemption.sale_id == int(sale_id))
+    )
+    if row is None:
+        return False
+    covered = Decimal(str(row.covered_amount or 0)).quantize(Decimal("0.001"))
+    from modules.payments.models import Purchase, PurchaseKind
+
+    ref = employee_meal_expense_ref(int(sale_id))
+    expense = db.scalar(
+        select(Purchase).where(
+            Purchase.kind == PurchaseKind.EXPENSE,
+            Purchase.supplier_invoice_ref == ref,
+        )
+    )
+    if expense is not None:
+        db.delete(expense)
+    db.delete(row)
+    db.flush()
+    # إن بقي مصروف بقيمة مغطاة بعد حذف صف الاستهلاك — لا شيء؛ الحذف كافٍ
+    _ = covered
+    return True
+
+
+def adjust_employee_meal_for_refund(
+    db: Session, sale_id: int, *, refund_total: Decimal
+) -> bool:
+    """يخفض تسجيل الوجبة بنسبة المرتجع؛ يعكس بالكامل إذا صافي الفاتورة صفر."""
+    row = db.scalar(
+        select(EmployeeMealRedemption).where(EmployeeMealRedemption.sale_id == int(sale_id))
+    )
+    if row is None:
+        return False
+    refund = max(Decimal(str(refund_total or 0)), Decimal("0")).quantize(Decimal("0.001"))
+    if refund <= 0:
+        return False
+    sale_total = Decimal(str(row.sale_total or 0)).quantize(Decimal("0.001"))
+    new_total = (sale_total - refund).quantize(Decimal("0.001"))
+    if new_total <= 0:
+        return reverse_employee_meal_for_sale(db, sale_id)
+
+    covered = Decimal(str(row.covered_amount or 0)).quantize(Decimal("0.001"))
+    personal = Decimal(str(row.personal_amount or 0)).quantize(Decimal("0.001"))
+    reduce_cover = min(covered, refund)
+    covered = (covered - reduce_cover).quantize(Decimal("0.001"))
+    rem = (refund - reduce_cover).quantize(Decimal("0.001"))
+    personal = max(personal - rem, Decimal("0")).quantize(Decimal("0.001"))
+    row.sale_total = new_total
+    row.covered_amount = covered
+    row.personal_amount = personal
+    db.flush()
+
+    from modules.hr.models import Employee
+
+    emp = db.get(Employee, int(row.employee_id))
+    if emp is not None:
+        if covered > 0:
+            ensure_employee_meal_expense_for_sale(
+                db,
+                employee=emp,
+                sale_id=int(sale_id),
+                covered_amount=covered,
+                user_id=row.created_by_id,
+            )
+        else:
+            from modules.payments.models import Purchase, PurchaseKind
+
+            ref = employee_meal_expense_ref(int(sale_id))
+            expense = db.scalar(
+                select(Purchase).where(
+                    Purchase.kind == PurchaseKind.EXPENSE,
+                    Purchase.supplier_invoice_ref == ref,
+                )
+            )
+            if expense is not None:
+                db.delete(expense)
+                db.flush()
+    return True
+
+
+@dataclass(frozen=True)
+class EmployeeMealPeriodReport:
+    period_label: str
+    employee_id: int | None
+    wallet_allowance_total: Decimal
+    wallet_spent_total: Decimal
+    covered_total: Decimal
+    personal_total: Decimal
+    sale_count: int
+    redemptions: list[EmployeeMealRedemption]
+
+
+def period_meal_report(
+    db: Session,
+    *,
+    period_label: str | None = None,
+    employee_id: int | None = None,
+) -> EmployeeMealPeriodReport:
+    period = (period_label or "").strip() or current_period_label()
+    wallets_q = select(EmployeeMealWallet).where(
+        EmployeeMealWallet.period_label == period
+    )
+    if employee_id is not None:
+        wallets_q = wallets_q.where(EmployeeMealWallet.employee_id == int(employee_id))
+    wallets = list(db.scalars(wallets_q).all())
+    allowance_total = sum(
+        (Decimal(str(w.allowance_amount or 0)) for w in wallets), Decimal("0")
+    ).quantize(Decimal("0.001"))
+    spent_total = sum(
+        (wallet_spent(db, w.id) for w in wallets), Decimal("0")
+    ).quantize(Decimal("0.001"))
+
+    red_q = (
+        select(EmployeeMealRedemption)
+        .join(EmployeeMealWallet, EmployeeMealRedemption.wallet_id == EmployeeMealWallet.id)
+        .where(EmployeeMealWallet.period_label == period)
+        .order_by(EmployeeMealRedemption.id.desc())
+    )
+    if employee_id is not None:
+        red_q = red_q.where(EmployeeMealRedemption.employee_id == int(employee_id))
+    redemptions = list(db.scalars(red_q).all())
+    covered = sum(
+        (Decimal(str(r.covered_amount or 0)) for r in redemptions), Decimal("0")
+    ).quantize(Decimal("0.001"))
+    personal = sum(
+        (Decimal(str(r.personal_amount or 0)) for r in redemptions), Decimal("0")
+    ).quantize(Decimal("0.001"))
+    return EmployeeMealPeriodReport(
+        period_label=period,
+        employee_id=employee_id,
+        wallet_allowance_total=allowance_total,
+        wallet_spent_total=spent_total,
+        covered_total=covered,
+        personal_total=personal,
+        sale_count=len(redemptions),
+        redemptions=redemptions,
+    )
 
 
 def ensure_staff_meal_payment_method(db: Session):

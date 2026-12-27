@@ -1,0 +1,279 @@
+{% extends "base.html" %}
+{% from "_reports_macros.html" import reports_nav, period_filter, export_button, report_export_format_help, pdf_export_button with context %}
+{% block title %}مبيعات الوجبات واستهلاك المخزون{% endblock %}
+{% block body %}
+<h1>مبيعات الوجبات واستهلاك المخزون</h1>
+{{ reports_nav('meal_consumption') }}
+{% set extra = ('&category_id=' ~ category_id) if category_id else '' %}
+{% set extra = extra ~ (('&product_id=' ~ product_id) if product_id else '') %}
+{% set extra = extra ~ (('&q=' ~ q) if q else '') %}
+{{ period_filter('/reports/meal-consumption', period, period_labels, start, end, start_str, end_str, extra_params=extra, keep_fields=[('category_id', category_id), ('product_id', product_id), ('q', q)]) }}
+
+<div class="card no-print">
+  <form method="get" action="/reports/meal-consumption" class="row" style="gap:0.6rem;align-items:flex-end;flex-wrap:wrap;margin:0">
+    <input type="hidden" name="period" value="{{ period }}" />
+    {% if period == 'custom' %}
+    <input type="hidden" name="start" value="{{ start_str }}" />
+    <input type="hidden" name="end" value="{{ end_str }}" />
+    {% endif %}
+    <div>
+      <label class="muted" for="category_id" style="font-size:0.8rem">قسم الوجبات</label>
+      <select id="category_id" name="category_id">
+        <option value="">كل الأقسام</option>
+        {% for cid, label in categories %}
+        <option value="{{ cid }}" {% if category_id == cid %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="muted" for="q" style="font-size:0.8rem">بحث عن وجبة</label>
+      <input id="q" name="q" type="search" value="{{ q or '' }}" placeholder="اسم الوجبة" autocomplete="off" />
+    </div>
+    <div>
+      <label class="muted" for="product_id" style="font-size:0.8rem">وجبة محددة (اختياري)</label>
+      <select id="product_id" name="product_id">
+        <option value="">كل وجبات القسم</option>
+        {% for meal in meal_options %}
+        <option value="{{ meal.id }}" {% if product_id == meal.id %}selected{% endif %}>{{ meal.name_ar }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-primary" type="submit">عرض التقرير</button>
+  </form>
+  <p class="muted" style="margin:0.6rem 0 0;font-size:0.85rem;line-height:1.6">
+    ابحث باسم الوجبة أو اخترها من القائمة، ثم حدّد الفترة. البحث يعرض مرات البيع واستهلاك المكوّنات،
+    ويفتح تفاصيل فواتير البيع ومشتريات مكوّنات تلك الوجبة داخل الفترة.
+    مقارنة الهدر تعتمد على وصفات البيع مقابل حركات المخزون.
+    إن دخل المكوّن في أكثر من وجبة، مشتريات الفترة تخص المكوّن نفسه وليست حصة وجبة واحدة فقط.
+  </p>
+</div>
+
+{% set export_qs = 'period=' ~ period ~ '&start=' ~ start_str ~ '&end=' ~ end_str %}
+{% if category_id %}{% set export_qs = export_qs ~ '&category_id=' ~ category_id %}{% endif %}
+{% if product_id %}{% set export_qs = export_qs ~ '&product_id=' ~ product_id %}{% endif %}
+{% if q %}{% set export_qs = export_qs ~ '&q=' ~ q %}{% endif %}
+{{ report_export_format_help() }}
+<div class="export-bar">
+  <span class="label">Excel (.xlsx):</span>
+  <a class="btn export-btn" href="/reports/export/meal-consumption.xlsx?{{ export_qs }}">⬇ تقرير الوجبات والاستهلاك</a>
+  <span class="label no-print" style="margin-inline-start:0.75rem">PDF:</span>
+  {{ pdf_export_button() }}
+</div>
+
+{% if report.warnings %}
+<div class="alert" style="margin-bottom:0.75rem">
+  {% for w in report.warnings %}<div>{{ w }}</div>{% endfor %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h2 style="margin-top:0">ملخص المبيعات{% if category_label %} — {{ category_label }}{% endif %}</h2>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="label">فواتير فيها هذه الوجبات</div><div class="value">{{ report.invoice_count }}</div></div>
+    <div class="stat-card"><div class="label">صافي الكمية</div><div class="value">{{ pos_qty(report.meal_qty_total) }}</div></div>
+    <div class="stat-card good"><div class="label">صافي الإيراد</div><div class="value">{{ report.meal_revenue_total }} د.ل</div></div>
+    <div class="stat-card {% if report.flagged_count %}warn{% endif %}"><div class="label">مكوّنات عليها ملاحظة</div><div class="value">{{ report.flagged_count }}</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">الوجبات المباعة</h2>
+  {% if report.meals %}
+  <table>
+    <thead>
+      <tr>
+        <th>الوجبة</th>
+        <th>القسم</th>
+        <th>مرات البيع</th>
+        <th>الكمية</th>
+        <th>مرتجع</th>
+        <th>الصافي</th>
+        <th>الإيراد</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in report.meals %}
+      <tr>
+        <td>
+          <a href="/reports/meal-consumption?period={{ period }}&start={{ start_str }}&end={{ end_str }}{% if category_id %}&category_id={{ category_id }}{% endif %}&product_id={{ row.product_id }}">{{ row.name }}</a>
+        </td>
+        <td>{{ row.category_name }}</td>
+        <td>{{ row.times_sold }}</td>
+        <td>{{ pos_qty(row.qty_sold) }}</td>
+        <td>{{ pos_qty(row.qty_returned) }}</td>
+        <td>{{ pos_qty(row.qty_net) }}</td>
+        <td>{{ row.revenue_net }} د.ل</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا مبيعات وجبات في هذه الفترة ضمن الفلتر.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">استهلاك المخزون ومقارنة الهدر</h2>
+  <p class="muted" style="margin-top:0;font-size:0.85rem;line-height:1.6">
+    الاستهلاك النظري = كمية الوجبات الصافية × الوصفة.
+    المتبقي = رصيد نهاية الفترة (يُعاد بناؤه من الحركات إن كانت الفترة تاريخية).
+    <strong>خلل استهلاك</strong> يعني أن السحب الفعلي عند البيع لا يطابق الوصفة لكل المبيعات، أو أن الرصيد لا يتسق مع الاستهلاك المتوقع.
+    الهالك المسجّل يظهر حتى لو كانت الوصفة متسقة.
+  </p>
+  {% if report.ingredients %}
+  <div style="overflow-x:auto">
+  <table>
+    <thead>
+      <tr>
+        <th>المكوّن</th>
+        <th>استهلاك المختار</th>
+        <th>استهلاك كل البيع</th>
+        <th>مشتريات</th>
+        <th>سحب البيع</th>
+        <th>مرتجع</th>
+        <th>هالك</th>
+        <th>تسوية</th>
+        <th>افتتاحي</th>
+        <th>المتبقي</th>
+        <th>فرق الوصفة</th>
+        <th>الحالة</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in report.ingredients %}
+      <tr {% if row.status != 'متسق' %}style="background:#fff7ed"{% endif %}>
+        <td>{{ row.name }} <span class="muted">{{ row.unit }}</span></td>
+        <td>{{ pos_qty(row.theoretical_selected) }}</td>
+        <td>{{ pos_qty(row.theoretical_all) }}</td>
+        <td>{{ pos_qty(row.purchased) }}</td>
+        <td>{{ pos_qty(row.sale_withdrawn) }}</td>
+        <td>{{ pos_qty(row.sale_returned) }}</td>
+        <td>{{ pos_qty(row.waste) }}{% if row.shortage %} / نقص {{ pos_qty(row.shortage) }}{% endif %}</td>
+        <td>{{ pos_qty(row.adjustment) }}</td>
+        <td>{{ pos_qty(row.opening) }}</td>
+        <td>{{ pos_qty(row.remaining) }}</td>
+        <td>{{ pos_qty(row.recipe_gap) }}</td>
+        <td>{{ row.status }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">لا استهلاك مخزون محسوب لهذه الوجبات في الفترة.</p>
+  {% endif %}
+</div>
+
+{% if trace %}
+<div class="card">
+  <h2 style="margin-top:0">تفاصيل الوجبة — {{ trace.meal_name }}</h2>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="label">مرات البيع</div><div class="value">{{ trace.times_sold }}</div></div>
+    <div class="stat-card"><div class="label">صافي الكمية</div><div class="value">{{ pos_qty(trace.qty_net) }}</div></div>
+    <div class="stat-card good"><div class="label">صافي الإيراد</div><div class="value">{{ trace.revenue_net }} د.ل</div></div>
+    <div class="stat-card"><div class="label">مرتجع</div><div class="value">{{ pos_qty(trace.qty_returned) }}</div></div>
+  </div>
+  {% if trace.warnings %}
+  <div class="alert" style="margin-top:0.75rem">
+    {% for w in trace.warnings %}<div>{{ w }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  <h3>مكوّنات الوصفة</h3>
+  {% if trace.recipe %}
+  <table>
+    <thead>
+      <tr>
+        <th>المكوّن</th>
+        <th>لكل وجبة</th>
+        <th>مستهلك حسب البيع الصافي</th>
+        <th>مشتريات الفترة</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in trace.recipe %}
+      <tr>
+        <td>{{ row.name }} <span class="muted">{{ row.unit }}</span></td>
+        <td>{{ pos_qty(row.qty_per_meal) }}</td>
+        <td>{{ pos_qty(row.qty_consumed) }}</td>
+        <td>{{ pos_qty(row.qty_purchased) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted" style="font-size:0.82rem">مشتريات الفترة هي كل ما دخل المخزن من هذا المكوّن، وقد يُستخدم في وجبات أخرى أيضاً.</p>
+  {% else %}
+  <p class="muted">لا وصفة مسجّلة لهذه الوجبة.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">تفاصيل المبيعات</h2>
+  {% if trace.sales %}
+  <table>
+    <thead>
+      <tr>
+        <th>الفاتورة</th>
+        <th>الوقت</th>
+        <th>الكمية</th>
+        <th>مرتجع</th>
+        <th>القيمة</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in trace.sales %}
+      <tr>
+        <td><a href="/pos/receipt/{{ row.sale_id }}">#{{ row.sale_id }}</a></td>
+        <td>{{ pos_format_dt(row.sold_at) }}</td>
+        <td>{{ pos_qty(row.quantity) }}</td>
+        <td>{{ pos_qty(row.returned_qty) }}</td>
+        <td>{{ row.line_total }} د.ل</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا مبيعات لهذه الوجبة في الفترة.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">تفاصيل مشتريات المكوّنات</h2>
+  {% if trace.purchases %}
+  <table>
+    <thead>
+      <tr>
+        <th>التاريخ</th>
+        <th>المكوّن</th>
+        <th>الكمية</th>
+        <th>القيمة</th>
+        <th>المورّد</th>
+        <th>المرجع</th>
+        <th>المصدر</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in trace.purchases %}
+      <tr>
+        <td>{{ pos_format_dt(row.purchased_at) }}</td>
+        <td>{{ row.product_name }} <span class="muted">{{ row.unit }}</span></td>
+        <td>{{ pos_qty(row.quantity) }}</td>
+        <td>{% if row.line_total is not none %}{{ row.line_total }} د.ل{% else %}—{% endif %}</td>
+        <td>{{ row.supplier }}</td>
+        <td>
+          {% if row.purchase_id %}
+          <a href="/admin/purchases/{{ row.purchase_id }}">{{ row.reference }}</a>
+          {% else %}
+          {{ row.reference }}
+          {% endif %}
+        </td>
+        <td>{{ row.source }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا مشتريات لمكوّنات هذه الوجبة في الفترة.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

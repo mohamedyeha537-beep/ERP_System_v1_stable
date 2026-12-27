@@ -56,7 +56,7 @@
       </div>
       <div class="pos-card-body">
         <div class="pos-card-name">{{ p.name_ar }}</div>
-        <div class="pos-card-price">{% if p.sell_price is not none %}{{ pos_money(p.sell_price) }} <span class="money-currency">د.ل</span>{% else %}<span class="muted">—</span>{% endif %}</div>
+        <div class="pos-card-price">{% if product_is_staff_consumption(p) %}<span class="muted">استهلاك</span>{% elif p.sell_price is not none %}{{ pos_money(p.sell_price) }} <span class="money-currency">د.ل</span>{% else %}<span class="muted">—</span>{% endif %}</div>
       </div>
       <button type="button" class="pos-card-btn pos-card-btn--add"
         aria-label="إضافة {{ p.name_ar|e }}"

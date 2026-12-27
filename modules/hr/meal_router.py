@@ -16,8 +16,9 @@ from modules.hr.meal_allowance import (
     current_period_label,
     ensure_meal_wallet,
     parse_money,
+    period_meal_report,
 )
-from modules.hr.models import EmployeeMealRedemption
+from modules.hr.models import Employee, EmployeeMealRedemption, EmployeeStatus
 
 router = APIRouter(prefix="/admin/employee-meals", tags=["hr-meals"])
 _view_perm = require_permission(HR_VIEW)
@@ -30,11 +31,28 @@ def employee_meals_page(
     db: DBSession,
     _: User = Depends(_view_perm),
     period: str = Query(""),
+    employee_id: str = Query(""),
+    tab: str = Query(""),
     saved: str = Query(""),
     error: str = Query(""),
 ):
     period_label = (period or "").strip() or current_period_label()
+    emp_filter: int | None = None
+    if (employee_id or "").strip().isdigit():
+        emp_filter = int(employee_id.strip())
+    active_tab = (tab or "").strip().lower() or "wallets"
+    if active_tab not in ("wallets", "report"):
+        active_tab = "wallets"
+
     options = checkout_employee_options(db, period_label)
+    report = period_meal_report(db, period_label=period_label, employee_id=emp_filter)
+    employees = list(
+        db.scalars(
+            select(Employee)
+            .where(Employee.status == EmployeeStatus.ACTIVE)
+            .order_by(Employee.full_name_ar)
+        ).all()
+    )
     recent = list(
         db.scalars(
             select(EmployeeMealRedemption)
@@ -49,6 +67,10 @@ def employee_meals_page(
             "period_label": period_label,
             "options": options,
             "recent": recent,
+            "report": report,
+            "employees": employees,
+            "employee_id": emp_filter,
+            "active_tab": active_tab,
             "saved": saved,
             "error": error,
         },

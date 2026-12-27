@@ -309,10 +309,50 @@ def route_delete(route_id: int, db: DBSession, _: User = Depends(_perm)):
     return RedirectResponse("/admin/notifications/routes?saved=1", status_code=302)
 
 
+def _templates_filter_params(request: Request) -> dict[str, str]:
+    section = (request.query_params.get("section") or "all").strip().lower() or "all"
+    recipient = (request.query_params.get("recipient") or "all").strip().lower() or "all"
+    active = (request.query_params.get("active") or "all").strip().lower() or "all"
+    q = (request.query_params.get("q") or "").strip()
+    return {
+        "section": section,
+        "recipient": recipient,
+        "active": active,
+        "q": q,
+    }
+
+
+def _templates_list_qs(request: Request, **overrides: str) -> str:
+    from urllib.parse import urlencode
+
+    params = _templates_filter_params(request)
+    params.update({k: str(v) for k, v in overrides.items() if v is not None})
+    keep = {
+        k: v
+        for k, v in params.items()
+        if v and not (k in ("section", "recipient", "active") and v == "all") and not (k == "q" and not v)
+    }
+    return ("?" + urlencode(keep)) if keep else ""
+
+
 @router.get("/templates", response_class=HTMLResponse)
 def templates_list(request: Request, db: DBSession, _: User = Depends(_perm)):
+    from modules.notifications.events import (
+        TEMPLATE_SECTIONS,
+        event_matches_section,
+        event_section,
+        section_label,
+    )
+
     ensure_notification_defaults(db)
     db.commit()
+    filters = _templates_filter_params(request)
+    section = filters["section"]
+    recipient = filters["recipient"]
+    active = filters["active"]
+    q = filters["q"]
+    q_l = q.casefold()
+
     rows = list(
         db.scalars(
             select(NotificationTemplate).order_by(
@@ -320,12 +360,79 @@ def templates_list(request: Request, db: DBSession, _: User = Depends(_perm)):
             )
         ).all()
     )
+    section_counts: dict[str, int] = {code: 0 for code, _ in TEMPLATE_SECTIONS}
+    section_counts["all"] = len(rows)
+    for row in rows:
+        sec = event_section(row.event_key)
+        section_counts[sec] = section_counts.get(sec, 0) + 1
+
+    section_labels = {code: label for code, label in TEMPLATE_SECTIONS}
+    filtered = []
+    for row in rows:
+        row_sec = event_section(row.event_key)
+        if not event_matches_section(row.event_key, section):
+            continue
+        if recipient != "all" and (row.recipient_type or "").strip().lower() != recipient:
+            continue
+        if active == "1" and not row.is_active:
+            continue
+        if active == "0" and row.is_active:
+            continue
+        if q_l:
+            blob = " ".join(
+                [
+                    str(row.name or ""),
+                    str(row.event_key or ""),
+                    str(row.recipient_type or ""),
+                    str(row.message_type or ""),
+                    str(row.body_template or ""),
+                ]
+            ).casefold()
+            if q_l not in blob:
+                continue
+        filtered.append(
+            {
+                "row": row,
+                "section": row_sec,
+                "section_label": section_labels.get(row_sec, row_sec),
+            }
+        )
+
+    event_labels = {k: label for k, label in ALL_EVENT_KEYS}
+    form_events = [
+        (k, label)
+        for k, label in ALL_EVENT_KEYS
+        if event_matches_section(k, section)
+    ]
+    if not form_events:
+        form_events = list(ALL_EVENT_KEYS)
+
+    recipients = sorted(
+        {
+            (r.recipient_type or "").strip()
+            for r in rows
+            if (r.recipient_type or "").strip()
+        }
+    )
+
     return templates.TemplateResponse(
         "admin_notifications_templates.html",
         {
             "request": request,
-            "templates": rows,
-            "events": ALL_EVENT_KEYS,
+            "templates": filtered,
+            "templates_total": len(rows),
+            "templates_shown": len(filtered),
+            "events": form_events,
+            "event_labels": event_labels,
+            "sections": TEMPLATE_SECTIONS,
+            "section_counts": section_counts,
+            "section": section,
+            "section_label": section_label(section),
+            "recipient": recipient,
+            "active_filter": active,
+            "search_q": q,
+            "recipients": recipients,
+            "filter_qs": _templates_list_qs(request),
             "saved": request.query_params.get("saved"),
             "err": request.query_params.get("err"),
             "imported": request.query_params.get("imported"),
@@ -411,6 +518,8 @@ def delivery_settings_page(request: Request, db: DBSession, _: User = Depends(_p
         "messaging_admin_phone",
         "shop_online_staff_phone",
         "kitchen_delay_whatsapp_phone",
+        "kitchen_delay_alerts_enabled",
+        "kitchen_delay_repeat_minutes",
         "hotel_online_staff_phone",
         "hotel_laundry_phone",
         "messaging_test_phone",
@@ -423,6 +532,10 @@ def delivery_settings_page(request: Request, db: DBSession, _: User = Depends(_p
         "messaging_telegram_bot_token",
         "messaging_inbound_secret",
     )}
+    if not (s.get("kitchen_delay_alerts_enabled") or "").strip():
+        s["kitchen_delay_alerts_enabled"] = "0"
+    if not (s.get("kitchen_delay_repeat_minutes") or "").strip():
+        s["kitchen_delay_repeat_minutes"] = "10"
     pending = pending_outbox_count(db)
     return templates.TemplateResponse(
         "admin_notifications_delivery.html",
@@ -471,6 +584,8 @@ def delivery_settings_save(
     messaging_admin_phone: str = Form(""),
     shop_online_staff_phone: str = Form(""),
     kitchen_delay_whatsapp_phone: str = Form(""),
+    kitchen_delay_alerts_enabled: str = Form(""),
+    kitchen_delay_repeat_minutes: str = Form("10"),
     hotel_online_staff_phone: str = Form(""),
     hotel_laundry_phone: str = Form(""),
     messaging_test_phone: str = Form(""),
@@ -549,6 +664,17 @@ def delivery_settings_save(
         "kitchen_delay_whatsapp_phone",
         kitchen_delay_whatsapp_phone.strip()[:80],
     )
+    set_setting(
+        db,
+        "kitchen_delay_alerts_enabled",
+        "1" if kitchen_delay_alerts_enabled == "on" else "0",
+    )
+    try:
+        _kd_rep = int((kitchen_delay_repeat_minutes or "10").strip() or "10")
+    except ValueError:
+        _kd_rep = 10
+    _kd_rep = max(1, min(240, _kd_rep))
+    set_setting(db, "kitchen_delay_repeat_minutes", str(_kd_rep))
     set_setting(db, "hotel_online_staff_phone", hotel_online_staff_phone.strip()[:40])
     set_setting(db, "hotel_laundry_phone", hotel_laundry_phone.strip()[:40])
     set_setting(db, "messaging_test_phone", messaging_test_phone.strip())
@@ -670,16 +796,38 @@ def template_save(
     row.is_active = is_active == "on"
     row.channel = "whatsapp"
     db.commit()
-    return RedirectResponse("/admin/notifications/templates?saved=1", status_code=302)
+    from modules.notifications.events import event_section as _event_section
+
+    return RedirectResponse(
+        "/admin/notifications/templates"
+        + _templates_list_qs(request, section=_event_section(event_key), saved="1"),
+        status_code=302,
+    )
 
 
 @router.post("/templates/toggle/{template_id}", response_class=HTMLResponse)
-def template_toggle(template_id: int, db: DBSession, _: User = Depends(_perm)):
+async def template_toggle(
+    request: Request,
+    template_id: int,
+    db: DBSession,
+    _: User = Depends(_perm),
+):
     row = db.get(NotificationTemplate, template_id)
     if row is not None:
         row.is_active = not row.is_active
         db.commit()
-    return RedirectResponse("/admin/notifications/templates", status_code=302)
+    form = await request.form()
+    # احتفظ بفلاتر القائمة إن وُجدت في النموذج أو الاستعلام
+    overrides = {
+        "section": str(form.get("section") or request.query_params.get("section") or "all"),
+        "recipient": str(form.get("recipient") or request.query_params.get("recipient") or "all"),
+        "active": str(form.get("active") or request.query_params.get("active") or "all"),
+        "q": str(form.get("q") or request.query_params.get("q") or ""),
+    }
+    return RedirectResponse(
+        f"/admin/notifications/templates{_templates_list_qs(request, **overrides)}",
+        status_code=302,
+    )
 
 
 @router.get("/rules", response_class=HTMLResponse)
@@ -792,14 +940,22 @@ def test_emit(
     phone: str = Form(""),
 ):
     ensure_notification_defaults(db)
+    from modules.notifications.restaurant_welcome import (
+        browse_menu_url_for_messages,
+        restaurant_contact_whatsapp_display,
+    )
+
+    test_phone = phone.strip() or get_setting(db, "messaging_test_phone", "")
     payload = {
         "customer_name": "اختبار",
-        "phone": phone.strip() or get_setting(db, "messaging_test_phone", ""),
+        "phone": test_phone,
         "order_id": "9999",
         "sale_id": "9999",
         "total": "25.000",
         "points": "10",
         "balance": "100",
+        "menu_url": browse_menu_url_for_messages(db),
+        "contact_whatsapp": restaurant_contact_whatsapp_display(db),
         "product_name": "صنف تجريبي",
         "balance_qty": "2",
         "reorder_level": "5",

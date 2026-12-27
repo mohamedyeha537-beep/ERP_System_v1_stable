@@ -704,6 +704,19 @@ def clear_all_open_room_settlements(
     except Exception:  # noqa: BLE001
         pass
 
+    # تصفير/فصل وجبات قد يصفّر الفوليو دون collect_debt — طابق ذمم المغادرة
+    if booking_ids:
+        try:
+            from modules.hotel.booking_debts import sync_open_debts_with_folio
+
+            for bid in booking_ids:
+                try:
+                    sync_open_debts_with_folio(db, int(bid), user_id=user_id)
+                except Exception:  # noqa: BLE001
+                    continue
+        except Exception:  # noqa: BLE001
+            pass
+
     out: dict[str, int | str] = {
         "open_before": open_before,
         "voided": voided,

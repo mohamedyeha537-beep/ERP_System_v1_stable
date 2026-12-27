@@ -169,11 +169,11 @@ body.receipt-embed .receipt-page {
 }
 
 .receipt-page.paper-58mm .receipt-table {
-  font-size: 0.8rem;
+  font-size: 0.68rem;
 }
 
 .receipt-page.paper-80mm .receipt-table {
-  font-size: 0.95rem;
+  font-size: 0.72rem;
 }
 
 .receipt-header {
@@ -281,6 +281,19 @@ body.receipt-embed .receipt-page {
   word-break: break-word;
 }
 
+.receipt-table td.receipt-item-name {
+  white-space: nowrap;
+  word-break: keep-all;
+  overflow: hidden;
+  font-size: 0.92em;
+  line-height: 1.25;
+}
+
+.receipt-table td.receipt-item-name .receipt-line-note {
+  white-space: normal;
+  word-break: break-word;
+}
+
 .receipt-line-note {
   font-size: 0.82rem;
   color: #b45309;
@@ -299,7 +312,7 @@ body.receipt-embed .receipt-page {
 .receipt-page.paper-80mm .receipt-table td:first-child,
 .receipt-page.paper-58mm .receipt-table th:first-child,
 .receipt-page.paper-58mm .receipt-table td:first-child {
-  width: 50%;
+  width: 54%;
 }
 
 .receipt-section-total {

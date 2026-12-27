@@ -1219,6 +1219,83 @@ def test_push_parks_event_that_crashes_the_server(client: TestClient, monkeypatc
         db.close()
 
 
+def test_push_network_outage_fails_fast_without_per_event_retry(
+    client: TestClient, monkeypatch
+) -> None:
+    """انقطاع الإنترنت لا يعيد المحاولة حدثاً بحدث (كان يجمّد المنظومة دقائق)."""
+    import urllib.error
+
+    from infra.config import get_settings
+    from infra.db import get_session_factory
+
+    from modules.sync import client as sync_client
+    from modules.sync.models import SyncEvent, SyncEventStatus
+
+    os.environ["ONLINE_SYNC_URL"] = "https://example.test"
+    os.environ["ONLINE_SYNC_API_KEY"] = "sync-key-123"
+    get_settings.cache_clear()
+
+    Session = get_session_factory()
+    db = Session()
+    try:
+        pending = [
+            SyncEvent(
+                event_id=f"ev-{i}",
+                site_id="site-test",
+                action="INSERT",
+                table_name="sales",
+                record_id=str(i),
+                payload_json="{}",
+                source_updated_at=datetime.now(timezone.utc),
+                status=SyncEventStatus.PENDING.value,
+            )
+            for i in range(5)
+        ]
+        for row in pending:
+            db.add(row)
+        db.commit()
+
+        calls: list[int] = []
+
+        def fake_post(url, payload, api_key, timeout=8):  # noqa: ARG001
+            calls.append(len(payload.get("events") or []))
+            raise urllib.error.URLError("Network is unreachable")
+
+        monkeypatch.setattr(sync_client, "_http_post", fake_post)
+        monkeypatch.setattr(sync_client, "get_pending_events", lambda _db, limit=100: pending)
+        acked, err = sync_client.push_pending(db)
+        assert acked == 0
+        assert err
+        # دفعة واحدة فقط — بدون إعادة لكل حدث على حدة
+        assert len(calls) == 1
+        assert calls[0] == 5
+    finally:
+        db.close()
+
+
+def test_sync_http_default_timeout_is_short() -> None:
+    """مهلة المزامنة قصيرة حتى لا يُحتجز اتصال قاعدة البيانات عند انقطاع النت."""
+    import inspect
+
+    from modules.sync import client as sync_client
+
+    default = inspect.signature(sync_client._http_post).parameters["timeout"].default
+    assert int(default) <= 12
+
+
+def test_sync_scheduler_offline_backoff_exceeds_http_timeout() -> None:
+    """عند الأوفلاين ننتظر أطول من مهلة HTTP حتى لا نستنزف المجمع."""
+    from modules.sync import client as sync_client
+    from modules.sync import scheduler as sync_scheduler
+    import inspect
+
+    http_timeout = int(
+        inspect.signature(sync_client._http_post).parameters["timeout"].default
+    )
+    assert sync_scheduler._OFFLINE_BACKOFF_SECONDS >= http_timeout
+    assert sync_scheduler._OFFLINE_BACKOFF_SECONDS >= 15
+
+
 def test_online_expense_and_purchase_apply_once(client: TestClient) -> None:
     """مصروف ومشتريات الأونلاين تُحفظ محلياً، والمخزون يزيد مرة واحدة."""
     import json
@@ -1516,10 +1593,10 @@ def test_attendance_price_and_transfer_sync(client: TestClient) -> None:
                     "number": room.number,
                     "nightly_price": "180.000",
                     "is_active": True,
-                    "updated_at": "2026-12-01T00:00:00+00:00",
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
                 }
             ),
-            source_updated_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            source_updated_at=datetime.now(timezone.utc),
         )
         ok, msg = apply_remote_event(db, price)
         assert ok is True, msg
@@ -1786,3 +1863,125 @@ def test_legacy_pull_cursor_reaches_new_events_and_skips_a_snapshot() -> None:
         "source_updated_at": "2026-12-04T10:00:00+00:00",
     }
     assert skip_old_catchup_sale(checkout, now=now) is False
+
+
+def test_pos_shift_applies_when_remote_user_id_missing(client: TestClient) -> None:
+    """إغلاق جلسة من موقع آخر لا يسقط إن كان user_id غير موجود — يُحل بالاسم أو بالمسؤول."""
+    import json
+    from decimal import Decimal
+
+    from infra.db import get_session_factory
+    from modules.authz.models import User
+    from modules.pos_shifts.models import PosShift, PosShiftStatus
+    from modules.sync.models import SyncIncomingEvent
+    from modules.sync.service import _serialize_record, apply_remote_event, queue_event
+    from modules.sync.models import SyncEventAction
+
+    _login(client)
+    db = get_session_factory()()
+    try:
+        admin = db.query(User).filter(User.username == "admin").one()
+        remote = SyncIncomingEvent(
+            event_id=f"pos-shift-{uuid.uuid4().hex[:8]}",
+            site_id="baytak-central",
+            action="INSERT",
+            table_name="pos_shifts",
+            record_id="99001",
+            payload_json=json.dumps(
+                {
+                    "id": 99001,
+                    "user_id": 999999,
+                    "user_username": "admin",
+                    "employee_id": None,
+                    "status": "CLOSED",
+                    "opened_at": "2026-12-10T06:00:00+00:00",
+                    "closed_at": "2026-12-10T14:00:00+00:00",
+                    "opening_cash": "0.000",
+                    "opening_bank": "0.000",
+                }
+            ),
+            source_updated_at=datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc),
+        )
+        ok, msg = apply_remote_event(db, remote)
+        assert ok is True, msg
+        row = db.get(PosShift, 99001)
+        assert row is not None
+        assert row.user_id == admin.id
+        assert row.status == PosShiftStatus.CLOSED
+        assert row.closed_at is not None
+
+        # التسلسل المحلي يضم اسم المستخدم حتى ينجح الدفع للايف
+        local = PosShift(
+            user_id=admin.id,
+            status=PosShiftStatus.OPEN,
+            opening_cash=Decimal("0"),
+            opening_bank=Decimal("0"),
+        )
+        db.add(local)
+        db.flush()
+        payload = json.loads(_serialize_record(local))
+        assert payload.get("user_username") == "admin"
+        assert queue_event(db, local, SyncEventAction.UPDATE.value) is not None
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_burst_room_price_still_applied(client: TestClient) -> None:
+    """لقطة شقق جماعية لا تمسح المحلي، لكن سعر الليلة من نفس الدفعة يُطبَّق."""
+    import json
+    from decimal import Decimal
+    from unittest.mock import patch
+
+    from infra.db import get_session_factory
+    from modules.hotel.models import HotelRoom
+    from modules.sync import client as sync_client
+
+    _login(client)
+    db = get_session_factory()()
+    try:
+        room = HotelRoom(
+            number=f"B{uuid.uuid4().hex[:4]}",
+            nightly_price=Decimal("100.000"),
+            is_active=True,
+        )
+        db.add(room)
+        db.commit()
+        db.refresh(room)
+
+        stamp = "2026-12-04T15:00:00+00:00"
+        events = [
+            {
+                "event_id": f"2026120415000000000{i}-aa",
+                "site_id": "baytak-central",
+                "action": "UPDATE",
+                "table_name": "hotel_rooms",
+                "record_id": str(9000 + i),
+                "payload_json": json.dumps(
+                    {
+                        "id": 9000 + i,
+                        "number": room.number if i == 0 else f"X{i}",
+                        "nightly_price": "250.000" if i == 0 else "10.000",
+                        "is_active": True,
+                        "updated_at": stamp,
+                    }
+                ),
+                "source_updated_at": stamp,
+            }
+            for i in range(8)
+        ]
+
+        def fake_post(url, payload, api_key, timeout=45):
+            if url.endswith("/api/sync/pull"):
+                return {"events": events, "has_more": False, "next_cursor_id": 1}
+            return {"events": [], "has_more": False}
+
+        with patch.object(sync_client, "_http_post", side_effect=fake_post):
+            with patch.object(sync_client, "_base_url", return_value="https://example.test"):
+                applied, err = sync_client.pull_remote(db)
+        assert err is None, err
+        assert applied >= 1
+        db.refresh(room)
+        assert Decimal(str(room.nightly_price)) == Decimal("250.000")
+    finally:
+        db.close()

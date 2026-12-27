@@ -399,9 +399,17 @@ def edit_completed_invoice(
                     "new_price": str(price),
                 }
             )
+        from modules.catalog.staff_consumption import (
+            ZERO_MONEY,
+            product_is_staff_consumption,
+        )
+
         line.quantity = qty
-        line.unit_price = price
-        line.line_total = new_total
+        if product_is_staff_consumption(getattr(line, "product", None)):
+            line.line_total = ZERO_MONEY
+        else:
+            line.unit_price = price
+            line.line_total = new_total
 
     settlement_change = (settlement_type or "keep").strip().lower() not in ("", "keep")
     if not changed and not settlement_change:
@@ -512,3 +520,152 @@ def edit_completed_invoice(
     except Exception:  # noqa: BLE001
         pass
     return sale
+
+
+def build_money_discount_line_updates(
+    lines: list[SaleLine],
+    *,
+    discount_amount: Decimal,
+) -> dict[int, tuple[Decimal, Decimal]]:
+    """يوزّع خصماً مالياً على أسعار البنود بنسبة مساهمة كل بند في الإجمالي."""
+    disc = Decimal(str(discount_amount or 0)).quantize(Decimal("0.001"))
+    if disc <= 0:
+        raise InvoiceEditError("أدخل مبلغ خصم أكبر من صفر.")
+    active = [
+        ln
+        for ln in lines
+        if Decimal(str(ln.quantity or 0)) > 0
+        and Decimal(str(ln.line_total or 0)) > 0
+    ]
+    if not active:
+        raise InvoiceEditError("لا توجد بنود قابلة للخصم على هذه الفاتورة.")
+    gross = sum(
+        (Decimal(str(ln.line_total or 0)) for ln in active), Decimal("0")
+    ).quantize(Decimal("0.001"))
+    if disc + Decimal("0.001") >= gross:
+        raise InvoiceEditError(
+            f"مبلغ الخصم ({disc}) يجب أن يكون أقل من إجمالي الفاتورة ({gross})."
+        )
+    target = (gross - disc).quantize(Decimal("0.001"))
+    updates: dict[int, tuple[Decimal, Decimal]] = {}
+    allocated = Decimal("0")
+    for idx, ln in enumerate(active):
+        qty = Decimal(str(ln.quantity)).quantize(Decimal("0.0001"))
+        old_line = Decimal(str(ln.line_total or 0)).quantize(Decimal("0.001"))
+        if idx == len(active) - 1:
+            new_line = (target - allocated).quantize(Decimal("0.001"))
+        else:
+            share = (old_line / gross) if gross > 0 else Decimal("0")
+            new_line = (target * share).quantize(Decimal("0.001"))
+            allocated += new_line
+        if qty <= 0:
+            continue
+        new_price = (new_line / qty).quantize(Decimal("0.001"))
+        if new_price < 0:
+            raise InvoiceEditError("تعذّر توزيع الخصم على البنود.")
+        updates[int(ln.id)] = (qty, new_price)
+    # تصحيح فرق التقريب على آخر بند حتى يطابق الإجمالي المطلوب
+    if updates:
+        last_id = int(active[-1].id)
+        qty, price = updates[last_id]
+        current = sum(
+            (q * p).quantize(Decimal("0.001")) for q, p in updates.values()
+        ).quantize(Decimal("0.001"))
+        drift = (target - current).quantize(Decimal("0.001"))
+        if drift != 0 and qty > 0:
+            adjusted = (price + (drift / qty)).quantize(Decimal("0.001"))
+            if adjusted >= 0:
+                updates[last_id] = (qty, adjusted)
+    return updates
+
+
+def apply_invoice_money_discount(
+    db: Session,
+    *,
+    sale_id: int,
+    discount_amount: Decimal,
+    user_id: int | None,
+    reason: str | None = None,
+) -> Sale:
+    """تطبيق خصم بمبلغ ثابت على فاتورة مكتملة (مثال: 100 − 17 = 83)."""
+    modal = get_editable_sale(db, sale_id)
+    updates = build_money_discount_line_updates(
+        list(modal.sale.lines),
+        discount_amount=discount_amount,
+    )
+    note = (reason or "").strip() or (
+        f"خصم مشرف بمبلغ {Decimal(str(discount_amount)).quantize(Decimal('0.001'))} د.ل"
+    )
+    return edit_completed_invoice(
+        db,
+        sale_id=sale_id,
+        line_updates=updates,
+        user_id=user_id,
+        reason=note,
+        settlement_type="keep",
+    )
+
+
+def apply_open_sale_money_discount(
+    db: Session,
+    *,
+    sale_id: int,
+    discount_amount: Decimal,
+    user_id: int | None,
+    reason: str | None = None,
+) -> Sale:
+    """خصم مبلغ ثابت على طلب مفتوح في نقطة البيع (قبل إتمام البيع)."""
+    from modules.sales.service import (
+        _log_pos_cart_event,
+        get_draft_sale,
+        load_sale_with_lines,
+    )
+
+    sale = get_draft_sale(db, sale_id)
+    if sale is None:
+        raise InvoiceEditError("الطلب غير موجود أو ليس مسودة مفتوحة.")
+    loaded = load_sale_with_lines(db, sale_id)
+    if loaded is not None:
+        sale = loaded
+    if not sale.lines:
+        raise InvoiceEditError("أضف أصنافاً قبل تطبيق الخصم.")
+    old_total = Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
+    updates = build_money_discount_line_updates(
+        list(sale.lines),
+        discount_amount=discount_amount,
+    )
+    by_id = {int(ln.id): ln for ln in sale.lines}
+    for lid, (qty, price) in updates.items():
+        ln = by_id.get(int(lid))
+        if ln is None:
+            continue
+        ln.quantity = qty
+        ln.unit_price = price
+        ln.line_total = (qty * price).quantize(Decimal("0.001"))
+    db.flush()
+    sale.total = sum(
+        (Decimal(str(ln.line_total or 0)) for ln in sale.lines), Decimal("0")
+    ).quantize(Decimal("0.001"))
+    db.flush()
+    note = (reason or "").strip() or (
+        f"خصم مشرف بمبلغ {Decimal(str(discount_amount)).quantize(Decimal('0.001'))} د.ل"
+    )
+    try:
+        _log_pos_cart_event(
+            db,
+            sale,
+            action="money_discount",
+            summary_ar=(
+                f"خصم {Decimal(str(discount_amount)).quantize(Decimal('0.001'))} د.ل "
+                f"({old_total} → {Decimal(str(sale.total or 0)).quantize(Decimal('0.001'))})"
+                + (f" — {note}" if note else "")
+            )[:240],
+            entity_id=int(sale.id),
+            before={"total": str(old_total)},
+            after={"total": str(sale.total), "discount": str(discount_amount)},
+            user_id=user_id,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    return sale
+

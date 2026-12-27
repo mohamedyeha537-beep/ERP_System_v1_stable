@@ -588,6 +588,12 @@ def build_activity_hub(
                     payload = raw_payload
                     if str(payload.get("hub_detail") or "").strip():
                         payload_hint = str(payload["hub_detail"]).strip()
+                    elif str(payload.get("items_summary") or "").strip():
+                        items = str(payload["items_summary"]).strip()
+                        oid = payload.get("order_id") or payload.get("sale_id")
+                        payload_hint = (
+                            f"طلب #{oid} · {items}" if oid is not None else items
+                        )
                     elif ev.event_key in (
                         "treasury.handoff_pending",
                         "treasury.shift_closed",

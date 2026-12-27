@@ -23,11 +23,14 @@ from modules.hotel.booking_models import BookingStatus, GuestType  # noqa: E402
 from modules.hotel.booking_service import (  # noqa: E402
     BookingError,
     adjust_stay_dates,
+    check_in_booking,
     confirm_booking,
     create_booking,
+    extend_stay,
     record_payment,
 )
 from modules.hotel.models import HotelRoom, HotelRoomType  # noqa: E402
+from modules.hotel.stay_rate_slices import billed_nights, parse_stay_rate_slices  # noqa: E402
 from modules.payments.service import ensure_hotel_reception_payment_methods  # noqa: E402
 
 
@@ -151,6 +154,155 @@ def test_cannot_reschedule_after_checkout_blocked_status(db):
             new_check_out=today + timedelta(days=2),
             user_id=_uid(db),
         )
+
+
+def test_checked_in_can_correct_wrong_old_dates_to_one_night(db):
+    """بعد تسكين بتاريخ قديم بالخطأ: تصحيح الوصول والمغادرة لليلة واحدة."""
+    today = date.today()
+    old_in = today - timedelta(days=3)
+    b = _booking(db, old_in, today)
+    check_in_booking(
+        db,
+        int(b.id),
+        room_id=int(b.room_id),
+        user_id=_uid(db),
+        allow_unready_room=True,
+    )
+    db.flush()
+    db.refresh(b)
+    assert b.booking_status == BookingStatus.CHECKED_IN
+    new_out = today + timedelta(days=1)
+    out = adjust_stay_dates(
+        db,
+        int(b.id),
+        new_check_in=today,
+        new_check_out=new_out,
+        user_id=_uid(db),
+    )
+    assert out.check_in == today
+    assert out.check_out == new_out
+    assert int(out.nights or 0) == 1
+    assert Decimal(str(out.accommodation_total or 0)) == Decimal("390.000")
+    assert out.first_chargeable_night == today
+    assert billed_nights(out) == 1
+    assert parse_stay_rate_slices(out.stay_rate_slices) == [(1, Decimal("390.000"))]
+
+
+def test_date_correction_then_extend_bills_only_calendar_nights(db):
+    """تصحيح التواريخ بعد التسكين يجب أن يعيد كتابة الشرائح حتى لا يعيد التمديد الليالي الملغاة."""
+    today = date.today()
+    old_in = today - timedelta(days=3)
+    b = _booking(db, old_in, today)
+    check_in_booking(
+        db,
+        int(b.id),
+        room_id=int(b.room_id),
+        user_id=_uid(db),
+        allow_unready_room=True,
+    )
+    db.flush()
+    db.refresh(b)
+    assert billed_nights(b) == 3
+    out = adjust_stay_dates(
+        db,
+        int(b.id),
+        new_check_in=today,
+        new_check_out=today + timedelta(days=1),
+        user_id=_uid(db),
+    )
+    db.flush()
+    assert int(out.nights or 0) == 1
+    assert Decimal(str(out.accommodation_total or 0)) == Decimal("390.000")
+    assert billed_nights(out) == 1
+
+    extended = extend_stay(
+        db,
+        int(out.id),
+        today + timedelta(days=2),
+        user_id=_uid(db),
+    )
+    db.flush()
+    assert int(extended.nights or 0) == 2
+    assert billed_nights(extended) == 2
+    assert Decimal(str(extended.accommodation_total or 0)) == Decimal("780.000")
+    assert parse_stay_rate_slices(extended.stay_rate_slices) == [
+        (2, Decimal("390.000"))
+    ]
+
+
+def test_checked_in_hold_fee_not_applied_on_date_correction(db):
+    from modules.hotel.booking_models import HotelBookingService
+    from sqlalchemy import select
+
+    today = date.today()
+    b = _booking(db, today - timedelta(days=2), today)
+    check_in_booking(
+        db,
+        int(b.id),
+        room_id=int(b.room_id),
+        user_id=_uid(db),
+        allow_unready_room=True,
+    )
+    db.flush()
+    adjust_stay_dates(
+        db,
+        int(b.id),
+        new_check_in=today,
+        new_check_out=today + timedelta(days=1),
+        charge_hold_fee=True,
+        user_id=_uid(db),
+    )
+    svc = db.scalars(
+        select(HotelBookingService).where(HotelBookingService.booking_id == int(b.id))
+    ).all()
+    hold = [s for s in svc if "محجوزة" in (s.name_ar or "")]
+    assert hold == []
+
+
+def test_checked_in_booking_card_exposes_date_correction(db):
+    today = date.today()
+    b = _booking(db, today - timedelta(days=3), today)
+    check_in_booking(
+        db,
+        int(b.id),
+        room_id=int(b.room_id),
+        user_id=_uid(db),
+        allow_unready_room=True,
+    )
+    db.commit()
+    app = create_app()
+    with TestClient(app) as client:
+        client.post(
+            "/auth/login",
+            data={"username": "admin", "password": "admin123"},
+            follow_redirects=False,
+        )
+        page = client.get(f"/admin/hotel/bookings/{int(b.id)}")
+        assert page.status_code == 200
+        assert "تصحيح تواريخ الإقامة" in page.text
+        assert "booking-adjust-dates" in page.text
+        csrf = ""
+        marker = 'name="csrf_token" value="'
+        idx = page.text.find(marker)
+        if idx >= 0:
+            csrf = page.text[idx + len(marker) :].split('"', 1)[0]
+        posted = client.post(
+            f"/admin/hotel/bookings/{int(b.id)}/adjust-stay",
+            data={
+                "csrf_token": csrf,
+                "new_check_in": today.isoformat(),
+                "new_check_out": (today + timedelta(days=1)).isoformat(),
+                "new_check_in_time": "12:00",
+                "new_check_out_time": "12:00",
+            },
+            follow_redirects=False,
+        )
+        assert posted.status_code == 302
+        assert "error=" not in (posted.headers.get("location") or "")
+    db.expire_all()
+    db.refresh(b)
+    assert b.check_in == today
+    assert b.check_out == today + timedelta(days=1)
 
 
 def test_reschedule_with_hold_fee_adds_service_line(db):

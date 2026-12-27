@@ -341,8 +341,71 @@ def room_stay_availability(
     )
 
 
+@dataclass
+class RoomAvailabilityIndex:
+    """فهرس حجوزات ليوم واحد — يمنع N+1 على لوحة الشقق."""
+
+    checked_in_by_room: dict[int, HotelBooking]
+    confirmed_covering_by_room: dict[int, HotelBooking]
+    open_covering_by_room: dict[int, HotelBooking]
+    future_blocking_by_room: dict[int, list[HotelBooking]]
+
+
+def build_room_availability_index(
+    bookings: list[HotelBooking],
+    *,
+    day: date,
+) -> RoomAvailabilityIndex:
+    checked_in_by_room: dict[int, HotelBooking] = {}
+    confirmed_covering_by_room: dict[int, HotelBooking] = {}
+    open_covering_by_room: dict[int, HotelBooking] = {}
+    future_blocking_by_room: dict[int, list[HotelBooking]] = {}
+
+    for b in bookings:
+        rid = int(b.room_id) if b.room_id else 0
+        if not rid:
+            continue
+        st = b.booking_status
+        if st == BookingStatus.CHECKED_IN:
+            prev = checked_in_by_room.get(rid)
+            if prev is None or int(b.id) > int(prev.id):
+                checked_in_by_room[rid] = b
+        covers = booking_covers_calendar_day(b.check_in, b.check_out, day)
+        if covers and st == BookingStatus.CONFIRMED:
+            prev = confirmed_covering_by_room.get(rid)
+            if prev is None or int(b.id) > int(prev.id):
+                confirmed_covering_by_room[rid] = b
+        if covers and st in (BookingStatus.PENDING, BookingStatus.CONFIRMED):
+            prev = open_covering_by_room.get(rid)
+            prefer_confirmed = st == BookingStatus.CONFIRMED
+            prev_confirmed = (
+                prev is not None and prev.booking_status == BookingStatus.CONFIRMED
+            )
+            if prev is None or (prefer_confirmed and not prev_confirmed) or (
+                prefer_confirmed == prev_confirmed and int(b.id) > int(prev.id)
+            ):
+                open_covering_by_room[rid] = b
+        if st in BLOCKING_STATUSES and b.check_in is not None:
+            future_blocking_by_room.setdefault(rid, []).append(b)
+
+    for rid, rows in future_blocking_by_room.items():
+        rows.sort(key=lambda x: (x.check_in, int(x.id)))
+        future_blocking_by_room[rid] = rows
+
+    return RoomAvailabilityIndex(
+        checked_in_by_room=checked_in_by_room,
+        confirmed_covering_by_room=confirmed_covering_by_room,
+        open_covering_by_room=open_covering_by_room,
+        future_blocking_by_room=future_blocking_by_room,
+    )
+
+
 def blocking_booking_on_date(
-    db: Session, room_id: int, day: date
+    db: Session,
+    room_id: int,
+    day: date,
+    *,
+    index: RoomAvailabilityIndex | None = None,
 ) -> HotelBooking | None:
     """حجز يمنع الإيجار في يوم محدد (مؤكّد أو مسكّن ضمن فترة الإقامة).
 
@@ -350,13 +413,15 @@ def blocking_booking_on_date(
     الأيام بعد فترة الحجز (مستقبلاً) تبقى قابلة للحجز المسبق.
     للحجز المؤكد: الفترة نصف مفتوحة [وصول، مغادرة) — وإقامة يومية تحتل يوم الوصول.
     """
-    checked_in = checked_in_booking_for_room(db, room_id)
+    checked_in = checked_in_booking_for_room(db, room_id, index=index)
     if checked_in is not None and checked_in.check_in <= day:
         if booking_covers_calendar_day(checked_in.check_in, checked_in.check_out, day):
             return checked_in
         # تجاوز موعد المغادرة دون check-out: يمنع اليوم وما قبله فقط
         if day <= date.today():
             return checked_in
+    if index is not None:
+        return index.confirmed_covering_by_room.get(int(room_id))
     return db.scalar(
         select(HotelBooking)
         .where(
@@ -369,8 +434,15 @@ def blocking_booking_on_date(
     )
 
 
-def checked_in_booking_for_room(db: Session, room_id: int) -> HotelBooking | None:
+def checked_in_booking_for_room(
+    db: Session,
+    room_id: int,
+    *,
+    index: RoomAvailabilityIndex | None = None,
+) -> HotelBooking | None:
     """الحجز المسكن حالياً على الشقة — حتى لو يوم المغادرة هو اليوم."""
+    if index is not None:
+        return index.checked_in_by_room.get(int(room_id))
     return db.scalar(
         select(HotelBooking)
         .where(
@@ -383,15 +455,21 @@ def checked_in_booking_for_room(db: Session, room_id: int) -> HotelBooking | Non
 
 
 def open_booking_on_date(
-    db: Session, room_id: int, day: date
+    db: Session,
+    room_id: int,
+    day: date,
+    *,
+    index: RoomAvailabilityIndex | None = None,
 ) -> HotelBooking | None:
     """حجز معلّق/مؤكد/مسكن يغطي هذا اليوم — يشمل المعلّق الذي لا يمنع التوفر العام."""
-    checked_in = checked_in_booking_for_room(db, room_id)
+    checked_in = checked_in_booking_for_room(db, room_id, index=index)
     if checked_in is not None and checked_in.check_in <= day:
         if booking_covers_calendar_day(checked_in.check_in, checked_in.check_out, day):
             return checked_in
         if day <= date.today():
             return checked_in
+    if index is not None:
+        return index.open_covering_by_room.get(int(room_id))
     return db.scalar(
         select(HotelBooking)
         .where(
@@ -410,10 +488,19 @@ def open_booking_on_date(
 
 
 def next_blocking_booking(
-    db: Session, room_id: int, *, after_day: date | None = None
+    db: Session,
+    room_id: int,
+    *,
+    after_day: date | None = None,
+    index: RoomAvailabilityIndex | None = None,
 ) -> HotelBooking | None:
     """أقرب حجز مؤكّد بعد يوم معيّن — لا يؤثر على توفر اليوم."""
     after_day = after_day or date.today()
+    if index is not None:
+        for b in index.future_blocking_by_room.get(int(room_id), ()):
+            if b.check_in is not None and b.check_in > after_day:
+                return b
+        return None
     return db.scalar(
         select(HotelBooking)
         .where(
@@ -427,7 +514,11 @@ def next_blocking_booking(
 
 
 def room_rentability_on_date(
-    db: Session, room: HotelRoom, day: date
+    db: Session,
+    room: HotelRoom,
+    day: date,
+    *,
+    index: RoomAvailabilityIndex | None = None,
 ) -> tuple[bool, str, str, HotelBooking | None, HotelBooking | None]:
     """
     توفر الشقة في يوم محدد.
@@ -447,15 +538,17 @@ def room_rentability_on_date(
         return False, label, key, None, None
 
     # النزيل المسجّل دخوله يمنع أيام فترة إقامته (والتأخر اليومي) — لا يمنع الحجز بعد المغادرة المجدولة
-    booking = blocking_booking_on_date(db, room.id, day)
+    booking = blocking_booking_on_date(db, room.id, day, index=index)
     if booking is not None:
         # أقرب حجز بعد انتهاء الإقامة الحالية (أو الحجز المؤكد لليوم)
         after = day
         if getattr(booking, "check_out", None):
             after = booking.check_out - timedelta(days=1)
-        upcoming = next_blocking_booking(db, room.id, after_day=after)
+        upcoming = next_blocking_booking(db, room.id, after_day=after, index=index)
         if upcoming is not None and int(upcoming.id) == int(booking.id):
-            upcoming = next_blocking_booking(db, room.id, after_day=upcoming.check_in)
+            upcoming = next_blocking_booking(
+                db, room.id, after_day=upcoming.check_in, index=index
+            )
         if booking.booking_status == BookingStatus.CHECKED_IN:
             return False, "مشغولة", "occupied", booking, upcoming
         return False, "محجوزة", "reserved", booking, upcoming
@@ -464,16 +557,16 @@ def room_rentability_on_date(
     today = date.today()
     if day <= today:
         if ps == RoomPhysicalStatus.OCCUPIED:
-            upcoming = next_blocking_booking(db, room.id, after_day=day)
+            upcoming = next_blocking_booking(db, room.id, after_day=day, index=index)
             return False, "مشغولة", "occupied", None, upcoming
         if ps == RoomPhysicalStatus.DIRTY:
-            upcoming = next_blocking_booking(db, room.id, after_day=day)
+            upcoming = next_blocking_booking(db, room.id, after_day=day, index=index)
             return False, "للتنظيف", "dirty", None, upcoming
         if ps == RoomPhysicalStatus.CLEANING:
-            upcoming = next_blocking_booking(db, room.id, after_day=day)
+            upcoming = next_blocking_booking(db, room.id, after_day=day, index=index)
             return False, "قيد التنظيف", "cleaning", None, upcoming
 
-    upcoming = next_blocking_booking(db, room.id, after_day=day)
+    upcoming = next_blocking_booking(db, room.id, after_day=day, index=index)
     return True, "متاحة", "available", None, upcoming
 
 

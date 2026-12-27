@@ -67,7 +67,7 @@ def receivables_page(
     only_bal = balance_only == 1
     page_size = max(1, min(int(page_size or 50), 100))
     page = max(1, int(page or 1))
-    restaurant_hotel_invoices_only = False
+    restaurant_hotel_invoices_only = ctx_filter == "room"
     context_options = [
         ("all", "كل السياقات"),
         ("TABLE", "طاولات"),

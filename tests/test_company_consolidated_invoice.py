@@ -147,3 +147,167 @@ def test_invoice_occupant_skips_company_name():
     assert invoice_occupant_label(missing) == "—"
     person = SimpleNamespace(company_name="", guest_name="سارة", guests=[])
     assert invoice_occupant_label(person) == "سارة"
+
+
+def test_accommodation_scope_excludes_pos_from_totals():
+    from modules.hotel.company_invoice import _block_from_folio_scope
+    from modules.hotel.folio import FolioLine, FolioSummary
+
+    folio = FolioSummary(
+        accommodation=Decimal("1000.000"),
+        pos_charges=Decimal("50.000"),
+        services=Decimal("0"),
+        discount=Decimal("0"),
+        paid=Decimal("800.000"),
+        total=Decimal("1050.000"),
+        balance=Decimal("250.000"),
+        lines=[
+            FolioLine(kind="accommodation", description="إقامة", amount=Decimal("1000.000")),
+            FolioLine(kind="pos", description="مطعم", amount=Decimal("50.000")),
+        ],
+    )
+    lines, acc, svc, pos, disc, total, paid, bal = _block_from_folio_scope(
+        folio, charges_scope="accommodation"
+    )
+    assert [ln.kind for ln in lines] == ["accommodation"]
+    assert acc == Decimal("1000.000")
+    assert svc == Decimal("0.000")
+    assert pos == Decimal("0.000")
+    assert total == Decimal("1000.000")
+    assert paid == Decimal("800.000")
+    assert bal == Decimal("200.000")
+    assert disc == Decimal("0")
+
+
+def _sample_mixed_folio() -> "FolioSummary":
+    from modules.hotel.folio import FolioLine, FolioSummary
+
+    return FolioSummary(
+        accommodation=Decimal("1000.000"),
+        pos_charges=Decimal("80.000"),
+        services=Decimal("40.000"),
+        discount=Decimal("0"),
+        paid=Decimal("1100.000"),
+        total=Decimal("1120.000"),
+        balance=Decimal("20.000"),
+        lines=[
+            FolioLine(kind="accommodation", description="إقامة", amount=Decimal("1000.000")),
+            FolioLine(kind="pos", description="مطعم", amount=Decimal("80.000")),
+            FolioLine(kind="laundry", description="مغسلة", amount=Decimal("25.000")),
+            FolioLine(kind="service", description="خدمة", amount=Decimal("15.000")),
+        ],
+    )
+
+
+def test_pos_laundry_scope_excludes_stay_and_service():
+    from modules.hotel.company_invoice import _block_from_folio_scope
+
+    folio = _sample_mixed_folio()
+    lines, acc, svc, pos, disc, total, paid, bal = _block_from_folio_scope(
+        folio, charges_scope="pos_laundry"
+    )
+    assert sorted(ln.kind for ln in lines) == ["laundry", "pos"]
+    assert acc == Decimal("0.000")
+    assert pos == Decimal("80.000")
+    assert total == Decimal("105.000")
+    # المدفوع بعد تغطية الإقامة (1100 - 1000 = 100) يُخصَّص للبنود المختارة
+    assert paid == Decimal("100.000")
+    assert bal == Decimal("5.000")
+
+
+def test_extras_scope_excludes_accommodation():
+    from modules.hotel.company_invoice import _block_from_folio_scope
+
+    folio = _sample_mixed_folio()
+    lines, acc, svc, pos, disc, total, paid, bal = _block_from_folio_scope(
+        folio, charges_scope="extras"
+    )
+    assert "accommodation" not in {ln.kind for ln in lines}
+    assert acc == Decimal("0.000")
+    assert total == Decimal("120.000")
+    assert paid == Decimal("100.000")
+    assert bal == Decimal("20.000")
+
+
+def test_normalize_charges_scope_aliases():
+    from modules.hotel.company_invoice import normalize_charges_scope
+
+    assert normalize_charges_scope("stay_only") == "accommodation"
+    assert normalize_charges_scope("restaurant_laundry") == "pos_laundry"
+    assert normalize_charges_scope("meals") == "pos"
+    assert normalize_charges_scope("wash") == "laundry"
+    assert normalize_charges_scope("without_accommodation") == "extras"
+    assert normalize_charges_scope("") == "all"
+
+
+def test_resolve_filters_date_mode_intersects_selected_bookings():
+    """الفترة + الحجوزات المحدّدة معاً (لا يُلغى أحدهما الآخر)."""
+    from modules.hotel.company_invoice import resolve_party_invoice_filters
+
+    day = date(2026, 12, 16)
+    resolved = resolve_party_invoice_filters(
+        "date",
+        date_from=day,
+        date_to=day,
+        booking_ids=[10, 20, 30],
+        stay_night=None,
+    )
+    assert resolved.filter_mode == "date"
+    assert resolved.date_from == day
+    assert resolved.date_to == day
+    assert resolved.booking_ids == [10, 20, 30]
+    assert resolved.stay_night is None
+
+
+def test_resolve_filters_day_mode_single_day_with_selection():
+    from modules.hotel.company_invoice import resolve_party_invoice_filters
+
+    day = date(2026, 12, 16)
+    resolved = resolve_party_invoice_filters(
+        "day",
+        date_from=day,
+        date_to=None,
+        booking_ids=[404, 301],
+        stay_night=None,
+    )
+    assert resolved.filter_mode == "day"
+    assert resolved.date_from == day
+    assert resolved.date_to == day
+    assert resolved.booking_ids == [301, 404]
+    assert resolved.stay_night is None
+
+
+def test_resolve_filters_night_mode_multi_booking_stay_night():
+    """فاتورة يوم واحد مجمّعة: night + عدة حجوزات."""
+    from modules.hotel.company_invoice import resolve_party_invoice_filters
+
+    night = date(2026, 12, 16)
+    resolved = resolve_party_invoice_filters(
+        "night",
+        date_from=None,
+        date_to=None,
+        booking_ids=[1, 2, 3],
+        stay_night=night,
+    )
+    assert resolved.filter_mode == "night"
+    assert resolved.stay_night == night
+    assert resolved.date_from == night
+    assert resolved.date_to == night
+    assert resolved.booking_ids == [1, 2, 3]
+
+
+def test_resolve_filters_booking_mode_ignores_dates_without_night():
+    from modules.hotel.company_invoice import resolve_party_invoice_filters
+
+    resolved = resolve_party_invoice_filters(
+        "booking",
+        date_from=date(2026, 1, 1),
+        date_to=date(2026, 1, 31),
+        booking_ids=[5],
+        stay_night=None,
+    )
+    assert resolved.filter_mode == "booking"
+    assert resolved.booking_ids == [5]
+    assert resolved.date_from is None
+    assert resolved.date_to is None
+    assert resolved.stay_night is None

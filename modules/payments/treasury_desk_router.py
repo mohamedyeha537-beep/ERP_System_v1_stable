@@ -27,6 +27,7 @@ from modules.payments.treasury_desk import (
     list_cash_receipt_rows,
     list_custody_transfers,
     list_recent_receipt_vouchers,
+    list_recent_supplier_settlements,
     load_treasury_balances,
     open_treasury_session,
     parse_charge_domain,
@@ -87,15 +88,34 @@ def treasury_desk_page(
         else []
     )
     reception_deficits: list[tuple[str, Decimal]] = []
-    try:
-        from modules.hotel.shift_handoff import hotel_reception_wallet_deficits
+    # عجز محافظ الاستقبال يخص الفندق فقط — لا يظهر لأمين خزينة مطعم فقط
+    if domain is None or getattr(domain, "value", None) != "restaurant":
+        try:
+            from modules.hotel.shift_handoff import hotel_reception_wallet_deficits
 
-        reception_deficits = hotel_reception_wallet_deficits(db)
-    except Exception:  # noqa: BLE001
-        reception_deficits = []
+            reception_deficits = hotel_reception_wallet_deficits(db)
+        except Exception:  # noqa: BLE001
+            reception_deficits = []
     from modules.payments.treasury_debts_alert import treasury_debts_alert
+    from modules.platform.business_domain import BusinessDomain
 
-    debts_alert = treasury_debts_alert(db)
+    # وضع المطعم — لا ذمم حجوزات، مع الإبقاء على مطالبة وجبات الشقق/الإفطار
+    if domain == BusinessDomain.RESTAURANT:
+        full = treasury_debts_alert(db)
+        debts_alert = {
+            "hotel_count": 0,
+            "hotel_total": 0,
+            "has_alert": False,
+            "badge": 0,
+            "meal_guest_total": full.get("meal_guest_total", 0),
+            "meal_breakfast_total": full.get("meal_breakfast_total", 0),
+            "meal_all_total": full.get("meal_all_total", 0),
+            "meal_guest_count": full.get("meal_guest_count", 0),
+            "meal_breakfast_count": full.get("meal_breakfast_count", 0),
+            "meal_has_pending": full.get("meal_has_pending", False),
+        }
+    else:
+        debts_alert = treasury_debts_alert(db)
     return templates.TemplateResponse(
         "treasury/desk.html",
         {
@@ -925,10 +945,7 @@ def treasury_pay_page(
 ):
     from datetime import datetime, timedelta, timezone
 
-    from sqlalchemy import select
-    from sqlalchemy.orm import selectinload
-
-    from modules.payments.models import PurchaseKind, PurchasePayment
+    from modules.payments.models import PurchaseKind
     from modules.payments.service import list_purchases
 
     domain, domain_label = _work_domain(request, user)
@@ -943,17 +960,11 @@ def treasury_pay_page(
         exclude_loyalty=True,
         domain=domain,
     )
-    recent_settlements = list(
-        db.scalars(
-            select(PurchasePayment)
-            .options(
-                selectinload(PurchasePayment.method),
-                selectinload(PurchasePayment.purchase),
-            )
-            .where(PurchasePayment.created_at >= start)
-            .order_by(PurchasePayment.id.desc())
-            .limit(20)
-        ).all()
+    recent_settlements = list_recent_supplier_settlements(
+        db,
+        since=start,
+        limit=20,
+        domain=domain,
     )
     try:
         extras = _pay_page_extras(db, user, domain)
@@ -1056,13 +1067,23 @@ def treasury_reports_page(
     db: DBSession,
     user: User = Depends(_view),
 ):
+    from modules.platform.restaurant_accounting import ensure_restaurant_accounting_start
+
+    domain, domain_label = _work_domain(request, user)
+    acct_start = None
+    if domain is not None and getattr(domain, "value", None) == "restaurant":
+        day = ensure_restaurant_accounting_start(db)
+        acct_start = day.isoformat() if day else None
     return templates.TemplateResponse(
         "treasury/reports.html",
         {
             "request": request,
             "user": user,
             "movement": today_movement(db),
-            "bals": load_treasury_balances(db),
+            "bals": load_treasury_balances(db, domain=domain),
+            "finance_domain": domain.value if domain else None,
+            "domain_label": domain_label,
+            "restaurant_accounting_start": acct_start,
         },
     )
 

@@ -81,9 +81,24 @@ def sync_push(
                 existing = db.scalar(
                     select(SyncIncomingEvent).where(SyncIncomingEvent.event_id == ev_in.event_id)
                 )
-                if existing:
+                if existing and existing.applied_at is not None:
                     results.append(
                         {"event_id": ev_in.event_id, "applied": True, "message": "already received"}
+                    )
+                    continue
+                if existing is not None:
+                    db.info["_sync_processing"] = True
+                    try:
+                        ok, msg = service.apply_remote_event(db, existing)
+                        if ok:
+                            existing.applied_at = service.now_utc()
+                            existing.error = None
+                        else:
+                            existing.error = msg[:500]
+                    finally:
+                        db.info["_sync_processing"] = False
+                    results.append(
+                        {"event_id": ev_in.event_id, "applied": ok, "message": msg}
                     )
                     continue
 

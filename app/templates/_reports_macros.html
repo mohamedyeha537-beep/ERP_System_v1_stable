@@ -21,6 +21,7 @@
   <a class="rep-tab {% if active == 'sales' %}active{% endif %}" href="/reports/sales">المبيعات</a>
   {% if request is defined and pos_reports_show_pos_sections(request) %}
   <a class="rep-tab {% if active == 'product_invoices' %}active{% endif %}" href="/reports/product-invoices" style="background:#ecfeff;color:#0e7490;border-color:#67e8f9" title="بحث فواتير البيع حسب اسم الصنف">فواتير الصنف</a>
+  <a class="rep-tab {% if active == 'staff_consumption' %}active{% endif %}" href="/reports/staff-consumption" style="background:#f5f3ff;color:#6d28d9;border-color:#c4b5fd" title="تكلفة وجبات ومشروبات الموظفين">استهلاك الموظفين</a>
   {% endif %}
   {% endif %}
   {% if request is defined and pos_reports_show_hotel_sections(request) %}

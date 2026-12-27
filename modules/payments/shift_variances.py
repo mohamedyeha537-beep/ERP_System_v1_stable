@@ -37,6 +37,75 @@ SOURCE_LABELS = {
     ShiftVarianceSource.TREASURY_BANK_MATCH: "مطابقة تحويل مصرفي",
 }
 
+_HOTEL_VARIANCE_SOURCES = frozenset(
+    {
+        ShiftVarianceSource.HOTEL_CARRY,
+        ShiftVarianceSource.HOTEL_CLOSE,
+        ShiftVarianceSource.HOTEL_TREASURY,
+    }
+)
+_RESTAURANT_VARIANCE_SOURCES = frozenset(
+    {
+        ShiftVarianceSource.POS_TREASURY,
+        ShiftVarianceSource.POS_CARRY,
+    }
+)
+
+
+def _domain_key(domain) -> str | None:
+    if domain is None:
+        return None
+    if hasattr(domain, "value"):
+        domain = domain.value
+    key = str(domain or "").strip().lower()
+    return key or None
+
+
+def variance_belongs_to_domain(row: ShiftVariance, domain) -> bool:
+    """تصفية فروقات الفندق/المطعم حسب نطاق عمل أمين الخزينة."""
+    key = _domain_key(domain)
+    if key is None:
+        return True
+    src = row.source_type
+    if isinstance(src, str):
+        try:
+            src = ShiftVarianceSource(src)
+        except ValueError:
+            src = None
+    if key == "restaurant":
+        if src in _HOTEL_VARIANCE_SOURCES or row.hotel_shift_id is not None:
+            return False
+        if src in _RESTAURANT_VARIANCE_SOURCES or row.pos_shift_id is not None:
+            return True
+        # إقفال خزينة عامة بدون جلسة فندق — يظهر للمطعم
+        return row.hotel_shift_id is None
+    if key == "hotel":
+        if src in _RESTAURANT_VARIANCE_SOURCES or row.pos_shift_id is not None:
+            return False
+        if src in _HOTEL_VARIANCE_SOURCES or row.hotel_shift_id is not None:
+            return True
+        return row.pos_shift_id is None
+    return True
+
+
+def _variance_domain_filter(stmt, domain):
+    key = _domain_key(domain)
+    if key == "restaurant":
+        return stmt.where(
+            ShiftVariance.hotel_shift_id.is_(None),
+            ShiftVariance.source_type.notin_(
+                [s.value for s in _HOTEL_VARIANCE_SOURCES]
+            ),
+        )
+    if key == "hotel":
+        return stmt.where(
+            ShiftVariance.pos_shift_id.is_(None),
+            ShiftVariance.source_type.notin_(
+                [s.value for s in _RESTAURANT_VARIANCE_SOURCES]
+            ),
+        )
+    return stmt
+
 
 def money3(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.001"))
@@ -200,6 +269,7 @@ def list_shift_variances(
     db: Session,
     *,
     status: str | None = None,
+    domain=None,
     limit: int = 200,
 ) -> list[ShiftVarianceRow]:
     stmt = (
@@ -218,8 +288,11 @@ def list_shift_variances(
             st = None
         if st is not None:
             stmt = stmt.where(ShiftVariance.status == st)
+    stmt = _variance_domain_filter(stmt, domain)
     rows: list[ShiftVarianceRow] = []
     for v in db.scalars(stmt).all():
+        if not variance_belongs_to_domain(v, domain):
+            continue
         diff = money3(v.difference)
         src = v.source_type
         src_val = src.value if hasattr(src, "value") else str(src)
@@ -263,13 +336,21 @@ def list_shift_variances(
     return rows
 
 
-def count_pending_variances(db: Session) -> int:
-    raw = db.scalar(
-        select(func.count())
-        .select_from(ShiftVariance)
-        .where(ShiftVariance.status == ShiftVarianceStatus.PENDING_REVIEW)
+def count_pending_variances(db: Session, domain=None) -> int:
+    stmt = select(func.count()).select_from(ShiftVariance).where(
+        ShiftVariance.status == ShiftVarianceStatus.PENDING_REVIEW
     )
+    stmt = _variance_domain_filter(stmt, domain)
+    raw = db.scalar(stmt)
     return int(raw or 0)
+
+
+def sum_pending_variance_abs(db: Session, domain=None) -> Decimal:
+    stmt = select(
+        func.coalesce(func.sum(func.abs(ShiftVariance.difference)), 0)
+    ).where(ShiftVariance.status == ShiftVarianceStatus.PENDING_REVIEW)
+    stmt = _variance_domain_filter(stmt, domain)
+    return money3(db.scalar(stmt))
 
 
 @dataclass
@@ -284,22 +365,24 @@ class EmployeeShortageRecurrence:
 
 
 def employee_shortage_recurrence(
-    db: Session, *, limit: int = 40
+    db: Session, *, domain=None, limit: int = 40
 ) -> list[EmployeeShortageRecurrence]:
     """تكرار العجز حسب الموظف المسؤول (المسلِّم) — للمراجعة والتحقيق."""
-    rows = list(
-        db.scalars(
-            select(ShiftVariance)
-            .options(selectinload(ShiftVariance.from_employee))
-            .where(
-                ShiftVariance.difference < 0,
-                ShiftVariance.from_employee_id.is_not(None),
-            )
-            .order_by(ShiftVariance.id.desc())
-        ).all()
+    stmt = (
+        select(ShiftVariance)
+        .options(selectinload(ShiftVariance.from_employee))
+        .where(
+            ShiftVariance.difference < 0,
+            ShiftVariance.from_employee_id.is_not(None),
+        )
+        .order_by(ShiftVariance.id.desc())
     )
+    stmt = _variance_domain_filter(stmt, domain)
+    rows = list(db.scalars(stmt).all())
     by_emp: dict[int, EmployeeShortageRecurrence] = {}
     for v in rows:
+        if not variance_belongs_to_domain(v, domain):
+            continue
         emp_id = int(v.from_employee_id or 0)
         if emp_id <= 0:
             continue

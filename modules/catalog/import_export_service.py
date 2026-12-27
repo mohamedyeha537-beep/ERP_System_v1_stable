@@ -508,11 +508,6 @@ def import_products_csv(
             show_in_shop = shop_raw not in ("0", "false", "no")
         else:
             show_in_shop = show_in_pos
-        direct_raw = (row.get("direct_purchase_enabled") or "").strip()
-        if direct_raw:
-            direct_purchase_enabled = direct_raw not in ("0", "false", "no")
-        else:
-            direct_purchase_enabled = kind == ProductKind.FINAL_SELLABLE
         notes = (row.get("notes") or "").strip() or None
 
         existing = _find_product(db, sku or "", name)
@@ -540,9 +535,7 @@ def import_products_csv(
             existing.is_active = is_active
             existing.show_in_pos = show_in_pos if kind == ProductKind.FINAL_SELLABLE else False
             existing.show_in_shop = show_in_shop if kind == ProductKind.FINAL_SELLABLE else False
-            existing.direct_purchase_enabled = (
-                direct_purchase_enabled if kind == ProductKind.FINAL_SELLABLE else False
-            )
+            existing.direct_purchase_enabled = False
             existing.notes = notes
             result.updated += 1
             continue
@@ -567,9 +560,7 @@ def import_products_csv(
             is_active=is_active,
             show_in_pos=show_in_pos if kind == ProductKind.FINAL_SELLABLE else False,
             show_in_shop=show_in_shop if kind == ProductKind.FINAL_SELLABLE else False,
-            direct_purchase_enabled=(
-                direct_purchase_enabled if kind == ProductKind.FINAL_SELLABLE else False
-            ),
+            direct_purchase_enabled=False,
             notes=notes,
         )
         db.add(p)

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from modules.hotel.availability import (
     UNAVAILABLE_ROOM_STATUSES,
+    build_room_availability_index,
     next_blocking_booking,
     open_booking_on_date,
     room_rentability_on_date,
@@ -19,6 +20,7 @@ from modules.hotel.booking_models import (
     BookingStatus,
     HotelBooking,
     HotelProperty,
+    HotelRoomType,
     RoomPhysicalStatus,
 )
 from modules.hotel.models import HotelRoom
@@ -44,6 +46,16 @@ def _linked_customer_wallet_credit(db: Session, booking: HotelBooking) -> Decima
     return best
 
 
+def _booking_guests_loaded(booking: HotelBooking) -> bool:
+    """True إذا علاقة guests محمّلة مسبقاً (تجنّب N+1 على لوحة الشقق)."""
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        return "guests" not in sa_inspect(booking).unloaded
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def booking_occupants_count(
     booking: HotelBooking | None,
     *,
@@ -55,8 +67,15 @@ def booking_occupants_count(
     """
     if booking is None:
         return 0
-    # استعلام مباشر عند توفر db — أوثق من العلاقة إن لم تُحمَّل
-    if db is not None and getattr(booking, "id", None) is not None:
+    # فضّل العلاقة المحمّلة — لوحة الشقق تُحمّل الضيوف دفعة واحدة
+    if _booking_guests_loaded(booking):
+        guests = list(getattr(booking, "guests", None) or [])
+        named = sum(
+            1 for g in guests if (getattr(g, "full_name", None) or "").strip()
+        )
+        if named > 0:
+            return named
+    elif db is not None and getattr(booking, "id", None) is not None:
         from modules.hotel.booking_models import HotelBookingGuest
         from sqlalchemy import func
 
@@ -100,8 +119,15 @@ def first_resident_contact(
         return "", ""
     name = ""
     phone = ""
-    # استعلام مباشر لأوّل نزيل (is_primary ثم id)
-    if db is not None and getattr(booking, "id", None) is not None:
+    if _booking_guests_loaded(booking):
+        guests = sorted(
+            list(getattr(booking, "guests", None) or []),
+            key=lambda g: (not bool(getattr(g, "is_primary", False)), int(getattr(g, "id", 0) or 0)),
+        )
+        if guests:
+            name = (getattr(guests[0], "full_name", None) or "").strip()
+            phone = (getattr(guests[0], "phone", None) or "").strip()
+    elif db is not None and getattr(booking, "id", None) is not None:
         from modules.hotel.booking_models import HotelBookingGuest
 
         row = db.scalar(
@@ -121,29 +147,31 @@ def first_resident_contact(
             from modules.hotel.booking_service import primary_staying_guest_contact
 
             g_name, g_phone = primary_staying_guest_contact(booking)
-            # primary_staying_guest_contact قد يُرجع guest_name (الحاجز) — لا نستخدمه إذا لم يكن من صف النزلاء
             if not name and g_name:
-                # تحقّق أن الاسم موجود في صفوف النزلاء فقط
-                from modules.hotel.booking_models import HotelBookingGuest
+                guests = list(getattr(booking, "guests", None) or [])
+                if _booking_guests_loaded(booking):
+                    if any(
+                        (getattr(g, "full_name", None) or "").strip() == g_name.strip()
+                        for g in guests
+                    ):
+                        name = g_name.strip()
+                elif db is not None and getattr(booking, "id", None) is not None:
+                    from modules.hotel.booking_models import HotelBookingGuest
 
-                if db is not None and getattr(booking, "id", None) is not None:
                     match = db.scalar(
-                        select(HotelBookingGuest.id).where(
+                        select(HotelBookingGuest.id)
+                        .where(
                             HotelBookingGuest.booking_id == int(booking.id),
                             HotelBookingGuest.full_name == g_name,
-                        ).limit(1)
+                        )
+                        .limit(1)
                     )
                     if match is not None:
-                        name = g_name.strip()
-                else:
-                    guests = list(getattr(booking, "guests", None) or [])
-                    if any((getattr(g, "full_name", None) or "").strip() == g_name.strip() for g in guests):
                         name = g_name.strip()
             if not phone:
                 phone = (g_phone or "").strip()
         except Exception:  # noqa: BLE001
             pass
-    # إن لم يُسجَّل نزيل في الجدول: اسم الحجز من قاعدة البيانات (ليس اسم حساب الشركة)
     if not name:
         name = (getattr(booking, "guest_name", None) or "").strip()
     if not phone:
@@ -396,15 +424,51 @@ def build_room_dashboard(
     prop = db.get(HotelProperty, property_id)
     property_name = (prop.name_ar if prop else "") or "العقار"
 
+    from sqlalchemy.orm import selectinload
+
+    from sqlalchemy.orm import noload
+
     rooms = list(
         db.scalars(
             select(HotelRoom)
+            .options(
+                noload(HotelRoom.media_items),
+                selectinload(HotelRoom.room_type).noload(HotelRoomType.rooms),
+            )
             .where(HotelRoom.property_id == property_id)
             .order_by(HotelRoom.is_active.desc(), HotelRoom.floor, HotelRoom.number)
         ).all()
     )
 
     from modules.hotel.uploads import room_image_public_url
+
+    # حمّل حجوزات اللوحة + النزلاء دفعة واحدة — يقلّل N+1 على كروت الشقق
+    dashboard_bookings = list(
+        db.scalars(
+            select(HotelBooking)
+            .options(
+                selectinload(HotelBooking.guests),
+                noload(HotelBooking.services),
+                noload(HotelBooking.payments),
+                noload(HotelBooking.debts),
+                noload(HotelBooking.room_assignments),
+            )
+            .where(
+                HotelBooking.property_id == property_id,
+                HotelBooking.booking_status.in_(
+                    (
+                        BookingStatus.CHECKED_IN,
+                        BookingStatus.CONFIRMED,
+                        BookingStatus.PENDING,
+                    )
+                ),
+            )
+        )
+        .unique()
+        .all()
+    )
+    bookings_by_id = {int(b.id): b for b in dashboard_bookings}
+    avail_index = build_room_availability_index(dashboard_bookings, day=day)
 
     maint_ids = [
         r.id for r in rooms if r.physical_status == RoomPhysicalStatus.MAINTENANCE
@@ -453,7 +517,13 @@ def build_room_dashboard(
     }
 
     for room in rooms:
-        avail, label, key, booking, upcoming = room_rentability_on_date(db, room, day)
+        avail, label, key, booking, upcoming = room_rentability_on_date(
+            db, room, day, index=avail_index
+        )
+        if booking is not None:
+            booking = bookings_by_id.get(int(booking.id), booking)
+        if upcoming is not None:
+            upcoming = bookings_by_id.get(int(upcoming.id), upcoming)
         status_detail = None
         upcoming_booking_id = None
         upcoming_check_in = None
@@ -487,7 +557,9 @@ def build_room_dashboard(
             "cleaning",
             "inactive",
         ):
-            open_b = open_booking_on_date(db, room.id, day)
+            open_b = open_booking_on_date(db, room.id, day, index=avail_index)
+            if open_b is not None:
+                open_b = bookings_by_id.get(int(open_b.id), open_b)
             if open_b is None and upcoming is not None and upcoming.check_in == day:
                 open_b = upcoming
             if open_b is not None:
@@ -507,10 +579,15 @@ def build_room_dashboard(
                     after = day
                     if getattr(booking, "check_out", None):
                         after = booking.check_out - timedelta(days=1)
-                    upcoming = next_blocking_booking(db, room.id, after_day=after)
+                    upcoming = next_blocking_booking(
+                        db, room.id, after_day=after, index=avail_index
+                    )
                     if upcoming is not None and int(upcoming.id) == int(booking.id):
                         upcoming = next_blocking_booking(
-                            db, room.id, after_day=upcoming.check_in
+                            db,
+                            room.id,
+                            after_day=upcoming.check_in,
+                            index=avail_index,
                         )
                     if upcoming is not None:
                         upcoming_booking_id = upcoming.id

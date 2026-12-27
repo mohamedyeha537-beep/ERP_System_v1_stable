@@ -12,7 +12,10 @@ from app.jinja_env import templates
 from modules.authz.models import User
 from modules.authz.permissions import SALES_REFUND, SALES_REFUND_OVERRIDE, SALES_EDIT_INVOICE
 from modules.authz.service import user_has_permission
-from modules.payments.service import list_payment_methods
+from modules.payments.service import (
+    list_payment_methods,
+    list_payment_methods_for_refund_correction,
+)
 from modules.refunds.service import (
     RefundsError,
     create_sale_return,
@@ -22,6 +25,7 @@ from modules.refunds.service import (
     sale_remaining_total,
     search_completed_sales,
 )
+from modules.sales.invoice_actions import user_can_correct_refund_payment
 
 router = APIRouter(prefix="/refunds", tags=["refunds"])
 _refund_perm = require_permission(SALES_REFUND)
@@ -125,6 +129,12 @@ def refunds_sale_detail(
     methods = list_payment_methods(db, only_active=True)
     can_override = user_has_permission(user, SALES_REFUND_OVERRIDE)
     can_edit_invoice = user_has_permission(user, SALES_EDIT_INVOICE)
+    can_correct_refund = user_can_correct_refund_payment(user)
+    correction_methods = (
+        list_payment_methods_for_refund_correction(db, user=user)
+        if can_correct_refund
+        else []
+    )
     from modules.security.supervisor_otp import PURPOSE_POS_REFUND, otp_purpose_required
 
     pos_refund_otp_required = otp_purpose_required(db, PURPOSE_POS_REFUND)
@@ -136,6 +146,8 @@ def refunds_sale_detail(
             "methods": methods,
             "can_override": can_override,
             "can_edit_invoice": can_edit_invoice,
+            "can_correct_refund": can_correct_refund,
+            "correction_methods": correction_methods,
             "pos_refund_otp_required": pos_refund_otp_required,
             "saved_return_id": request.query_params.get("saved"),
             "error": request.query_params.get("error"),
@@ -245,6 +257,50 @@ async def refunds_create(
 
     return RedirectResponse(
         f"/refunds/sale/{sale_id}?saved={sale_return.id}",
+        status_code=302,
+    )
+
+
+@router.post("/return/{sale_return_id}/change-payment", response_class=HTMLResponse)
+async def refunds_change_payment(
+    request: Request,
+    sale_return_id: int,
+    db: DBSession,
+    user: User = Depends(_refund_perm),
+):
+    from modules.payments.service import PaymentsError, correct_refund_payment_method
+
+    sale_return = get_sale_return(db, sale_return_id)
+    if sale_return is None:
+        return RedirectResponse(
+            "/refunds?error=" + quote("سند الاسترداد غير موجود."),
+            status_code=302,
+        )
+    sale_id = int(sale_return.original_sale_id)
+    if not user_can_correct_refund_payment(user):
+        return _sale_error_redirect(sale_id, "ليست لديك صلاحية تصحيح وسيلة الاسترداد.")
+    form = await request.form()
+    try:
+        pm_id = int(str(form.get("payment_method_id") or "").strip())
+    except ValueError:
+        return _sale_error_redirect(sale_id, "وسيلة الاسترداد غير صالحة.")
+    try:
+        correct_refund_payment_method(db, sale_return_id, pm_id, user_id=user.id)
+        db.commit()
+    except PaymentsError as exc:
+        db.rollback()
+        return _sale_error_redirect(sale_id, exc)
+    except Exception:
+        db.rollback()
+        log.exception(
+            "refund payment correction failed for sale_return_id=%s", sale_return_id
+        )
+        return _sale_error_redirect(
+            sale_id,
+            "تعذّر تصحيح وسيلة الاسترداد. لم يتم حفظ التغيير.",
+        )
+    return RedirectResponse(
+        f"/refunds/sale/{sale_id}?saved=refund_method_fixed",
         status_code=302,
     )
 

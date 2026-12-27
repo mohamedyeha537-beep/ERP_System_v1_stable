@@ -3,9 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
 
 from app.deps import get_current_user, get_db_session
 from app.upload_authorization import user_may_access_upload
@@ -63,12 +62,7 @@ def _guess_media_type(path: Path) -> str | None:
 
 
 @router.get("/uploads/{file_path:path}")
-def serve_upload(
-    file_path: str,
-    request: Request,
-    db: Session = Depends(get_db_session),
-    user=Depends(get_current_user),
-):
+def serve_upload(file_path: str, request: Request):
     fp = _resolve_upload_path(file_path)
     if fp is None:
         raise HTTPException(status_code=404, detail="الملف غير موجود.")
@@ -78,11 +72,17 @@ def serve_upload(
     if _is_public_path(file_path):
         return FileResponse(fp, media_type=media)
 
-    if user is None:
-        raise HTTPException(status_code=401, detail="يجب تسجيل الدخول لعرض هذا الملف.")
+    db_gen = get_db_session()
+    db = next(db_gen)
+    try:
+        user = get_current_user(request, db)
+        if user is None:
+            raise HTTPException(status_code=401, detail="يجب تسجيل الدخول لعرض هذا الملف.")
 
-    if not user_may_access_upload(db, user, file_path):
-        # 404 وليس 403 لتقليل تسريب وجود الملف
-        raise HTTPException(status_code=404, detail="الملف غير موجود.")
+        if not user_may_access_upload(db, user, file_path):
+            # 404 وليس 403 لتقليل تسريب وجود الملف
+            raise HTTPException(status_code=404, detail="الملف غير موجود.")
 
-    return FileResponse(fp, media_type=media)
+        return FileResponse(fp, media_type=media)
+    finally:
+        db_gen.close()

@@ -15,12 +15,15 @@ class BomExplosionError(Exception):
 
 
 def product_has_recipe(db: Session, product_id: int) -> bool:
-    row = db.execute(
-        select(BillOfMaterialsLine.id)
-        .where(BillOfMaterialsLine.parent_product_id == product_id)
-        .limit(1)
-    ).scalar_one_or_none()
-    return row is not None
+    cache = db.info.get("_bom_parent_ids")
+    if not isinstance(cache, set):
+        cache = {
+            int(pid)
+            for pid in db.scalars(select(BillOfMaterialsLine.parent_product_id).distinct()).all()
+            if pid is not None
+        }
+        db.info["_bom_parent_ids"] = cache
+    return int(product_id) in cache
 
 
 def can_have_bom(parent: Product) -> bool:
@@ -77,6 +80,10 @@ def expand_bom_requirements(
         ).all()
     )
     if not lines:
+        from modules.catalog.staff_consumption import product_is_staff_consumption
+
+        if product is not None and product_is_staff_consumption(product):
+            return {product_id: quantity.quantize(Decimal("0.0001"))}
         if (
             product is not None
             and product.kind == ProductKind.FINAL_SELLABLE

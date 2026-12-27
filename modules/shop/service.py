@@ -11,7 +11,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from modules.catalog.models import Product, ProductCategory, ProductKind
-from modules.catalog.service import assert_product_sellable
+from modules.catalog.service import (
+    assert_product_customer_channel_allowed,
+    assert_product_sellable,
+    product_is_pos_only,
+)
 from modules.customers.service import require_valid_phone
 from modules.delivery.service import list_zones
 from modules.shop.models import ShopProductRating
@@ -139,6 +143,10 @@ def _product_image_url(product: Product) -> str | None:
 
 
 def _assert_product_shop_visible(db: Session, product: Product) -> None:
+    try:
+        assert_product_customer_channel_allowed(product)
+    except Exception as exc:
+        raise ShopError(str(exc)) from exc
     if not product.is_active or not product.show_in_shop:
         raise ShopError("هذا الصنف غير معروض في المتجر الإلكتروني.")
     if product.category_id is not None and int(product.category_id) not in _shop_visible_category_ids(db):
@@ -161,7 +169,8 @@ def list_shop_products(db: Session, *, category_id: int | None = None) -> list[P
     products = [
         p
         for p in db.scalars(stmt).all()
-        if p.category_id is None or int(p.category_id) in visible_cat_ids
+        if (p.category_id is None or int(p.category_id) in visible_cat_ids)
+        and not product_is_pos_only(p)
     ]
     if category_id is None:
         return products
@@ -208,7 +217,8 @@ def _fetch_shop_products(db: Session) -> list[Product]:
     return [
         p
         for p in db.scalars(stmt).all()
-        if p.category_id is None or int(p.category_id) in visible_cat_ids
+        if (p.category_id is None or int(p.category_id) in visible_cat_ids)
+        and not product_is_pos_only(p)
     ]
 
 

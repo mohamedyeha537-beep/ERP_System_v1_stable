@@ -3,10 +3,23 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session
 
 from modules.inventory.models import InventoryLot, InventoryLotConsumption, StockMovement
+
+
+def _invalidate_cost_caches(session: Session, _flush_context) -> None:
+    session.info.pop("_fifo_unit_cost_map", None)
+    session.info.pop("_avg_unit_cost_per_product", None)
+    session.info.pop("_bom_lines_by_parent", None)
+    session.info.pop("_bom_parent_ids", None)
+    session.info.pop("_bom_parent_products", None)
+    session.info.pop("_product_ref_cost", None)
+    session.info.pop("_packaging_unit_cost", None)
+
+
+event.listen(Session, "after_flush", _invalidate_cost_caches)
 
 
 def movement_consumption_cost(db: Session, movement_id: int) -> Decimal:
@@ -88,15 +101,25 @@ def sale_fifo_cogs(db: Session, sale_id: int) -> Decimal | None:
 
 
 def fifo_unit_cost_map(db: Session) -> dict[int, Decimal]:
-    """تكلفة الوحدة التالية لكل صنف — من أقدم دفعة (FIFO)."""
-    from modules.inventory.lots import fifo_next_unit_cost
-
-    product_ids = list(db.scalars(select(InventoryLot.product_id).distinct()).all())
+    """تكلفة الوحدة التالية لكل صنف — من أقدم دفعة متبقية (FIFO) باستعلام واحد."""
+    cached = db.info.get("_fifo_unit_cost_map")
+    if isinstance(cached, dict):
+        return dict(cached)
+    rows = db.execute(
+        select(InventoryLot.product_id, InventoryLot.unit_cost, InventoryLot.id)
+        .where(
+            InventoryLot.product_id.is_not(None),
+            InventoryLot.qty_remaining > 0,
+        )
+        .order_by(InventoryLot.id.asc())
+    ).all()
     out: dict[int, Decimal] = {}
-    for pid in product_ids:
+    for pid, cost, _lot_id in rows:
         if pid is None:
             continue
-        cost = fifo_next_unit_cost(db, int(pid))
-        if cost is not None:
-            out[int(pid)] = cost
+        key = int(pid)
+        if key in out:
+            continue
+        out[key] = Decimal(str(cost or 0)).quantize(Decimal("0.001"))
+    db.info["_fifo_unit_cost_map"] = dict(out)
     return out

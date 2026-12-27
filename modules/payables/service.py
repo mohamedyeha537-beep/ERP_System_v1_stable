@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, noload, selectinload
 
 from modules.payments.models import (
     Purchase,
@@ -227,10 +227,14 @@ def payables_summary(
         .group_by(PurchasePayment.purchase_id)
         .subquery()
     )
-    stmt = select(
-        Purchase,
-        func.coalesce(paid_sq.c.paid, 0),
-    ).outerjoin(paid_sq, paid_sq.c.purchase_id == Purchase.id)
+    stmt = (
+        select(
+            Purchase,
+            func.coalesce(paid_sq.c.paid, 0),
+        )
+        .outerjoin(paid_sq, paid_sq.c.purchase_id == Purchase.id)
+        .options(noload(Purchase.lines), noload(Purchase.payments))
+    )
     if kind is not None:
         stmt = stmt.where(Purchase.kind == kind)
     domain_vals = purchase_domain_db_values(domain)
@@ -331,7 +335,12 @@ def list_inventory_supplier_names(db: Session) -> list[str]:
     return [str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()]
 
 
-def inventory_purchase_row_view(db: Session, purchase: Purchase) -> InventoryPurchaseRowView:
+def inventory_purchase_row_view(
+    db: Session,
+    purchase: Purchase,
+    *,
+    paid_amount: Decimal | None = None,
+) -> InventoryPurchaseRowView:
     from modules.payments.cost_reference import (
         effective_purchase_amount,
         is_cost_reference_purchase,
@@ -350,8 +359,16 @@ def inventory_purchase_row_view(db: Session, purchase: Purchase) -> InventoryPur
             is_cost_reference=True,
         )
     amt = Decimal(str(purchase.amount or 0)).quantize(Decimal("0.001"))
-    paid = sum_purchase_payments(db, purchase.id)
-    outstanding = purchase_outstanding(db, purchase)
+    if paid_amount is None:
+        paid = sum_purchase_payments(db, purchase.id)
+        outstanding = purchase_outstanding(db, purchase)
+    else:
+        paid = Decimal(str(paid_amount or 0)).quantize(Decimal("0.001"))
+        outstanding = amt - paid
+        if outstanding < 0:
+            outstanding = Decimal("0")
+        else:
+            outstanding = outstanding.quantize(Decimal("0.001"))
     status = _classify_pay_status(amt, paid, outstanding)
     return InventoryPurchaseRowView(
         purchase=purchase,
@@ -370,9 +387,14 @@ def build_inventory_purchase_list_views(
     *,
     pay_filter: str | None = None,
 ) -> tuple[list[InventoryPurchaseRowView], PurchasesListSummary]:
+    from modules.payments.service import sum_purchase_payments_map
+
+    paid_map = sum_purchase_payments_map(db, [int(p.id) for p in purchases])
     views: list[InventoryPurchaseRowView] = []
     for p in purchases:
-        v = inventory_purchase_row_view(db, p)
+        v = inventory_purchase_row_view(
+            db, p, paid_amount=paid_map.get(int(p.id), Decimal("0"))
+        )
         if pay_filter and pay_filter not in ("", "all"):
             try:
                 pf = PurchasePayStatus(pay_filter.lower())

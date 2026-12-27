@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.deps import DBSession, require_module
 from app.jinja_env import templates
 from modules.catalog.models import Product
-from modules.catalog.service import pos_visible_product_criteria
+from modules.catalog.service import stay_portal_product_criteria
 from modules.hotel.portal_service import (
     BookingError,
     portal_can_order,
@@ -151,7 +151,7 @@ def stay_my_booking(request: Request, token: str, db: DBSession):
     if portal_can_order(db, token):
         products = list(
             db.scalars(
-                select(Product).where(pos_visible_product_criteria()).order_by(Product.name_ar)
+                select(Product).where(stay_portal_product_criteria()).order_by(Product.name_ar)
             ).all()
         )[:80]
     return templates.TemplateResponse(

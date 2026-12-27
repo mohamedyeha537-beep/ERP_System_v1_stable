@@ -8,6 +8,10 @@
 2) `clear_all_except_users` — يحذف كل البيانات التشغيلية مع الكتالوج والإعدادات،
    ويُبقي فقط: المستخدمون، الأدوار، الصلاحيات (ضرورية للدخول).
 3) `factory_reset` — يحذف ملف قاعدة البيانات بالكامل (يتم على القرص).
+
+افتتاح يوم جديد للمطعم (بدون مسح الحجوزات/الأصناف/العملاء):
+- `preview_soft_open_day` — معاينة أعداد فقط
+- `soft_open_as_new_day` — تسوية وجبات الشقق + مستوى مطعم ٣ (مبيعات/مشتريات/مخزون/جلسات)
 """
 
 from __future__ import annotations
@@ -153,32 +157,49 @@ def _sqlalchemy_url():
 def _mysql_bin_candidates() -> list[Path]:
     """مسارات شائعة لمجلد mysql/bin (Windows/Linux) عندما لا يكون على PATH."""
     candidates: list[Path] = []
-    env_bin = (os.environ.get("MYSQL_BIN") or os.environ.get("MYSQL_BIN_DIR") or "").strip()
+    # .env عبر Settings (كان يُتجاهل سابقاً بسبب extra=ignore) + متغيرات البيئة
+    try:
+        settings_bin = (get_settings().mysql_bin or "").strip()
+    except Exception:
+        settings_bin = ""
+    env_bin = (
+        settings_bin
+        or (os.environ.get("MYSQL_BIN") or os.environ.get("MYSQL_BIN_DIR") or "").strip()
+    )
     if env_bin:
         candidates.append(Path(env_bin))
 
-    # Windows — XAMPP / Laragon / MySQL Installer
+    # Windows — XAMPP / Laragon / MySQL Installer / WAMP
     for base in (
         Path(r"C:\xampp\mysql\bin"),
         Path(r"C:\XAMPP\mysql\bin"),
         Path(r"D:\xampp\mysql\bin"),
+        Path(r"E:\xampp\mysql\bin"),
+        Path(r"C:\wamp64\bin\mysql"),
+        Path(r"C:\wamp\bin\mysql"),
         Path(r"C:\laragon\bin\mysql"),
         Path(r"C:\Program Files\MySQL"),
         Path(r"C:\Program Files (x86)\MySQL"),
         Path(r"C:\Program Files\MariaDB"),
         Path(r"C:\Program Files (x86)\MariaDB"),
+        Path(r"C:\ProgramData\chocolatey\bin"),
+        Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\MySQL")),
     ):
         if not base.exists():
             continue
         if (base / "mysqldump.exe").exists() or (base / "mysql.exe").exists():
             candidates.append(base)
             continue
-        # MySQL Server 8.0\bin أو MariaDB 10.x\bin
+        # MySQL Server 8.0\bin أو MariaDB 10.x\bin أو wamp mysql8.x.x\bin
         try:
             for child in sorted(base.iterdir(), reverse=True):
-                bin_dir = child / "bin"
-                if bin_dir.is_dir():
+                bin_dir = child / "bin" if child.is_dir() else None
+                if bin_dir is not None and bin_dir.is_dir():
                     candidates.append(bin_dir)
+                elif child.is_dir() and (
+                    (child / "mysqldump.exe").exists() or (child / "mysql.exe").exists()
+                ):
+                    candidates.append(child)
         except OSError:
             pass
 
@@ -197,17 +218,31 @@ def _mysql_bin_candidates() -> list[Path]:
 
 
 def _resolve_mysql_tool(tool: str) -> str:
-    """يعيد مسار mysqldump أو mysql — من env أو PATH أو المواقع الشائعة."""
+    """يعيد مسار mysqldump أو mysql — من .env/Settings أو PATH أو المواقع الشائعة."""
     tool = (tool or "").strip().lower()
     if tool not in ("mysqldump", "mysql"):
         raise ValueError(f"أداة MySQL غير معروفة: {tool}")
 
+    try:
+        settings = get_settings()
+        settings_explicit = (
+            (settings.mysqldump_path if tool == "mysqldump" else settings.mysql_path)
+            or ""
+        ).strip()
+    except Exception:
+        settings_explicit = ""
+
     env_key = "MYSQLDUMP_PATH" if tool == "mysqldump" else "MYSQL_PATH"
-    explicit = (os.environ.get(env_key) or "").strip()
+    explicit = settings_explicit or (os.environ.get(env_key) or "").strip()
     if explicit:
         p = Path(explicit)
         if p.is_file():
             return str(p)
+        # إن مُرّر مجلد بالخطأ
+        for name in (f"{tool}.exe", tool):
+            nested = p / name if p.is_dir() else p.parent / name
+            if nested.is_file():
+                return str(nested)
 
     found = shutil.which(tool) or shutil.which(f"{tool}.exe")
     if found:
@@ -364,6 +399,64 @@ def _make_backup_postgresql(target_dir: Path) -> Path:
     return dst
 
 
+def _make_backup_mysql_python(dst: Path) -> Path:
+    """نسخ احتياطي عبر PyMySQL عندما لا تتوفر أداة mysqldump على الجهاز."""
+    import pymysql
+    from pymysql.constants import CLIENT
+
+    url = _sqlalchemy_url()
+    conn = pymysql.connect(
+        host=url.host or "127.0.0.1",
+        port=int(url.port or 3306),
+        user=url.username or "root",
+        password=url.password or "",
+        database=url.database or "pos_db",
+        charset="utf8mb4",
+        client_flag=CLIENT.MULTI_STATEMENTS,
+    )
+    try:
+        with conn.cursor() as cur, dst.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write("-- POS Python backup (mysqldump unavailable)\n")
+            fh.write("SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n")
+            cur.execute("SHOW FULL TABLES")
+            tables = [r[0] for r in cur.fetchall()]
+            for table in tables:
+                cur.execute(f"SHOW CREATE TABLE `{table}`")
+                create_row = cur.fetchone()
+                create_sql = create_row[1] if create_row else None
+                fh.write(f"\nDROP TABLE IF EXISTS `{table}`;\n")
+                if create_sql:
+                    fh.write(f"{create_sql};\n")
+                cur.execute(f"SELECT * FROM `{table}`")
+                cols = [d[0] for d in (cur.description or [])]
+                if not cols:
+                    continue
+                col_list = ", ".join(f"`{c}`" for c in cols)
+                while True:
+                    rows = cur.fetchmany(200)
+                    if not rows:
+                        break
+                    for row in rows:
+                        values = []
+                        for v in row:
+                            if v is None:
+                                values.append("NULL")
+                            elif isinstance(v, (bytes, bytearray)):
+                                values.append("0x" + bytes(v).hex())
+                            elif isinstance(v, (int, float)):
+                                values.append(str(v))
+                            else:
+                                s = str(v).replace("\\", "\\\\").replace("'", "\\'")
+                                values.append(f"'{s}'")
+                        fh.write(
+                            f"INSERT INTO `{table}` ({col_list}) VALUES ({', '.join(values)});\n"
+                        )
+            fh.write("\nSET FOREIGN_KEY_CHECKS=1;\n")
+    finally:
+        conn.close()
+    return dst
+
+
 def _make_backup_mysql(target_dir: Path) -> Path:
     import subprocess
 
@@ -377,11 +470,9 @@ def _make_backup_mysql(target_dir: Path) -> Path:
 
     try:
         dump_bin = _resolve_mysql_tool("mysqldump")
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            "أداة mysqldump غير موجودة. ثبّت MySQL client أو عيّن MYSQL_BIN "
-            r"(مثال Windows: C:\xampp\mysql\bin) أو MYSQLDUMP_PATH."
-        ) from exc
+    except FileNotFoundError:
+        # جهاز بلا XAMPP/mysqldump — نسخ عبر الاتصال الحالي
+        return _make_backup_mysql_python(dst)
 
     try:
         with _mysql_client_cmd(dump_bin) as (cmd, url):
@@ -412,11 +503,9 @@ def _make_backup_mysql(target_dir: Path) -> Path:
             )
             try:
                 subprocess.run(cmd, check=True, capture_output=True, text=True)
-            except FileNotFoundError as exc:
+            except FileNotFoundError:
                 dst.unlink(missing_ok=True)
-                raise RuntimeError(
-                    "أداة mysqldump غير موجودة. ثبّت MySQL client أو عيّن MYSQL_BIN / MYSQLDUMP_PATH."
-                ) from exc
+                return _make_backup_mysql_python(dst)
             except subprocess.CalledProcessError as exc:
                 dst.unlink(missing_ok=True)
                 detail = (exc.stderr or exc.stdout or str(exc)).strip()
@@ -1044,6 +1133,7 @@ def clear_room_settlements(
     *,
     user_id: int | None = None,
     restore_inventory: bool = True,
+    commit: bool = True,
 ) -> dict[str, int]:
     """تصفير قائمة تسوية وجبات الشقق — دون مسح الحجوزات أو العملاء."""
     from modules.hotel.room_charge_admin import clear_all_open_room_settlements
@@ -1051,7 +1141,8 @@ def clear_room_settlements(
     counts = clear_all_open_room_settlements(
         db, user_id=user_id, restore_inventory=restore_inventory
     )
-    db.commit()
+    if commit:
+        db.commit()
     return counts
 
 
@@ -1158,7 +1249,9 @@ def clear_inventory_and_purchases(db: Session) -> dict[str, int]:
     return counts
 
 
-def clear_restaurant_sales_purchases_inventory(db: Session) -> dict[str, int]:
+def clear_restaurant_sales_purchases_inventory(
+    db: Session, *, commit: bool = True
+) -> dict[str, int]:
     """مستوى مطعم ٣: مخزون + مشتريات + مبيعات المطعم + جلسات الكاشير.
 
     لا يمس حجوزات الفندق ولا جلسات الاستقبال ولا العملاء ولا الأصناف.
@@ -1214,8 +1307,124 @@ def clear_restaurant_sales_purchases_inventory(db: Session) -> dict[str, int]:
             )
 
     _zero_stock_balances(db, counts)
-    db.commit()
+    if commit:
+        db.commit()
     return counts
+
+
+def _safe_count(db: Session, sql: str) -> int:
+    try:
+        return int(db.execute(text(sql)).scalar() or 0)
+    except Exception:
+        return 0
+
+
+def preview_soft_open_day(
+    db: Session,
+    *,
+    include_restaurant_ops: bool = True,
+    include_room_settlements: bool = True,
+    include_inventory: bool = True,
+    include_purchases: bool = True,
+) -> dict[str, int | str | bool]:
+    """معاينة فقط — أعداد ما سيُمس عند «افتتاح كيوم جديد» دون حذف أي شيء.
+
+    لا يمس حجوزات الفندق ولا العملاء ولا الأصناف.
+    """
+    preview: dict[str, int | str | bool] = {
+        "hotel_bookings_kept": True,
+        "catalog_kept": True,
+        "customers_kept": True,
+    }
+    if include_restaurant_ops:
+        preview["sales"] = _safe_count(db, "SELECT COUNT(*) FROM sales") if _table_exists(db, "sales") else 0
+        preview["sale_lines"] = (
+            _safe_count(db, "SELECT COUNT(*) FROM sale_lines") if _table_exists(db, "sale_lines") else 0
+        )
+        preview["pos_shifts"] = (
+            _safe_count(db, "SELECT COUNT(*) FROM pos_shifts") if _table_exists(db, "pos_shifts") else 0
+        )
+        preview["kitchen_tickets"] = (
+            _safe_count(db, "SELECT COUNT(*) FROM kitchen_tickets")
+            if _table_exists(db, "kitchen_tickets")
+            else 0
+        )
+    if include_purchases:
+        preview["purchases_inventory_expense"] = (
+            _safe_count(
+                db,
+                "SELECT COUNT(*) FROM purchases WHERE kind IN ('INVENTORY','EXPENSE')",
+            )
+            if _table_exists(db, "purchases")
+            else 0
+        )
+    if include_inventory:
+        preview["stock_movements"] = (
+            _safe_count(db, "SELECT COUNT(*) FROM stock_movements")
+            if _table_exists(db, "stock_movements")
+            else 0
+        )
+        preview["stock_balances_nonzero"] = (
+            _safe_count(db, "SELECT COUNT(*) FROM stock_balances WHERE quantity <> 0")
+            if _table_exists(db, "stock_balances")
+            else 0
+        )
+    if include_room_settlements:
+        if _table_exists(db, "hotel_room_charges"):
+            preview["open_room_charges"] = _safe_count(
+                db,
+                "SELECT COUNT(*) FROM hotel_room_charges WHERE is_settled = 0",
+            )
+        else:
+            preview["open_room_charges"] = 0
+    preview["confirm_phrase"] = "افتتاح كيوم جديد"
+    return preview
+
+
+SOFT_OPEN_CONFIRM_PHRASE = "افتتاح كيوم جديد"
+
+
+def soft_open_as_new_day(
+    db: Session,
+    *,
+    user_id: int | None = None,
+    include_restaurant_ops: bool = True,
+    include_room_settlements: bool = True,
+    restore_settlement_inventory: bool = False,
+) -> dict[str, int]:
+    """تنفيذ «افتتاح كيوم جديد»: تسوية الشقق ثم عمليات المطعم (مستوى ٣).
+
+    لا يمسح حجوزات الفندق ولا الأصناف ولا العملاء.
+    الترتيب: التسوية أولاً (لتفريغ قائمة الوجبات بشكل صحيح) ثم حذف المبيعات/المشتريات/المخزون.
+    """
+    counts: dict[str, int | str] = {}
+    # commit=False على الخطوتين ثم commit واحد — يقلّل حالة «نصف تصفير» عند فشل الخطوة الثانية.
+    # ملاحظة: إن فُعّل إرجاع المخزون فقد تُنفَّذ commits جزئية داخل مسار التسوية نفسه.
+    if include_room_settlements:
+        sett = clear_room_settlements(
+            db,
+            user_id=user_id,
+            restore_inventory=restore_settlement_inventory,
+            commit=False,
+        )
+        for k, v in sett.items():
+            key = f"settlement_{k}"
+            if isinstance(v, bool):
+                counts[key] = int(v)
+            elif isinstance(v, int):
+                counts[key] = v
+            elif isinstance(v, str) and v:
+                counts[key] = v
+            else:
+                try:
+                    counts[key] = int(v)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+    if include_restaurant_ops:
+        ops = clear_restaurant_sales_purchases_inventory(db, commit=False)
+        counts.update(ops)
+    db.commit()
+    return counts  # type: ignore[return-value]
 
 
 def clear_transactions(db: Session, *, keep_fixed_assets: bool = True) -> dict[str, int]:

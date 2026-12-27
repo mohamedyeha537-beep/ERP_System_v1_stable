@@ -11,6 +11,7 @@
   var pollTimer = null;
   var inFlight = false;
   var abortCtrl = null;
+  var refreshAfterFlight = false;
   var BASE_MS = 20000;
   var MAX_MS = 120000;
   var backoffMs = BASE_MS;
@@ -89,6 +90,41 @@
     }
   }
 
+  function railSaleCount(incomingId) {
+    var root = document.getElementById(incomingId);
+    if (!root) return 0;
+    var holder = root.querySelector("[data-web-chat-sale-ids]");
+    if (!holder) return 0;
+    return (holder.getAttribute("data-web-chat-sale-ids") || "")
+      .split(",")
+      .map(function (p) { return parseInt(p, 10); })
+      .filter(function (n) { return n > 0; }).length;
+  }
+
+  function setRailBadge(railId, count) {
+    var section = document.querySelector('.pos-rail-section[data-rail-id="' + railId + '"]');
+    if (!section) return;
+    var title = section.querySelector(".pos-rail-section__title");
+    if (!title) return;
+    var badge = title.querySelector(".pos-rail-chat-badge");
+    if (count > 0) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "pos-rail-chat-badge";
+        title.appendChild(document.createTextNode(" "));
+        title.appendChild(badge);
+      }
+      badge.textContent = String(count);
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  function syncRailChatBadges() {
+    setRailBadge("delivery", railSaleCount("pos-chat-delivery-incoming"));
+    setRailBadge("pickup", railSaleCount("pos-chat-pickup-incoming"));
+  }
+
   function bindOpenButtons(root) {
     if (global.initPosOpenOrderLinks) global.initPosOpenOrderLinks();
     if (!root) return;
@@ -142,7 +178,7 @@
       return;
     }
     if (inFlight) {
-      schedulePoll(backoffMs);
+      refreshAfterFlight = true;
       return;
     }
     inFlight = true;
@@ -170,6 +206,7 @@
           }
         });
         syncKnownIds();
+        syncRailChatBadges();
         backoffMs = BASE_MS;
       })
       .catch(function (err) {
@@ -178,6 +215,11 @@
       })
       .finally(function () {
         inFlight = false;
+        if (refreshAfterFlight) {
+          refreshAfterFlight = false;
+          pollChatRails();
+          return;
+        }
         if (!document.hidden) schedulePoll(backoffMs);
       });
   }
@@ -190,6 +232,7 @@
   function boot() {
     bindOpenButtons(document);
     syncKnownIds();
+    syncRailChatBadges();
     startPoll();
     document.body.addEventListener("click", unlockAudioOnce, { once: true });
     document.body.addEventListener("keydown", unlockAudioOnce, { once: true });
@@ -212,11 +255,14 @@
     if (!t) return;
     if (
       t.id === "pos-order-hub"
+      || t.id === "pos-sidebar-live"
       || t.id === "pos-chat-delivery-incoming"
       || t.id === "pos-chat-pickup-incoming"
     ) {
       bindOpenButtons(t);
       syncKnownIds();
+      syncRailChatBadges();
+      pollChatRails();
     }
   });
 

@@ -80,17 +80,24 @@ def whatsapp_send_blocker(db: Session) -> str | None:
 
 
 def _template_vars(db: Session, payload: dict) -> dict:
+    from modules.customers.service import format_loyalty_points_display
+
+    def _pts(raw, *, default: str = "0") -> str:
+        if raw is None or raw == "":
+            return default
+        return format_loyalty_points_display(raw)
+
     store = get_setting(db, "store_name", "نقطة البيع")
     vars_out = {
         "store_name": store,
         "customer_name": payload.get("customer_name") or payload.get("name") or "عميلنا",
         "phone": payload.get("phone") or "",
-        "points": payload.get("points") or "0",
+        "points": _pts(payload.get("points")),
         "points_value": payload.get("points_value") or "0",
-        "earned_points": payload.get("earned_points") or "0",
+        "earned_points": _pts(payload.get("earned_points")),
         "earned_points_value": payload.get("earned_points_value") or "0",
         "earn_line": payload.get("earn_line") or "",
-        "balance": payload.get("balance") or "0",
+        "balance": _pts(payload.get("balance")),
         "balance_value": payload.get("balance_value") or "0",
         "sale_id": payload.get("sale_id") or payload.get("order_id") or "",
         "order_id": payload.get("order_id") or payload.get("sale_id") or "",
@@ -103,9 +110,9 @@ def _template_vars(db: Session, payload: dict) -> dict:
         "referral_share_block": payload.get("referral_share_block")
         or payload.get("referral_code_line")
         or "",
-        "buyer_points": payload.get("buyer_points") or "",
+        "buyer_points": _pts(payload.get("buyer_points"), default=""),
         "buyer_points_value": payload.get("buyer_points_value") or payload.get("points_value") or "0",
-        "referrer_points": payload.get("referrer_points") or "",
+        "referrer_points": _pts(payload.get("referrer_points"), default=""),
         "referrer_name": payload.get("referrer_name") or "",
     }
     return vars_out

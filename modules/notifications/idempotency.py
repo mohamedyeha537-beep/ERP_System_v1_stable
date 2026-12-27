@@ -102,6 +102,14 @@ def build_idempotency_key(
             str(payload.get("product_id") or 0),
             str(payload.get("share_nonce") or source_id or 0),
         ]
+    elif event_key == "kitchen.order_delayed":
+        # تكرار التنبيه: notify_slot يميّز كل جولة إرسال
+        parts = [
+            event_key,
+            str(source_id or payload.get("ticket_id") or 0),
+            str(payload.get("notify_slot") or ""),
+            recipient_type,
+        ]
     elif event_key.startswith(("referral.", "kitchen.", "loyalty.account")):
         parts = [event_key, str(source_id or 0), recipient_type]
     elif event_key == "treasury.handoff_pending":

@@ -57,21 +57,31 @@ def authenticate_agent(db: Session, token: str | None) -> PrintAgent | None:
     return agent
 
 
+def _active_kitchen_section_id(db: Session, section_id: int | None) -> int | None:
+    """يرفض أقساماً معطّلة (مثل SALAD) حتى لا تُسقط بنود السلطات من KDS."""
+    if section_id is None:
+        return None
+    sec = db.get(KitchenSection, int(section_id))
+    if sec is None or not bool(sec.is_active):
+        return None
+    return int(sec.id)
+
+
 def resolve_kitchen_section_id(db: Session, product: Product) -> int | None:
     if product.kitchen_section_id is not None:
-        return product.kitchen_section_id
+        active = _active_kitchen_section_id(db, product.kitchen_section_id)
+        if active is not None:
+            return active
     if product.kitchen_department_id is not None:
-        sec = db.execute(
-            select(KitchenSection.id).where(
-                KitchenSection.id == product.kitchen_department_id
-            )
-        ).scalar_one_or_none()
-        if sec is not None:
-            return int(sec)
+        active = _active_kitchen_section_id(db, product.kitchen_department_id)
+        if active is not None:
+            return active
     cat = product.category
     while cat is not None:
         if cat.kitchen_section_id is not None:
-            return cat.kitchen_section_id
+            active = _active_kitchen_section_id(db, cat.kitchen_section_id)
+            if active is not None:
+                return active
         if cat.parent_id is not None and cat.parent is None:
             cat = db.get(ProductCategory, cat.parent_id)
         else:
@@ -135,7 +145,10 @@ def build_kitchen_ticket_text(
     is_supplement: bool = False,
     line_qty_overrides: dict[int, Decimal] | None = None,
     complimentary_label: str | None = None,
+    destination_label: str | None = None,
 ) -> str:
+    from modules.sales.order_destination import order_destination_label
+
     width = 28
     sep = "=" * width
     head = f"تكميل — {section_name}" if is_supplement else f"طلب مطبخ — {section_name}"
@@ -143,8 +156,11 @@ def build_kitchen_ticket_text(
     if is_supplement:
         meta.append(f"*** تابع للطلب #{sale.id} ***")
     meta.append(f"فاتورة #{sale.id}")
-    if sale.table is not None:
-        meta.append(f"طاولة: {sale.table.name_ar}")
+    dest = (destination_label or "").strip() or order_destination_label(
+        sale, audience="kitchen"
+    )
+    if dest:
+        meta.append(dest)
     meta.append(now_local().strftime("%Y-%m-%d %H:%M"))
     body: list[str] = []
     for ln in lines:
@@ -201,6 +217,8 @@ def build_supplement_kitchen_ticket_text(
     sale: Sale,
     section_name: str,
     items: list[tuple[SaleLine, Decimal]],
+    *,
+    destination_label: str | None = None,
 ) -> str:
     lines = [ln for ln, delta in items if delta > 0]
     overrides = {ln.id: delta for ln, delta in items if delta > 0}
@@ -210,6 +228,7 @@ def build_supplement_kitchen_ticket_text(
         lines,
         is_supplement=True,
         line_qty_overrides=overrides,
+        destination_label=destination_label,
     )
 
 
@@ -404,7 +423,11 @@ def enqueue_completed_sale_receipt(
         ),
         paper_width=paper_w,
     )
-    logo_url = (brand.get("print_logo_url") or brand.get("logo_url") or "").strip()
+    # فواتير المطعم تستخدم شعار الطباعة أحادي اللون فقط، لا شعار الواجهة الملوّن
+    if sale_uses_hotel_receipt_branding(db, sale):
+        logo_url = (brand.get("print_logo_url") or brand.get("logo_url") or "").strip()
+    else:
+        logo_url = (brand.get("print_logo_url") or "").strip()
     return enqueue_receipt_print(db, sale=sale, text=text, logo_url=logo_url or None)
 
 
@@ -533,7 +556,14 @@ def enqueue_prep_section_prints(db: Session, sale: Sale) -> list[PrintJob]:
             printer = resolve_kitchen_section_printer(db, section)
         if printer is None:
             continue
-        text = build_kitchen_ticket_text(sale, section.name, active)
+        from modules.sales.order_destination import order_destination_label
+
+        text = build_kitchen_ticket_text(
+            sale,
+            section.name,
+            active,
+            destination_label=order_destination_label(sale, db, audience="kitchen"),
+        )
         job = create_print_job(
             db,
             printer=printer,
@@ -558,7 +588,14 @@ def enqueue_prep_section_prints(db: Session, sale: Sale) -> list[PrintJob]:
     if unsectioned_drinks:
         printer = resolve_drinks_printer(db, None)
         if printer is not None:
-            text = build_kitchen_ticket_text(sale, "مشروبات", unsectioned_drinks)
+            from modules.sales.order_destination import order_destination_label
+
+            text = build_kitchen_ticket_text(
+                sale,
+                "مشروبات",
+                unsectioned_drinks,
+                destination_label=order_destination_label(sale, db, audience="kitchen"),
+            )
             job = create_print_job(
                 db,
                 printer=printer,
@@ -571,7 +608,14 @@ def enqueue_prep_section_prints(db: Session, sale: Sale) -> list[PrintJob]:
     if unsectioned_kitchen:
         printer = get_prep_printer(db) or get_receipt_printer(db)
         if printer is not None:
-            text = build_kitchen_ticket_text(sale, "مطبخ", unsectioned_kitchen)
+            from modules.sales.order_destination import order_destination_label
+
+            text = build_kitchen_ticket_text(
+                sale,
+                "مطبخ",
+                unsectioned_kitchen,
+                destination_label=order_destination_label(sale, db, audience="kitchen"),
+            )
             job = create_print_job(
                 db,
                 printer=printer,
@@ -603,11 +647,14 @@ def enqueue_kitchen_ticket_print(
     lines = lines_for_section_ticket(db, ticket, sale)
     if not lines:
         return None
+    from modules.sales.order_destination import order_destination_label
+
     text = build_kitchen_ticket_text(
         sale,
         section.name,
         lines,
         complimentary_label=_table_complimentary_label(db, sale, ticket),
+        destination_label=order_destination_label(sale, db, audience="kitchen"),
     )
     return create_print_job(
         db,
@@ -632,11 +679,14 @@ def enqueue_department_ticket_print(
     printer = get_receipt_printer(db)
     if printer is None:
         return None
+    from modules.sales.order_destination import order_destination_label
+
     text = build_kitchen_ticket_text(
         sale,
         dept_name,
         lines,
         complimentary_label=_table_complimentary_label(db, sale, ticket),
+        destination_label=order_destination_label(sale, db, audience="kitchen"),
     )
     return create_print_job(
         db,
@@ -663,7 +713,14 @@ def enqueue_supplement_kitchen_ticket_print(
     filtered = [(ln, delta) for ln, delta in items if delta > 0]
     if not filtered:
         return None
-    text = build_supplement_kitchen_ticket_text(sale, section.name, filtered)
+    from modules.sales.order_destination import order_destination_label
+
+    text = build_supplement_kitchen_ticket_text(
+        sale,
+        section.name,
+        filtered,
+        destination_label=order_destination_label(sale, db, audience="kitchen"),
+    )
     return create_print_job(
         db,
         printer=printer,
@@ -687,7 +744,14 @@ def enqueue_department_supplement_print(
     printer = get_receipt_printer(db)
     if printer is None:
         return None
-    text = build_supplement_kitchen_ticket_text(sale, dept_name, filtered)
+    from modules.sales.order_destination import order_destination_label
+
+    text = build_supplement_kitchen_ticket_text(
+        sale,
+        dept_name,
+        filtered,
+        destination_label=order_destination_label(sale, db, audience="kitchen"),
+    )
     return create_print_job(
         db,
         printer=printer,

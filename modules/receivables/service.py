@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, unquote
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, noload, selectinload
 
 from modules.customers.models import Customer
 from modules.hotel.models import HotelRoom, RoomCharge
@@ -236,10 +236,64 @@ def _load_completed_sales_with_amounts(db: Session) -> list[tuple[Sale, Decimal,
         .outerjoin(ret_sq, ret_sq.c.sale_id == Sale.id)
         .outerjoin(paid_sq, paid_sq.c.sale_id == Sale.id)
         .where(Sale.status == SaleStatus.COMPLETED)
-        .options(selectinload(Sale.table))
+        .options(
+            selectinload(Sale.table),
+            noload(Sale.lines),
+            noload(Sale.customer),
+            noload(Sale.room),
+        )
         .order_by(Sale.id.desc())
     ).all()
     return [(sale, Decimal(str(ret or 0)), Decimal(str(paid or 0))) for sale, ret, paid in rows]
+
+
+def _load_completed_sale_amount_columns(
+    db: Session,
+) -> list[tuple[int, Decimal, SaleContext, int | None, Decimal, Decimal]]:
+    """أعمدة المبالغ فقط لتلخيص الذمم — بلا كيانات ORM ولا علاقات."""
+    paid_sq = (
+        select(
+            SalePayment.sale_id.label("sale_id"),
+            func.coalesce(func.sum(SalePayment.amount), 0).label("paid"),
+        )
+        .group_by(SalePayment.sale_id)
+        .subquery()
+    )
+    ret_sq = (
+        select(
+            SaleReturn.original_sale_id.label("sale_id"),
+            func.coalesce(func.sum(SaleReturn.total), 0).label("returned"),
+        )
+        .where(SaleReturn.status == SaleReturnStatus.POSTED)
+        .group_by(SaleReturn.original_sale_id)
+        .subquery()
+    )
+    rows = db.execute(
+        select(
+            Sale.id,
+            Sale.total,
+            Sale.context_type,
+            Sale.booking_id,
+            func.coalesce(ret_sq.c.returned, 0),
+            func.coalesce(paid_sq.c.paid, 0),
+        )
+        .outerjoin(ret_sq, ret_sq.c.sale_id == Sale.id)
+        .outerjoin(paid_sq, paid_sq.c.sale_id == Sale.id)
+        .where(Sale.status == SaleStatus.COMPLETED)
+    ).all()
+    out: list[tuple[int, Decimal, SaleContext, int | None, Decimal, Decimal]] = []
+    for sale_id, total, context_type, booking_id, returned, paid in rows:
+        out.append(
+            (
+                int(sale_id),
+                Decimal(str(total or 0)),
+                context_type,
+                int(booking_id) if booking_id is not None else None,
+                Decimal(str(returned or 0)),
+                Decimal(str(paid or 0)),
+            )
+        )
+    return out
 
 
 def _customers_by_id(db: Session, customer_ids: set[int]) -> dict[int, Customer]:
@@ -282,7 +336,6 @@ def _loyalty_discount_by_sale_ids(db: Session, sale_ids: list[int]) -> dict[int,
     if not sale_ids:
         return {}
     from modules.customers.models import LoyaltyTransaction, LoyaltyTxnKind
-    from modules.customers.service import points_to_dinars
 
     pts_map: dict[int, Decimal] = {}
     for sid, pts in db.execute(
@@ -300,11 +353,14 @@ def _loyalty_discount_by_sale_ids(db: Session, sale_ids: list[int]) -> dict[int,
             continue
         pts_map[int(sid)] = abs(Decimal(str(pts or 0))).quantize(Decimal("0.001"))
 
+    from modules.platform.domain_loyalty import loyalty_settings_for_domain
+
+    rate = loyalty_settings_for_domain(db, None)["redeem_value_per_point"]
     out: dict[int, Decimal] = {}
     for sid, pts in pts_map.items():
         if pts <= 0:
             continue
-        out[sid] = points_to_dinars(db, pts).quantize(Decimal("0.001"))
+        out[sid] = (pts * Decimal(str(rate or 0))).quantize(Decimal("0.001"))
     return out
 
 
@@ -355,7 +411,13 @@ def _room_charges_for_sale_ids(db: Session, sale_ids: list[int]) -> dict[int, Ro
     rows = db.scalars(
         select(RoomCharge)
         .where(RoomCharge.sale_id.in_(sale_ids))
-        .options(selectinload(RoomCharge.room))
+        .options(
+            noload(RoomCharge.sale),
+            selectinload(RoomCharge.room).options(
+                noload(HotelRoom.media_items),
+                noload(HotelRoom.room_type),
+            ),
+        )
     ).all()
     return {int(rc.sale_id): rc for rc in rows if rc.sale_id is not None}
 
@@ -378,7 +440,17 @@ def _bookings_by_id(db: Session, booking_ids: set[int]) -> dict:
     from modules.hotel.booking_models import HotelBooking
 
     rows = db.scalars(
-        select(HotelBooking).where(HotelBooking.id.in_(list(booking_ids)))
+        select(HotelBooking)
+        .where(HotelBooking.id.in_(list(booking_ids)))
+        .options(
+            noload(HotelBooking.room),
+            noload(HotelBooking.room_type),
+            noload(HotelBooking.guests),
+            noload(HotelBooking.services),
+            noload(HotelBooking.payments),
+            noload(HotelBooking.debts),
+            noload(HotelBooking.room_assignments),
+        )
     ).all()
     return {int(b.id): b for b in rows}
 
@@ -386,7 +458,14 @@ def _bookings_by_id(db: Session, booking_ids: set[int]) -> dict:
 def _rooms_by_id(db: Session, room_ids: set[int]) -> dict[int, HotelRoom]:
     if not room_ids:
         return {}
-    rows = db.scalars(select(HotelRoom).where(HotelRoom.id.in_(list(room_ids)))).all()
+    rows = db.scalars(
+        select(HotelRoom)
+        .where(HotelRoom.id.in_(list(room_ids)))
+        .options(
+            noload(HotelRoom.media_items),
+            noload(HotelRoom.room_type),
+        )
+    ).all()
     return {int(r.id): r for r in rows}
 
 
@@ -558,27 +637,51 @@ def list_unlinked_room_receivable_rows(
 def receivables_summary(
     db: Session, *, context_filter: str | None = None
 ) -> ReceivablesSummary:
-    # ملخص من نفس المسار المجمّع (بدون ترقيم) — لا N+1
-    rows = build_receivable_rows(db, context_filter=context_filter)
+    """ملخص الذمم بنفس معادلة الصفوف، بلا بناء تسميات أو تحميل علاقات."""
+    raw = _load_completed_sale_amount_columns(db)
+    sale_ids = [sale_id for sale_id, *_ in raw]
+    loyalty_by_sale = _loyalty_discount_by_sale_ids(db, sale_ids)
+    laundry_ids = _hotel_laundry_sale_ids(db, sale_ids)
+    ctx = None
+    if context_filter and context_filter != "all":
+        try:
+            ctx = SaleContext(context_filter.upper())
+        except ValueError:
+            ctx = None
+
     total = Decimal("0")
     with_bal = 0
-    unpaid = partial = paid = 0
-    for r in rows:
-        if r.outstanding > 0:
-            total += r.outstanding
+    unpaid = partial = paid_n = 0
+    for sale_id, sale_total, context_type, booking_id, returned, paid in raw:
+        if sale_id in laundry_ids and booking_id:
+            continue
+        if ctx is not None and context_type != ctx:
+            continue
+        net = sale_total - returned
+        if net < 0:
+            net = Decimal("0")
+        net = net.quantize(Decimal("0.001"))
+        paid = paid.quantize(Decimal("0.001"))
+        loyalty = loyalty_by_sale.get(sale_id, Decimal("0"))
+        outstanding = (net - paid - loyalty).quantize(Decimal("0.001"))
+        if outstanding < 0:
+            outstanding = Decimal("0")
+        status = _classify_pay_status(net, paid, outstanding)
+        if outstanding > 0:
+            total += outstanding
             with_bal += 1
-        if r.pay_status == InvoicePayStatus.UNPAID:
+        if status == InvoicePayStatus.UNPAID:
             unpaid += 1
-        elif r.pay_status == InvoicePayStatus.PARTIAL:
+        elif status == InvoicePayStatus.PARTIAL:
             partial += 1
         else:
-            paid += 1
+            paid_n += 1
     return ReceivablesSummary(
         total_outstanding=total.quantize(Decimal("0.001")),
         invoice_count_with_balance=with_bal,
         unpaid_count=unpaid,
         partial_count=partial,
-        paid_count=paid,
+        paid_count=paid_n,
     )
 
 

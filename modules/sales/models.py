@@ -4,7 +4,7 @@ import enum
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from infra.db import Base
@@ -54,6 +54,7 @@ class Sale(Base):
     table_id: Mapped[int | None] = mapped_column(
         ForeignKey("dining_tables.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    guest_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # السياق الجديد: TABLE/ROOM/EXTERNAL
     context_type: Mapped[SaleContext] = mapped_column(

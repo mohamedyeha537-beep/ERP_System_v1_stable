@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session, selectinload
 
 from modules.catalog.bom_explosion import merge_line_requirements
 from modules.catalog.models import Product, ProductCategory, ProductKind
-from modules.catalog.service import assert_product_pos_category_visible, assert_product_sellable
+from modules.catalog.service import (
+    assert_product_pos_category_visible,
+    assert_product_sellable,
+    missing_sell_price_message,
+)
+from modules.catalog.staff_consumption import charged_line_total
 from modules.inventory.models import StockMovementType
 from modules.inventory.service import apply_movement, get_product_sales_warehouse_id
 from modules.pos_shifts.models import PosShift, PosShiftStatus
@@ -112,6 +117,40 @@ def table_assignment_required(sale: Sale) -> bool:
         and sale.table_id is None
         and sale.sent_to_kitchen_at is None
     )
+
+
+GUEST_COUNT_MIN = 1
+GUEST_COUNT_MAX = 99
+_GUEST_COUNT_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def parse_guest_count(raw) -> int:
+    """عدد الجالسين على الطاولة: عدد صحيح من 1 إلى 99."""
+    text = str(raw or "").strip().translate(_GUEST_COUNT_DIGITS)
+    if not text or not re.fullmatch(r"[0-9]+", text):
+        raise SalesError("أدخل عدد الجالسين على الطاولة.")
+    count = int(text)
+    if count < GUEST_COUNT_MIN or count > GUEST_COUNT_MAX:
+        raise SalesError("عدد الجالسين يجب أن يكون بين 1 و 99.")
+    return count
+
+
+def table_guest_count_required(sale: Sale) -> bool:
+    """طلب الطاولة يحتاج عدد الجالسين قبل إضافة صنف."""
+    if sale.context_type != SaleContext.TABLE or sale.table_id is None:
+        return False
+    try:
+        count = int(sale.guest_count) if sale.guest_count is not None else 0
+    except (TypeError, ValueError):
+        count = 0
+    return count < GUEST_COUNT_MIN
+
+
+def set_sale_guest_count(db: Session, sale: Sale, count: int) -> Sale:
+    parsed = parse_guest_count(count)
+    sale.guest_count = parsed
+    db.flush()
+    return sale
 
 
 def sale_line_item_count(sale: Sale | None) -> int:
@@ -486,15 +525,16 @@ def _assert_line_qty_not_below_sent(line: SaleLine, new_qty: Decimal) -> None:
     sent = line_kitchen_sent_qty(line)
     if new_qty < sent:
         raise SalesError(
-            f"لا يمكن تقليل الكمية أقل من {sent} (مُرسل للمطبخ). "
-            "يمكنك إضافة كميات جديدة فقط."
+            f"لا يمكن تقليل الكمية أقل من {sent} (مُرسل للمطبخ) بدون مشرف. "
+            "استخدم زر الإلغاء/المشرف على الصنف أو اطلب كود المشرف."
         )
 
 
 def _assert_line_removable(line: SaleLine) -> None:
     if line_kitchen_sent_qty(line) > 0:
         raise SalesError(
-            "لا يمكن حذف صنف أُرسل للمطبخ. يمكنك إضافة كميات جديدة فقط."
+            "لا يمكن حذف صنف أُرسل للمطبخ بدون مشرف. "
+            "استخدم زر الإلغاء (يتطلب كود المشرف)."
         )
 
 
@@ -634,12 +674,12 @@ def add_line_to_sale(
     assert_product_sellable(product)
     assert_product_pos_category_visible(db, product)
     if product.sell_price is None:
-        raise SalesError("لا يوجد سعر بيع لهذا الصنف.")
+        raise SalesError(missing_sell_price_message(product))
     if quantity <= 0:
         raise SalesError("الكمية غير صالحة.")
 
     unit = product.sell_price
-    line_total = (quantity * unit).quantize(Decimal("0.001"))
+    line_total = charged_line_total(product, quantity, unit)
 
     note_norm = (line_note or "").strip() or None
     line = SaleLine(
@@ -722,7 +762,11 @@ def adjust_line_quantity(
         return sale
     _assert_line_qty_not_below_sent(line, new_qty)
     line.quantity = new_qty
-    line.line_total = (new_qty * line.unit_price).quantize(Decimal("0.001"))
+    line.line_total = charged_line_total(
+        db.get(Product, line.product_id) if line.product_id else None,
+        new_qty,
+        line.unit_price,
+    )
     db.flush()
     _recalc_sale_total(db, sale)
     _log_pos_cart_event(
@@ -797,7 +841,7 @@ def add_or_increment_line_to_sale(
     assert_product_sellable(product)
     assert_product_pos_category_visible(db, product)
     if product.sell_price is None:
-        raise SalesError("لا يوجد سعر بيع لهذا الصنف.")
+        raise SalesError(missing_sell_price_message(product))
     if quantity <= 0:
         raise SalesError("الكمية غير صالحة.")
 
@@ -814,7 +858,7 @@ def add_or_increment_line_to_sale(
     if existing:
         old_qty = existing.quantity
         existing.quantity = (existing.quantity + quantity).quantize(Decimal("0.0001"))
-        existing.line_total = (existing.quantity * existing.unit_price).quantize(Decimal("0.001"))
+        existing.line_total = charged_line_total(product, existing.quantity, existing.unit_price)
         db.flush()
         _recalc_sale_total(db, sale)
         _log_pos_cart_event(
@@ -828,7 +872,7 @@ def add_or_increment_line_to_sale(
             user_id=user_id,
         )
         return sale
-    line_total = (quantity * unit).quantize(Decimal("0.001"))
+    line_total = charged_line_total(product, quantity, unit)
     line = SaleLine(
         sale_id=sale.id,
         product_id=product.id,

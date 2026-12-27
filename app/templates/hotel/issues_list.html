@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}أذونات صرف الفندق{% endblock %}
+{% block body %}
+<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem">
+  <div>
+    <h1 style="margin:0">أذونات صرف الفندق</h1>
+    <p class="muted" style="margin:0.35rem 0 0">
+      مستندات خصم مستلزمات <strong>{{ hotel_warehouse.name_ar }}</strong> مثل فاتورة الشراء، لكن الحفظ يصرف الكمية بدل إدخالها.
+      التعديل أو الحذف يعكس المخزون.
+    </p>
+  </div>
+  <div class="row" style="gap:0.5rem">
+    {% if pos_perm(request)('hotel:housekeeping') or pos_perm(request)('inventory:adjust') or pos_perm(request)('laundry:manage') or pos_perm(request)('purchases:manage') or pos_perm(request)('purchases:invoices') %}
+    <a class="btn btn-primary" href="/admin/hotel/issues/new">إذن صرف جديد</a>
+    {% endif %}
+    <a class="btn" href="/admin/hotel/purchases">فواتير المشتريات</a>
+    <a class="btn" href="/admin/hotel/supplies">مخزن الفندق</a>
+  </div>
+</div>
+
+{% if error %}<div class="alert" style="margin-top:0.75rem">{{ error }}</div>{% endif %}
+{% if saved == '1' %}
+<div class="alert" style="background:#ecfdf5;margin-top:0.75rem">تم حفظ إذن الصرف وخصم البنود من مخزن الفندق ✓</div>
+{% elif saved == 'deleted' %}
+<div class="alert" style="background:#ecfdf5;margin-top:0.75rem">تم حذف إذن الصرف وإعادة كمياته إلى مخزن الفندق ✓</div>
+{% endif %}
+
+<div class="card" style="margin-top:1rem">
+  {% if issues %}
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>التاريخ</th>
+        <th>جهة الصرف</th>
+        <th>البنود</th>
+        <th>ملاحظة</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for issue in issues %}
+      <tr>
+        <td>{{ issue.id }}</td>
+        <td>{{ pos_format_dt(issue.created_at, '%Y-%m-%d %H:%M') }}</td>
+        <td>{{ issue.issued_to or '—' }}</td>
+        <td>
+          {% for line in issue.lines %}
+            {{ line.product.name_ar if line.product else line.product_id }} × {{ pos_qty(line.quantity) }}{% if not loop.last %} · {% endif %}
+          {% endfor %}
+        </td>
+        <td>{{ issue.note or '—' }}</td>
+        <td>
+          <div class="row" style="gap:0.3rem;margin:0">
+            <a class="btn" href="/admin/hotel/issues/{{ issue.id }}" style="padding:0.2rem 0.5rem;font-size:0.85rem">عرض</a>
+            {% if pos_perm(request)('hotel:housekeeping') or pos_perm(request)('inventory:adjust') or pos_perm(request)('laundry:manage') or pos_perm(request)('purchases:manage') or pos_perm(request)('purchases:invoices') %}
+            <a class="btn btn-primary" href="/admin/hotel/issues/{{ issue.id }}/edit" style="padding:0.2rem 0.5rem;font-size:0.85rem">تعديل</a>
+            <form method="post" action="/admin/hotel/issues/{{ issue.id }}/delete" class="hotel-issue-delete-form" style="margin:0">
+              {% include "_csrf_field.html" %}
+              <button type="submit" class="btn btn-danger" style="padding:0.2rem 0.5rem;font-size:0.85rem">حذف</button>
+            </form>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا توجد أذونات صرف بعد. سجّل إذناً لخصم الكمية من مخزن الفندق.</p>
+  {% endif %}
+</div>
+<script>
+(function () {
+  document.querySelectorAll(".hotel-issue-delete-form").forEach(function (form) {
+    form.addEventListener("submit", function (e) {
+      if (!confirm("حذف إذن الصرف وإعادة كل بنوده إلى مخزن الفندق؟")) e.preventDefault();
+    });
+  });
+})();
+</script>
+{% endblock %}

@@ -7,6 +7,7 @@ from modules.authz.models import User
 from modules.authz.permissions import (
     ADMIN_ROLE_NAME_AR,
     HOTEL_BOOKINGS_ONLY_ROLE_NAME_AR,
+    RESTAURANT_ADMIN_ROLE_NAME_AR,
     TREASURY_CLERK_ROLE_NAME_AR,
 )
 
@@ -123,6 +124,18 @@ def is_system_admin(user: User | None) -> bool:
     return ADMIN_ROLE_NAME_AR in user_role_names(user)
 
 
+def is_restaurant_admin(user: User | None) -> bool:
+    """مدير المطعم — إدارة المطعم فقط، وليس مدير النظام."""
+    if user is None or is_system_admin(user):
+        return False
+    return RESTAURANT_ADMIN_ROLE_NAME_AR in user_role_names(user)
+
+
+def can_use_admin_layout(user: User | None) -> bool:
+    """الشريط الجانبي للإدارة: مدير النظام أو مدير المطعم."""
+    return is_system_admin(user) or is_restaurant_admin(user)
+
+
 def user_permission_codes(user: User | None) -> set[str]:
     from modules.authz.service import user_permission_codes as _codes
 
@@ -185,19 +198,23 @@ def is_shared_scope_role_user(user: User | None) -> bool:
 def get_user_view_scope(user: User | None) -> UserViewScope:
     if user is None or is_system_admin(user):
         return UserViewScope.BOTH
-    # أمين الخزينة يعمل على المطعم والفندق معاً — التضييق يتم بمنح/منع الوظائف
-    if is_shared_scope_role_user(user):
-        return UserViewScope.BOTH
+    if is_restaurant_admin(user):
+        return UserViewScope.RESTAURANT
     names = user_role_names(user)
     # أدوار الحجوزات فقط: فندق دائماً (لا صفحة روابط سريعة عامة)
     if names & _HOTEL_ONLY_ROLE_NAMES and RESTAURANT_STAFF_ROLE_NAME_AR not in names:
         return UserViewScope.HOTEL
     raw = getattr(user, "view_scope", None)
     if raw is None or not str(raw).strip():
+        # أمين خزينة بدون نطاق صريح → الاثنان (يمكن للأدمن تضييقه لاحقاً من الحقل)
+        if is_shared_scope_role_user(user):
+            return UserViewScope.BOTH
         return _infer_view_scope_from_roles(user)
     try:
         scope = UserViewScope(str(raw).strip().lower())
     except ValueError:
+        if is_shared_scope_role_user(user):
+            return UserViewScope.BOTH
         return _infer_view_scope_from_roles(user)
     # both محفوظ خطأً: إن لم يكن للمستخدم POS/مطعم → فندق
     if scope == UserViewScope.BOTH:
@@ -235,13 +252,30 @@ def get_admin_view_mode(session: dict | None) -> ViewMode:
         return ViewMode.RESTAURANT
 
 
+def effective_view_mode(user: User | None, session: dict | None = None) -> ViewMode:
+    """وضع الواجهة الفعلي: نطاق المستخدم يقيّد الجلسة (مطعم فقط لا يرى فندق)."""
+    if is_system_admin(user):
+        return get_admin_view_mode(session)
+    scope = get_user_view_scope(user)
+    if scope == UserViewScope.RESTAURANT:
+        return ViewMode.RESTAURANT
+    if scope == UserViewScope.HOTEL:
+        return ViewMode.HOTEL
+    mode = get_admin_view_mode(session)
+    if mode == ViewMode.GENERAL:
+        return ViewMode.RESTAURANT
+    return mode
+
+
 def can_switch_view_mode(user: User | None) -> bool:
-    """الأدمن وأمين الخزينة يبدّلان وضع المطعم/الفندق."""
+    """تبديل مطعم/فندق للأدمن، ولأمين الخزينة فقط إن كان نطاقه «الاثنان»."""
     if is_system_admin(user):
         return True
     from modules.authz.capability import is_treasury_clerk_user
 
-    return is_treasury_clerk_user(user)
+    if not is_treasury_clerk_user(user):
+        return False
+    return get_user_view_scope(user) == UserViewScope.BOTH
 
 
 def resolve_finance_domain(
@@ -265,7 +299,7 @@ def resolve_finance_domain(
     from modules.authz.capability import is_treasury_clerk_user
 
     if is_treasury_clerk_user(user):
-        mode = get_admin_view_mode(session)
+        mode = effective_view_mode(user, session)
         if mode == ViewMode.HOTEL:
             return BusinessDomain.HOTEL
         return BusinessDomain.RESTAURANT

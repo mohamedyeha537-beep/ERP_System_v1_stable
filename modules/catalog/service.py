@@ -80,6 +80,30 @@ def load_pos_hidden_category_ids(db: Session) -> frozenset[int]:
     return frozenset(hidden)
 
 
+BIRTHDAY_SERVICE_NAME = "سرفيس عيد ميلاد"
+BIRTHDAY_SERVICE_SKU = "BDAY-SERVICE"
+BIRTHDAY_SERVICE_NOTES = (
+    "السعر يحدده الأدمن من كرت الصنف. متاح في جلسة البيع فقط "
+    "وغير معروض في الموقع أو كتالوج الشقق أو الطاولات."
+)
+
+WELCOME_DRINK_NAME = "welcome drink"
+WELCOME_FOOD_NAME = "welcome food"
+WELCOME_DRINK_SKU = "WELCOME-DRINK"
+WELCOME_FOOD_SKU = "WELCOME-FOOD"
+WELCOME_CATEGORY_NAME = "ترحيب"
+LEGACY_WELCOME_CATEGORY_NAME = "ترحيب الكاشير"
+BIRTHDAY_CATEGORY_NAME = BIRTHDAY_SERVICE_NAME
+WELCOME_POS_NOTES = (
+    "السعر يحدده الأدمن من كرت الصنف. متاح في جلسة البيع فقط "
+    "وغير معروض في الموقع أو كتالوج الشقق أو الطاولات."
+)
+
+
+def product_is_pos_only(product: Product) -> bool:
+    return bool(getattr(product, "pos_only", False))
+
+
 def pos_visible_product_criteria(
     *, hidden_category_ids: frozenset[int] | None = None
 ):
@@ -101,11 +125,282 @@ def pos_visible_product_criteria(
     return tuple(crit)
 
 
+def stay_portal_product_criteria(
+    *, hidden_category_ids: frozenset[int] | None = None
+):
+    """أصناف بوابة النزيل: ظاهرة للكاشير وليست حصرية لجلسة البيع."""
+    return pos_visible_product_criteria(hidden_category_ids=hidden_category_ids) + (
+        Product.pos_only.is_(False),
+    )
+
+
 def assert_product_sellable(product: Product) -> None:
     if product.kind != ProductKind.FINAL_SELLABLE:
         raise CatalogError("لا يُباع هذا الصنف مباشرة من نقطة البيع.")
     if not product.show_in_pos:
         raise CatalogError("هذا الصنف غير معروض في جلسة البيع.")
+
+
+def assert_product_customer_channel_allowed(product: Product) -> None:
+    """يرفض الطلب الذاتي من الموقع/الطاولة/الشقة لأصناف جلسة البيع فقط."""
+    if product_is_pos_only(product):
+        raise CatalogError("هذا الصنف متاح في جلسة البيع فقط.")
+
+
+def missing_sell_price_message(product: Product) -> str:
+    from modules.catalog.staff_consumption import product_is_staff_consumption
+
+    if product_is_staff_consumption(product):
+        return "تكلفة هذا الصنف يحددها الأدمن من كرت الصنف."
+    if product_is_pos_only(product) or (product.name_ar or "").strip() == BIRTHDAY_SERVICE_NAME:
+        return "سعر هذا الصنف يحدده الأدمن من كرت الصنف."
+    return "لا يوجد سعر بيع لهذا الصنف."
+
+
+def _root_category_named(db: Session, name_ar: str) -> ProductCategory | None:
+    return db.scalar(
+        select(ProductCategory)
+        .where(
+            ProductCategory.name_ar == name_ar,
+            ProductCategory.parent_id.is_(None),
+        )
+        .limit(1)
+    )
+
+
+def _apply_pos_only_category_flags(category: ProductCategory) -> None:
+    category.show_in_pos = True
+    category.show_in_shop = False
+    category.show_in_browse_menu = False
+    category.show_in_table_menu = False
+    category.show_in_room_menu = False
+
+
+def ensure_birthday_service_category(db: Session) -> ProductCategory:
+    """فئة سرفيس عيد الميلاد على شريط الكاشير، مخفية عن قنوات الزبون."""
+    category = _root_category_named(db, BIRTHDAY_CATEGORY_NAME)
+    if category is None:
+        category = ProductCategory(
+            name_ar=BIRTHDAY_CATEGORY_NAME,
+            parent_id=None,
+            sort_order=4,
+            color_hex="#b45309",
+            show_in_pos=True,
+            show_in_shop=False,
+            show_in_browse_menu=False,
+            show_in_table_menu=False,
+            show_in_room_menu=False,
+        )
+        db.add(category)
+        db.flush()
+        return category
+    _apply_pos_only_category_flags(category)
+    db.flush()
+    return category
+
+
+def ensure_birthday_service_product(db: Session) -> Product:
+    """ينشئ سرفيس عيد الميلاد إن لم يوجد، ويثبّت ظهوره في جلسة البيع فقط دون مسح سعر الأدمن."""
+    category = ensure_birthday_service_category(db)
+    product = db.scalar(
+        select(Product).where(Product.name_ar == BIRTHDAY_SERVICE_NAME).limit(1)
+    )
+    if product is None:
+        product = Product(
+            name_ar=BIRTHDAY_SERVICE_NAME,
+            sku=BIRTHDAY_SERVICE_SKU,
+            unit="قطعة",
+            kind=ProductKind.FINAL_SELLABLE,
+            sell_price=None,
+            is_active=True,
+            show_in_pos=True,
+            show_in_shop=False,
+            pos_only=True,
+            notes=BIRTHDAY_SERVICE_NOTES,
+            category_id=int(category.id),
+        )
+        db.add(product)
+        db.flush()
+        return product
+    product.kind = ProductKind.FINAL_SELLABLE
+    product.is_active = True
+    product.show_in_pos = True
+    product.show_in_shop = False
+    product.pos_only = True
+    product.category_id = int(category.id)
+    if not (product.sku or "").strip():
+        product.sku = BIRTHDAY_SERVICE_SKU
+    if not (product.notes or "").strip():
+        product.notes = BIRTHDAY_SERVICE_NOTES
+    db.flush()
+    return product
+
+
+def _hide_extra_tarhib_from_pos(db: Session, extra: ProductCategory, keep_id: int) -> None:
+    """يخفي فئة «ترحيب» الزائدة عن الكاشير ويبقي أصنافها العامة كما هي."""
+    if int(extra.id) == int(keep_id):
+        return
+    welcome_ids = {
+        int(pid)
+        for pid in db.scalars(
+            select(Product.id).where(
+                Product.category_id == int(extra.id),
+                Product.sku.in_((WELCOME_DRINK_SKU, WELCOME_FOOD_SKU)),
+            )
+        ).all()
+    }
+    if welcome_ids:
+        for product in db.scalars(select(Product).where(Product.id.in_(welcome_ids))).all():
+            product.category_id = int(keep_id)
+    extra.show_in_pos = False
+    remaining = db.scalar(
+        select(Product.id).where(Product.category_id == int(extra.id)).limit(1)
+    )
+    child = db.scalar(
+        select(ProductCategory.id).where(ProductCategory.parent_id == int(extra.id)).limit(1)
+    )
+    if remaining is None and child is None and not extra.delete_protected:
+        db.delete(extra)
+    db.flush()
+
+
+def ensure_welcome_pos_category(db: Session) -> ProductCategory:
+    """فئة ترحيب ظاهرة في جلسة البيع ومخفية عن قنوات الزبون، باسم «ترحيب» فقط."""
+    category = _root_category_named(db, LEGACY_WELCOME_CATEGORY_NAME)
+    if category is None:
+        named_rows = list(
+            db.scalars(
+                select(ProductCategory).where(
+                    ProductCategory.name_ar == WELCOME_CATEGORY_NAME,
+                    ProductCategory.parent_id.is_(None),
+                )
+            ).all()
+        )
+        for row in named_rows:
+            welcome_here = db.scalar(
+                select(Product.id)
+                .where(
+                    Product.category_id == int(row.id),
+                    Product.sku.in_((WELCOME_DRINK_SKU, WELCOME_FOOD_SKU)),
+                )
+                .limit(1)
+            )
+            if welcome_here is not None:
+                category = row
+                break
+        if category is None:
+            category = next((row for row in named_rows if not row.show_in_shop), None)
+    if category is None:
+        category = ProductCategory(
+            name_ar=WELCOME_CATEGORY_NAME,
+            parent_id=None,
+            sort_order=5,
+            color_hex="#0f766e",
+            show_in_pos=True,
+            show_in_shop=False,
+            show_in_browse_menu=False,
+            show_in_table_menu=False,
+            show_in_room_menu=False,
+        )
+        db.add(category)
+        db.flush()
+    category.name_ar = WELCOME_CATEGORY_NAME
+    _apply_pos_only_category_flags(category)
+    db.flush()
+    extras = list(
+        db.scalars(
+            select(ProductCategory).where(
+                ProductCategory.parent_id.is_(None),
+                ProductCategory.name_ar == WELCOME_CATEGORY_NAME,
+                ProductCategory.id != int(category.id),
+            )
+        ).all()
+    )
+    for extra in extras:
+        _hide_extra_tarhib_from_pos(db, extra, int(category.id))
+    db.flush()
+    return category
+
+
+def _sku_taken_by_other(db: Session, sku: str, exclude_product_id: int | None) -> bool:
+    stmt = select(Product.id).where(Product.sku == sku)
+    if exclude_product_id is not None:
+        stmt = stmt.where(Product.id != exclude_product_id)
+    return db.execute(stmt.limit(1)).scalar_one_or_none() is not None
+
+
+def _find_welcome_pos_product(db: Session, *, name_ar: str, sku: str) -> Product | None:
+    by_sku = db.scalar(select(Product).where(Product.sku == sku).limit(1))
+    if by_sku is not None:
+        return by_sku
+    named = db.scalar(select(Product).where(Product.name_ar == name_ar).limit(1))
+    if named is None:
+        return None
+    existing_sku = (named.sku or "").strip()
+    if existing_sku and existing_sku != sku:
+        return None
+    return named
+
+
+def _ensure_pos_only_named_product(
+    db: Session,
+    *,
+    name_ar: str,
+    sku: str,
+    notes: str,
+    category_id: int | None,
+) -> Product:
+    product = _find_welcome_pos_product(db, name_ar=name_ar, sku=sku)
+    if product is None:
+        product = Product(
+            name_ar=name_ar,
+            sku=sku,
+            unit="قطعة",
+            kind=ProductKind.FINAL_SELLABLE,
+            sell_price=None,
+            is_active=True,
+            show_in_pos=True,
+            show_in_shop=False,
+            pos_only=True,
+            notes=notes,
+            category_id=category_id,
+        )
+        db.add(product)
+        db.flush()
+        return product
+    product.kind = ProductKind.FINAL_SELLABLE
+    product.is_active = True
+    product.show_in_pos = True
+    product.show_in_shop = False
+    product.pos_only = True
+    if category_id is not None:
+        product.category_id = category_id
+    if not (product.sku or "").strip() and not _sku_taken_by_other(db, sku, product.id):
+        product.sku = sku
+    if not (product.notes or "").strip():
+        product.notes = notes
+    db.flush()
+    return product
+
+
+def ensure_welcome_pos_products(db: Session) -> list[Product]:
+    """ينشئ welcome drink وwelcome food لجلسة البيع فقط دون مسح سعر الأدمن."""
+    category = ensure_welcome_pos_category(db)
+    drink = _ensure_pos_only_named_product(
+        db,
+        name_ar=WELCOME_DRINK_NAME,
+        sku=WELCOME_DRINK_SKU,
+        notes=WELCOME_POS_NOTES,
+        category_id=int(category.id),
+    )
+    food = _ensure_pos_only_named_product(
+        db,
+        name_ar=WELCOME_FOOD_NAME,
+        sku=WELCOME_FOOD_SKU,
+        notes=WELCOME_POS_NOTES,
+        category_id=int(category.id),
+    )
+    return [drink, food]
 
 
 def assert_product_pos_category_visible(
@@ -130,30 +425,99 @@ def is_composite_product(db: Session, product_id: int) -> bool:
 
 
 def list_stockable_products(db: Session) -> list[Product]:
-    """الأصناف القابلة للتوريد للمخزن.
+    """الأصناف القابلة للتوريد للمخزن — مكوّنات المخزون فقط (STOCK_ONLY).
 
-    المكوّنات المخزنية تُشترى دائماً. المنتج النهائي يظهر في الشراء فقط
-    إذا فُعّل له خيار الشراء المباشر من كرت الصنف.
+    المنتجات النهائية للبيع/التحضير لا تُشترى كأصناف؛ يُشترى مكوّناتها.
     """
     stmt = (
         select(Product)
         .where(Product.is_active.is_(True))
-        .where(
-            (Product.kind == ProductKind.STOCK_ONLY)
-            | (
-                (Product.kind == ProductKind.FINAL_SELLABLE)
-                & Product.direct_purchase_enabled.is_(True)
-            )
-        )
+        .where(Product.kind == ProductKind.STOCK_ONLY)
         .order_by(Product.name_ar)
     )
     return list(db.scalars(stmt).all())
+
+
+def clear_final_direct_purchase_flags(db: Session) -> int:
+    """يلغي تفعيل الشراء المباشر على كل منتج نهائي — يمنع ظهورها في فاتورة الشراء."""
+    rows = list(
+        db.scalars(
+            select(Product).where(
+                Product.kind == ProductKind.FINAL_SELLABLE,
+                Product.direct_purchase_enabled.is_(True),
+            )
+        ).all()
+    )
+    for p in rows:
+        p.direct_purchase_enabled = False
+    if rows:
+        db.flush()
+    return len(rows)
+
+
+def unit_name_is_numeric(name: str) -> bool:
+    raw = (name or "").strip().replace(",", ".").replace("٫", ".")
+    if not raw:
+        return False
+    try:
+        float(raw)
+    except ValueError:
+        return False
+    return True
+
+
+def ensure_named_unit(db: Session, name_ar: str) -> ProductUnit:
+    name = (name_ar or "").strip()
+    if not name:
+        raise CatalogError("اسم الوحدة مطلوب.")
+    if unit_name_is_numeric(name):
+        raise CatalogError("وحدة القياس يجب أن تكون اسماً مثل قطعة أو لتر، وليست رقماً.")
+    if len(name) > 32:
+        raise CatalogError("اسم الوحدة طويل جداً.")
+    existing = db.execute(
+        select(ProductUnit).where(ProductUnit.name_ar == name)
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+    unit = ProductUnit(name_ar=name, sort_order=100)
+    db.add(unit)
+    db.flush()
+    return unit
 
 
 def assert_unit_can_delete(db: Session, unit_name: str) -> None:
     in_use = db.execute(select(Product.id).where(Product.unit == unit_name).limit(1)).scalar_one_or_none()
     if in_use is not None:
         raise CatalogError("لا يمكن حذف الوحدة لأنها مستخدمة في أصناف حالية.")
+
+
+def rename_product_unit(
+    db: Session, unit_id: int, *, name_ar: str, sort_order: int
+) -> ProductUnit:
+    unit = db.get(ProductUnit, int(unit_id))
+    if unit is None:
+        raise CatalogError("الوحدة غير موجودة.")
+    name = (name_ar or "").strip()
+    if not name:
+        raise CatalogError("اسم الوحدة مطلوب.")
+    if unit_name_is_numeric(name):
+        raise CatalogError("وحدة القياس يجب أن تكون اسماً مثل قطعة أو لتر، وليست رقماً.")
+    clash = db.execute(
+        select(ProductUnit).where(
+            ProductUnit.name_ar == name, ProductUnit.id != int(unit.id)
+        )
+    ).scalar_one_or_none()
+    if clash is not None:
+        raise CatalogError("الوحدة موجودة مسبقاً.")
+    old_name = unit.name_ar
+    unit.name_ar = name
+    unit.sort_order = int(sort_order)
+    if old_name != name:
+        products = list(db.scalars(select(Product).where(Product.unit == old_name)).all())
+        for product in products:
+            product.unit = name
+    db.flush()
+    return unit
 
 
 @dataclass
@@ -321,6 +685,9 @@ def bulk_apply_products(db: Session, product_ids: list[int], action: str) -> Bul
                 result.updated += 1
             elif action == "show_shop":
                 if p.kind != ProductKind.FINAL_SELLABLE:
+                    result.skipped += 1
+                    continue
+                if product_is_pos_only(p):
                     result.skipped += 1
                     continue
                 p.show_in_shop = True

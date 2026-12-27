@@ -62,6 +62,7 @@ from modules.payments.service import ensure_default_payment_methods, ensure_hote
 from modules.reporting.router_web import router as reporting_router
 from modules.receivables.router_web import router as receivables_router
 from modules.payables.router_web import router as payables_router
+from modules.suppliers.router_web import router as suppliers_router
 from modules.kds.departments_router import router as kitchen_departments_router
 from modules.kds.router_web import router as kds_router
 from modules.printing.router_api import router as print_agent_api_router
@@ -258,6 +259,9 @@ async def lifespan(app: FastAPI):
             from modules.hr.meal_allowance import ensure_staff_meal_payment_method
 
             ensure_staff_meal_payment_method(db)
+            from modules.catalog.staff_consumption import ensure_staff_consumption_products
+
+            ensure_staff_consumption_products(db)
             from modules.platform.module_registry import ensure_default_modules
 
             ensure_default_modules(db)
@@ -777,6 +781,7 @@ def create_app():
     app.include_router(reporting_router)
     app.include_router(receivables_router)
     app.include_router(payables_router)
+    app.include_router(suppliers_router)
     app.include_router(delivery_router)
     app.include_router(integration_router)
     sync_api_app.include_router(sync_api_router)

@@ -109,6 +109,41 @@ def suggested_sell_price(
     return (bom_cost * (1 + markup / Decimal("100"))).quantize(Decimal("0.001"))
 
 
+def _bom_parent_product(db: Session, parent_product_id: int) -> Product | None:
+    """يحمّل كل آباء التركيبات مرة واحدة بدل استعلام لكل صنف."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    cache = db.info.get("_bom_parent_products")
+    if not isinstance(cache, dict):
+        parent_ids = {
+            int(pid)
+            for pid in db.scalars(
+                select(BillOfMaterialsLine.parent_product_id).distinct()
+            ).all()
+            if pid is not None
+        }
+        cache = {}
+        if parent_ids:
+            rows = list(
+                db.scalars(
+                    select(Product)
+                    .where(Product.id.in_(parent_ids))
+                    .options(
+                        selectinload(Product.bom_lines_as_parent).selectinload(
+                            BillOfMaterialsLine.component_product
+                        )
+                    )
+                )
+                .unique()
+                .all()
+            )
+            cache = {int(p.id): p for p in rows}
+        db.info["_bom_parent_products"] = cache
+        db.info["_bom_parent_ids"] = set(cache)
+    return cache.get(int(parent_product_id))
+
+
 def bom_line_costs(db: Session, parent_product_id: int, *, _stack: frozenset[int] | None = None) -> list[BomLineCostRow]:
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
@@ -120,15 +155,7 @@ def bom_line_costs(db: Session, parent_product_id: int, *, _stack: frozenset[int
         return []
     stack = stack | {parent_product_id}
 
-    parent = db.execute(
-        select(Product)
-        .where(Product.id == parent_product_id)
-        .options(
-            selectinload(Product.bom_lines_as_parent).selectinload(
-                BillOfMaterialsLine.component_product
-            )
-        )
-    ).scalar_one_or_none()
+    parent = _bom_parent_product(db, parent_product_id)
     if parent is None:
         return []
     avg_costs = avg_unit_cost_per_product(db)
@@ -269,6 +296,7 @@ def catalog_product_unit_cost(
     db: Session,
     product_id: int,
     avg_costs: dict[int, Decimal],
+    product: Product | None = None,
 ) -> Decimal:
     """تكلفة العرض في قائمة الأصناف — مرجع يدوي أو متوسط شراء أو تركيبة."""
     from modules.catalog.bom_explosion import product_has_recipe
@@ -276,7 +304,8 @@ def catalog_product_unit_cost(
     pid = int(product_id)
     if product_has_recipe(db, pid):
         return bom_total_cost(db, pid)
-    product = db.get(Product, pid)
+    if product is None:
+        product = db.get(Product, pid)
     if product is None:
         return Decimal("0")
     cost, _, _ = component_unit_cost(product, avg_costs)
@@ -309,7 +338,7 @@ def build_catalog_product_pricing_map(
         avg_costs = avg_unit_cost_per_product(db)
     out: dict[int, CatalogProductPricing] = {}
     for p in products:
-        cost = catalog_product_unit_cost(db, p.id, avg_costs)
+        cost = catalog_product_unit_cost(db, p.id, avg_costs, product=p)
         sell = p.sell_price
         margin: Decimal | None = None
         pricing_error = False

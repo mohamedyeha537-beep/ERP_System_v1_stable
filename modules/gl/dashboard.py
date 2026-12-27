@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 from modules.gl.hierarchy import display_balances_map, header_account_ids, is_header_account
 from modules.gl.models import GlAccount, GlAccountType, GlPaymentMethodMap
 from modules.gl.service import account_balances_map, is_gl_enabled
+from modules.platform.business_domain import BusinessDomain
 
 _ZERO = Decimal("0")
 
@@ -27,7 +28,7 @@ class GlDashboardCard:
     wallet_names: list[str] | None = None
     wallet_ops_total: Decimal | None = None
     wallet_gl_diff: Decimal | None = None
-    gl_book_balance: Decimal | None = None
+    gl_book_balance: Decimal | None = None  # separately shown when balance is operational
 
 
 def _card_kind(acc: GlAccount) -> str:
@@ -55,7 +56,7 @@ def gl_dashboard_treasury_cards(
     *,
     include_owner_equity: bool = True,
 ) -> list[GlDashboardCard]:
-    """خزائن النقد = رصيد أسلوب الدفع نفسه المستخدم في التحويل. الذمم من GL."""
+    """الخزائن من المحافظ؛ بطاقة تسوية المطعم من الفواتير، مع حفظ الرصيد الدفتري منفصلاً."""
     from modules.gl.domain import filter_gl_accounts
     from modules.payments.models import (
         OWNER_EQUITY_GL_BANK_CODE,
@@ -137,8 +138,11 @@ def gl_dashboard_treasury_cards(
 
     shown_gl_ids = {int(c.account_id) for c in cards if c.account_id}
     gl_bals = display_balances_map(db, account_balances_map(db, domain=None))
+    from modules.gl.hierarchy import build_children_map
+
+    children_map = build_children_map(db)
     for acc in accounts:
-        if acc.id in headers or is_header_account(db, int(acc.id)):
+        if acc.id in headers or is_header_account(db, int(acc.id), children_map):
             continue
         if not include_owner_equity and str(acc.code or "") in owner_codes:
             continue
@@ -147,13 +151,18 @@ def gl_dashboard_treasury_cards(
             continue
         if int(acc.id) in shown_gl_ids:
             continue
+        book = gl_bals.get(int(acc.id), _ZERO)
+        # جسر تسوية وجبات الغرف (1200) يخص العلاقة مع الفندق — يُخفى عن محاسبة المطعم فقط
+        if domain == BusinessDomain.RESTAURANT and acc.code == "1200":
+            continue
         cards.append(
             GlDashboardCard(
                 account_id=int(acc.id),
                 code=str(acc.code),
                 name_ar=str(acc.name_ar),
                 card_kind=kind,
-                balance=gl_bals.get(int(acc.id), _ZERO),
+                balance=book,
+                gl_book_balance=None,
             )
         )
     return cards

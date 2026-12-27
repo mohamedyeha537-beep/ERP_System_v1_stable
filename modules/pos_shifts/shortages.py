@@ -107,9 +107,9 @@ def shift_reconciliation_totals(
 
 
 def _shortage_is_resolved(row: PosShiftShortage) -> bool:
-    """عجز مُعالَج (خصم راتب أو عفو أو تسوية ولاء) — لا يُعاد فتحه تلقائياً."""
+    """عجز مُعالَج (خصم راتب أو عفو أو تسوية ولاء أو شطب إداري) — لا يُعاد فتحه تلقائياً."""
     action = (getattr(row, "resolved_action", None) or "").strip().upper()
-    return action in ("DEDUCT", "FORGIVE", "LOYALTY")
+    return action in ("DEDUCT", "FORGIVE", "LOYALTY", "WRITE_OFF")
 
 
 def record_shortages_for_closed_shift(
@@ -435,22 +435,33 @@ def _list_hotel_shift_shortages(
 
 
 def shortages_summary(db: Session) -> ShortagesSummary:
-    rows = list_shift_shortages(db, limit=10_000)
-    total = Decimal("0")
+    from sqlalchemy import func
+
+    rows = db.execute(
+        select(
+            PosShiftShortage.kind,
+            func.count(PosShiftShortage.id),
+            func.coalesce(func.sum(PosShiftShortage.shortage_amount), 0),
+        )
+        .where(PosShiftShortage.shortage_amount > 0)
+        .group_by(PosShiftShortage.kind)
+    ).all()
     cash_t = Decimal("0")
     bank_t = Decimal("0")
     cash_n = bank_n = 0
-    for r in rows:
-        total += r.shortage_amount
-        if shortage_kind_is_cash(r.kind):
-            cash_t += r.shortage_amount
-            cash_n += 1
+    for kind, count, amount in rows:
+        qty = Decimal(str(amount or 0))
+        n = int(count or 0)
+        if shortage_kind_is_cash(kind):
+            cash_t += qty
+            cash_n += n
         else:
-            bank_t += r.shortage_amount
-            bank_n += 1
+            bank_t += qty
+            bank_n += n
+    total = (cash_t + bank_t).quantize(Decimal("0.001"))
     return ShortagesSummary(
-        total_shortage=total.quantize(Decimal("0.001")),
-        event_count=len(rows),
+        total_shortage=total,
+        event_count=cash_n + bank_n,
         cash_total=cash_t.quantize(Decimal("0.001")),
         bank_total=bank_t.quantize(Decimal("0.001")),
         cash_count=cash_n,

@@ -811,11 +811,18 @@ def _newer_pending_handoff_claims(
 def _shift_collected_on_reception(
     db: Session, shift: HotelShift | None
 ) -> tuple[Decimal, Decimal]:
-    """ما حصّلته الجلسة فعلاً على محفظتي الاستقبال بعد المصروف."""
+    """ما حصّلته الجلسة فعلاً على محفظتي الاستقبال بعد المصروف.
+
+    يشمل شحن المحفظة وتمويل منتصف الوردية — نفس مكوّنات متوقع الدرج —
+    حتى يعمل مسار «سبق إلى الخزينة» عند حجز جلسات أحدث جزءاً من الرصيد.
+    """
     if shift is None:
         return Decimal("0.000"), Decimal("0.000")
     from modules.hotel.booking_models import HotelBookingPayment, HotelBookingPaymentRefund
+    from modules.hotel.shift_activity import sum_hotel_wallet_topups_in_window
+    from modules.hotel.shift_close_rows import _ensure_utc
     from modules.payments.models import Purchase, PurchasePayment
+    from modules.payments.shift_carry import money3
 
     recv = ensure_hotel_reception_payment_methods(db)
     cash_id = int(recv["CASH"].id)
@@ -872,7 +879,15 @@ def _shift_collected_on_reception(
     for method_id, amount in expenses:
         if method_id is not None:
             totals[int(method_id)] -= Decimal(str(amount or 0))
-    from modules.payments.shift_carry import money3
+
+    opened = _ensure_utc(shift.opened_at) or datetime.now(timezone.utc)
+    end = _ensure_utc(shift.closed_at) or datetime.now(timezone.utc)
+    w_cash, w_bank, _w_n = sum_hotel_wallet_topups_in_window(db, opened, end)
+    fund_cash, fund_bank = sum_hotel_reception_midshift_funding(
+        db, opened_at=opened, end_at=end
+    )
+    totals[cash_id] += money3(w_cash) + money3(fund_cash)
+    totals[bank_id] += money3(w_bank) + money3(fund_bank)
 
     opening_cash = money3(shift.opening_cash)
     opening_bank = money3(shift.opening_bank)

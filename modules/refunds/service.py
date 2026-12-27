@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, noload, selectinload
 
 from modules.catalog.bom_explosion import expand_bom_requirements
 from modules.catalog.models import Product
@@ -159,14 +159,45 @@ def returned_qty_by_sale_line(db: Session, sale_id: int) -> dict[int, Decimal]:
     return {int(line_id): Decimal(str(qty or 0)) for line_id, qty in rows}
 
 
+def sale_remaining_totals(db: Session, sale_ids: list[int]) -> dict[int, Decimal]:
+    """صافي الفاتورة بعد المرتجعات لعدة فواتير — استعلام مجمّع."""
+    ids = sorted({int(i) for i in sale_ids if i})
+    if not ids:
+        return {}
+    totals = {
+        int(sid): Decimal(str(total or 0))
+        for sid, total in db.execute(
+            select(Sale.id, Sale.total).where(Sale.id.in_(ids))
+        ).all()
+    }
+    returned = {
+        int(sid): Decimal(str(amt or 0))
+        for sid, amt in db.execute(
+            select(
+                SaleReturn.original_sale_id,
+                func.coalesce(func.sum(SaleReturn.total), 0),
+            )
+            .where(
+                SaleReturn.original_sale_id.in_(ids),
+                SaleReturn.status == SaleReturnStatus.POSTED,
+            )
+            .group_by(SaleReturn.original_sale_id)
+        ).all()
+        if sid is not None
+    }
+    out: dict[int, Decimal] = {}
+    for sid in ids:
+        rem = totals.get(sid, Decimal("0")) - returned.get(sid, Decimal("0"))
+        if rem < 0:
+            rem = Decimal("0")
+        out[sid] = rem.quantize(Decimal("0.001"))
+    return out
+
+
 def sale_remaining_total(db: Session, sale_id: int) -> Decimal:
-    sale = db.get(Sale, sale_id)
-    if sale is None:
-        return Decimal("0")
-    remaining = Decimal(str(sale.total or 0)) - sale_returned_total(db, sale_id)
-    if remaining < 0:
-        return Decimal("0")
-    return remaining.quantize(Decimal("0.001"))
+    return sale_remaining_totals(db, [int(sale_id)]).get(
+        int(sale_id), Decimal("0.000")
+    )
 
 
 def sale_loyalty_discount_total(db: Session, sale_id: int) -> Decimal:
@@ -266,13 +297,33 @@ def sale_outstanding_total(db: Session, sale_id: int) -> Decimal:
 
 
 def get_open_room_charge(db: Session, sale_id: int):
-    from modules.hotel.models import RoomCharge
+    return get_open_room_charges_many(db, [int(sale_id)]).get(int(sale_id))
 
-    return db.execute(
+
+def get_open_room_charges_many(db: Session, sale_ids: list[int]) -> dict:
+    """قيود حساب شقة مفتوحة لعدة فواتير — استعلام واحد."""
+    from modules.hotel.models import HotelRoom, RoomCharge
+
+    ids = sorted({int(i) for i in sale_ids if i})
+    if not ids:
+        return {}
+    rows = db.scalars(
         select(RoomCharge)
-        .where(RoomCharge.sale_id == sale_id, RoomCharge.is_settled.is_(False))
-        .options(selectinload(RoomCharge.room))
-    ).scalar_one_or_none()
+        .where(RoomCharge.sale_id.in_(ids), RoomCharge.is_settled.is_(False))
+        .options(
+            selectinload(RoomCharge.room).options(
+                noload(HotelRoom.media_items),
+                noload(HotelRoom.room_type),
+            ),
+            noload(RoomCharge.sale),
+        )
+    ).all()
+    out: dict = {}
+    for rc in rows:
+        sid = int(rc.sale_id)
+        if sid not in out:
+            out[sid] = rc
+    return out
 
 
 def get_refundable_sale_summary(db: Session, sale_id: int) -> RefundableSaleSummary:
@@ -348,6 +399,8 @@ def _normalize_return_lines(
     if not grouped:
         raise RefundsError("اختر بنداً واحداً على الأقل للترجيع.")
 
+    from modules.catalog.staff_consumption import product_is_staff_consumption
+
     sale_line_map = {line.id: line for line in sale.lines}
     normalized: list[tuple[SaleLine, Decimal, Decimal, bool]] = []
     total = Decimal("0")
@@ -371,9 +424,13 @@ def _normalize_return_lines(
             raise RefundsError(
                 f"الكمية المرتجعة للصنف «{product_name}» تتجاوز المتاح للترجيع."
             )
-        line_total = (qty * Decimal(str(line.unit_price or 0))).quantize(
-            Decimal("0.001")
-        )
+        staff_line = product_is_staff_consumption(getattr(line, "product", None))
+        if staff_line:
+            line_total = Decimal("0.000")
+        else:
+            line_total = (qty * Decimal(str(line.unit_price or 0))).quantize(
+                Decimal("0.001")
+            )
         restock = True
         if line_restock is not None and line_restock.get(sale_line_id) is False:
             restock = False
@@ -381,7 +438,12 @@ def _normalize_return_lines(
         total += line_total
 
     total = total.quantize(Decimal("0.001"))
-    if not normalized or total <= 0:
+    if not normalized:
+        raise RefundsError("اختر بنداً واحداً على الأقل للترجيع.")
+    if total <= 0 and not all(
+        product_is_staff_consumption(getattr(line, "product", None))
+        for line, _qty, _lt, _restock in normalized
+    ):
         raise RefundsError("قيمة المرتجع يجب أن تكون أكبر من صفر.")
     return normalized, total
 
@@ -741,6 +803,19 @@ def create_sale_return(
         previous_returned_total=previous_returned_total,
         user_id=created_by_id,
     )
+
+    try:
+        from modules.hr.meal_allowance import adjust_employee_meal_for_refund
+
+        adjust_employee_meal_for_refund(
+            db, int(sale.id), refund_total=Decimal(str(sale_return.total or 0))
+        )
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "employee meal reverse failed for sale_id=%s", sale.id
+        )
 
     if room_charge is not None and sale_outstanding_total(db, sale.id) <= 0:
         room_charge.is_settled = True

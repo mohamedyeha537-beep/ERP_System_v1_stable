@@ -32,6 +32,22 @@ def to_local(value: datetime | date | None) -> datetime | date | None:
     return ensure_utc(value).astimezone(store_timezone())
 
 
+def parse_store_local_dt(raw: str | None) -> datetime | None:
+    """يحلّل قيمة datetime-local كساعة حائط للمتجر ثم يحوّلها إلى UTC للتخزين."""
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=store_timezone())
+    return parsed.astimezone(timezone.utc)
+
+
 def now_local() -> datetime:
     return datetime.now(timezone.utc).astimezone(store_timezone())
 

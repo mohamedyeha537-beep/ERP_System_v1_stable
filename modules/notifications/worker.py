@@ -23,7 +23,35 @@ def run_cycle(db: Session, *, event_limit: int = 20, retry_limit: int = 25) -> i
     n += _maybe_hotel_shift_overdue(db)
     n += _maybe_hotel_daily_close(db)
     n += _maybe_treasury_handoff_pending(db)
+    n += _maybe_kitchen_delay_tick(db)
     return n
+
+
+def _maybe_kitchen_delay_tick(db: Session) -> int:
+    """كل ~45 ثانية: فحص تذاكر المطبخ المتأخرة عن زمن التحضير."""
+    from modules.kds.delay_notify import (
+        SETTING_TICK_AT,
+        TICK_INTERVAL_SECONDS,
+        kitchen_delay_alerts_enabled,
+        scan_delayed_kitchen_tickets,
+    )
+
+    if not kitchen_delay_alerts_enabled(db):
+        return 0
+    raw = (get_setting(db, SETTING_TICK_AT) or "").strip()
+    now = datetime.now(timezone.utc)
+    if raw:
+        try:
+            last = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+            if (now - last).total_seconds() < TICK_INTERVAL_SECONDS:
+                return 0
+        except ValueError:
+            pass
+    count = scan_delayed_kitchen_tickets(db)
+    set_setting(db, SETTING_TICK_AT, now.isoformat())
+    return count
 
 
 def _maybe_hotel_daily_close(db: Session) -> int:

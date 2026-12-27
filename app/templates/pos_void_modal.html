@@ -1,34 +1,56 @@
-{# نافذة مسح/إلغاء بعد المطبخ — تفويض مشرف (+ OTP فوق العتبة / إلغاء كامل) #}
+{# نافذة إلغاء بعد المطبخ — OTP واتساب للكاشير، أو PIN إن نفّذ المشرف بنفسه #}
 <div class="pos-line-modal__backdrop" data-pos-void-close></div>
 <div class="pos-line-modal__dialog" role="dialog" aria-labelledby="pos-void-modal-title">
-  <h3 id="pos-void-modal-title" style="margin:0 0 0.5rem;font-size:1.05rem">تفويض المشرف</h3>
+  <h3 id="pos-void-modal-title" style="margin:0 0 0.5rem;font-size:1.05rem">إلغاء/تعديل بعد المطبخ</h3>
   <p id="pos-void-modal-desc" class="muted" style="margin:0 0 0.65rem;font-size:0.86rem;line-height:1.55"></p>
   <form id="pos-void-form" method="post" action=""
         hx-target="#pos-sidebar-live" hx-swap="innerHTML">
+    {% include "_csrf_field.html" %}
     <input type="hidden" name="sale_id" id="pos-void-sale-id" value="" />
-    <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">سبب الإلغاء/المسح (مطلوب)</label>
-    <input class="input" type="text" name="void_reason" id="pos-void-reason" required minlength="3" maxlength="500"
-      placeholder="مثال: طلب العميل إلغاء الصنف"
-      style="width:100%;padding:0.45rem 0.5rem;margin-bottom:0.55rem" />
-    <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">كود المشرف (4 أرقام)</label>
-    <input class="input" type="password" name="supervisor_pin" id="pos-void-pin" required
-      inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off"
-      placeholder="••••"
-      style="width:100%;padding:0.45rem 0.5rem;margin-bottom:0.55rem;letter-spacing:0.25em;text-align:center;font-size:1.1rem" />
-    <div id="pos-void-otp-block" hidden style="margin-bottom:0.55rem;padding:0.55rem 0.65rem;border:1px solid #fcd34d;background:#fffbeb;border-radius:8px">
-      <p class="muted" style="margin:0 0 0.45rem;font-size:0.82rem;line-height:1.45" id="pos-void-otp-hint">
-        مطلوب رمز واتساب للمشرف (إلغاء كامل أو مبلغ فوق العتبة).
+    <div id="pos-void-qty-block" hidden style="margin-bottom:0.55rem">
+      <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">
+        كمية الإلغاء من المُرسَل
+        <span id="pos-void-qty-max-label"></span>
+      </label>
+      <input class="input" type="number" name="void_qty" id="pos-void-qty" min="0.001" step="any"
+        inputmode="decimal"
+        style="width:100%;padding:0.45rem 0.5rem" />
+      <p class="muted" style="margin:0.3rem 0 0;font-size:0.75rem;line-height:1.4">
+        اترك الكمية كاملة لحذف الصنف، أو قلّلها لإلغاء جزء فقط وإبلاغ المطبخ.
       </p>
-      <button type="button" class="btn" id="pos-void-otp-send" style="width:100%;margin-bottom:0.45rem">إرسال رمز للمشرف</button>
-      <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">رمز OTP (6 أرقام)</label>
+    </div>
+    <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">سبب الإلغاء/التعديل (مطلوب)</label>
+    <input class="input" type="text" name="void_reason" id="pos-void-reason" required minlength="3" maxlength="500"
+      placeholder="مثال: الزبون غيّر رأيه بعد الإرسال"
+      style="width:100%;padding:0.45rem 0.5rem;margin-bottom:0.55rem" />
+
+    <div id="pos-void-otp-block" style="margin-bottom:0.55rem;padding:0.55rem 0.65rem;border:1px solid #fcd34d;background:#fffbeb;border-radius:8px">
+      <p class="muted" style="margin:0 0 0.45rem;font-size:0.82rem;line-height:1.45" id="pos-void-otp-hint">
+        <strong>للكاشير:</strong> اضغط «إرسال رمز للمشرف» ثم أدخل الرقم الذي يصله على واتساب.
+      </p>
+      <button type="button" class="btn" id="pos-void-otp-send" style="width:100%;margin-bottom:0.45rem;background:#059669;border-color:#047857;color:#fff;font-weight:700">إرسال رمز للمشرف</button>
+      <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">رمز واتساب من المشرف (6 أرقام)</label>
       <input class="input" type="text" name="void_otp" id="pos-void-otp" inputmode="numeric"
         pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"
         placeholder="••••••"
         style="width:100%;padding:0.45rem 0.5rem;letter-spacing:0.2em;text-align:center;font-size:1.05rem" />
     </div>
+
+    <details style="margin-bottom:0.55rem;border:1px solid #e5e7eb;border-radius:8px;padding:0.45rem 0.55rem;background:#f9fafb">
+      <summary class="muted" style="cursor:pointer;font-size:0.82rem;user-select:none">أو المشرف ينفّذ بنفسه (كود 4 أرقام)</summary>
+      <label class="muted" style="font-size:0.78rem;display:block;margin:0.45rem 0 0.2rem">كود المشرف</label>
+      <input class="input" type="password" name="supervisor_pin" id="pos-void-pin"
+        inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off"
+        placeholder="••••"
+        style="width:100%;padding:0.45rem 0.5rem;letter-spacing:0.25em;text-align:center;font-size:1.1rem" />
+      <p class="muted" style="margin:0.35rem 0 0;font-size:0.75rem;line-height:1.4">
+        يكفي أحدهما: رمز واتساب <em>أو</em> كود المشرف — لا يلزم الاثنان معاً.
+      </p>
+    </details>
+
     <div class="pos-line-modal__actions">
-      <button type="submit" class="btn btn-danger" id="pos-void-submit">تأكيد</button>
-      <button type="button" class="btn" data-pos-void-close>إلغاء</button>
+      <button type="submit" class="btn btn-danger" id="pos-void-submit">تنفيذ الإلغاء</button>
+      <button type="button" class="btn" data-pos-void-close>إغلاق</button>
     </div>
   </form>
 </div>

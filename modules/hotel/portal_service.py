@@ -139,6 +139,12 @@ def portal_create_room_order(
     product = db.get(Product, product_id)
     if product is None:
         raise BookingError("المنتج غير موجود.")
+    from modules.catalog.service import CatalogError, assert_product_customer_channel_allowed
+
+    try:
+        assert_product_customer_channel_allowed(product)
+    except CatalogError as exc:
+        raise BookingError(str(exc)) from exc
 
     sale = create_draft_sale(db, user_id=user_id, source=SaleSource.ONLINE)
     sale.context_type = SaleContext.ROOM

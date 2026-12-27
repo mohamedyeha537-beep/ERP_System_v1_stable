@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, noload
 
 from modules.hotel.audit import log_audit
 from modules.hotel.booking_models import BookingStatus, HotelBooking, RecordKind
@@ -239,9 +239,26 @@ def list_follow_ups_due(
 
     today = as_of or now_local().date()
     tomorrow = today + timedelta(days=1)
-    stmt = select(HotelBooking).where(
-        HotelBooking.record_kind == RecordKind.BOOKING,
-        HotelBooking.booking_status == BookingStatus.CHECKED_IN,
+    stmt = (
+        select(HotelBooking)
+        .options(
+            noload(HotelBooking.room),
+            noload(HotelBooking.room_type),
+            noload(HotelBooking.guests),
+            noload(HotelBooking.services),
+            noload(HotelBooking.payments),
+            noload(HotelBooking.debts),
+            noload(HotelBooking.room_assignments),
+        )
+        .where(
+            HotelBooking.record_kind == RecordKind.BOOKING,
+            HotelBooking.booking_status == BookingStatus.CHECKED_IN,
+            or_(
+                HotelBooking.check_out.in_((today, tomorrow)),
+                HotelBooking.follow_up_at <= today,
+                HotelBooking.claim_wa_until_paid.is_(True),
+            ),
+        )
     )
     if property_id is not None:
         stmt = stmt.where(HotelBooking.property_id == property_id)
@@ -261,4 +278,19 @@ def list_follow_ups_due(
 
 
 def follow_ups_due_count(db: Session, *, property_id: int = 1) -> int:
-    return len(list_follow_ups_due(db, property_id=property_id))
+    from app.datetime_local import now_local
+    from sqlalchemy import func
+
+    today = now_local().date()
+    tomorrow = today + timedelta(days=1)
+    stmt = select(func.count()).select_from(HotelBooking).where(
+        HotelBooking.record_kind == RecordKind.BOOKING,
+        HotelBooking.booking_status == BookingStatus.CHECKED_IN,
+        HotelBooking.property_id == property_id,
+        or_(
+            HotelBooking.check_out.in_((today, tomorrow)),
+            HotelBooking.follow_up_at <= today,
+            HotelBooking.claim_wa_until_paid.is_(True),
+        ),
+    )
+    return int(db.scalar(stmt) or 0)

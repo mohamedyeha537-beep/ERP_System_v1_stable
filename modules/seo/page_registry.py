@@ -222,6 +222,7 @@ def list_registry_pages(db: Session) -> list[dict[str, Any]]:
                 select(Product).where(
                     Product.is_active.is_(True),
                     Product.show_in_shop.is_(True),
+                    Product.pos_only.is_(False),
                 )
             ).all()
             for p in products:
@@ -355,6 +356,7 @@ def product_sitemap_url_pairs(
             select(Product).where(
                 Product.is_active.is_(True),
                 Product.show_in_shop.is_(True),
+                Product.pos_only.is_(False),
             )
         ).all()
         for p in products:

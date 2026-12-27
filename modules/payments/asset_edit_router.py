@@ -7,13 +7,12 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from starlette.datastructures import UploadFile
 
 from app.deps import DBSession, require_permission
 from app.jinja_env import templates
 from modules.authz.models import User
 from modules.authz.permissions import ASSETS_EDIT_INVOICE
-from modules.catalog.uploads import save_purchase_invoice_image
+from modules.catalog.uploads import is_uploaded_file, save_purchase_invoice_image
 from modules.payments.asset_edit import AssetEditError, edit_asset_purchase, get_editable_asset_purchase
 from modules.payments.models import Purchase
 from modules.payments.service import (
@@ -136,7 +135,7 @@ async def asset_edit_save(
 
     invoice_image_filename: str | None = None
     inv_upload = form.get("invoice_image")
-    if isinstance(inv_upload, UploadFile) and inv_upload.filename:
+    if is_uploaded_file(inv_upload):
         try:
             invoice_image_filename = save_purchase_invoice_image(inv_upload, _STATIC)
         except ValueError as exc:

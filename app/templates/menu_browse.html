@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    {% set brand = pos_brand(request) %}
+    {% set shop = shop_brand if shop_brand is defined else brand %}
+    {% include "_public_web_head.html" %}
+    <title>{{ store_name }} — المنيو</title>
+    <link rel="stylesheet" href="/static/shop.css?v=19" />
+    <style>
+      :root {
+        --shop-header-from: {{ shop.header_bg_from }};
+        --shop-header-to: {{ shop.header_bg_to }};
+        --brand-primary: {{ shop.primary_color | default(shop.header_bg_from) }};
+        --brand-accent: {{ shop.accent_color | default(shop.header_bg_to) }};
+        --shop-header-fg: {{ shop.header_fg }};
+      }
+      .menu-browse-banner {
+        margin: 0.75rem 1rem 0;
+        padding: 0.75rem 1rem;
+        border-radius: 12px;
+        background: #f0fdf4;
+        border: 1px solid #86efac;
+        color: #14532d;
+        font-size: 0.92rem;
+        text-align: center;
+      }
+      .menu-browse-card .shop-card-actions { display: none !important; }
+      .menu-browse-empty {
+        text-align: center;
+        padding: 2.5rem 1rem;
+        color: #64748b;
+      }
+      .menu-cat-chip {
+        appearance: none;
+        border: 1px solid #e2e8f0;
+        background: #fff;
+        border-radius: 999px;
+        padding: 0.4rem 0.9rem;
+        font: inherit;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .menu-cat-chip.is-active {
+        background: var(--brand-primary, #1e5631);
+        color: #fff;
+        border-color: transparent;
+      }
+      .menu-cat-bar {
+        display: flex;
+        gap: 0.5rem;
+        overflow-x: auto;
+        padding: 0.75rem 1rem;
+        -webkit-overflow-scrolling: touch;
+      }
+      .shop-card-img-ph {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f1f5f9;
+        font-size: 2rem;
+      }
+      .shop-card-cat {
+        margin: 0.15rem 0 0;
+        font-size: 0.75rem;
+        color: #64748b;
+      }
+    </style>
+  </head>
+  <body class="shop-page menu-browse-page">
+    <header class="shop-header">
+      <div class="shop-header-inner">
+        <div class="shop-header-brand">
+          {% if shop.icon_url %}
+          <img src="{{ shop.icon_url }}" alt="" class="shop-header-icon" />
+          {% endif %}
+          <div class="shop-header-titles">
+            <h1>{{ store_name }}</h1>
+            <p class="shop-sub">{{ shop.subtitle or 'المنيو' }}</p>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="shop-main">
+      <div class="menu-browse-banner" role="status">
+        تصفّح المنيو فقط — للطلب تواصل مع الاستقبال أو النادل
+      </div>
+
+      {% if categories and categories|length > 0 %}
+      <nav class="menu-cat-bar" id="menu-cat-bar" aria-label="أقسام المنيو">
+        <button type="button" class="menu-cat-chip is-active" data-cat="all">الكل</button>
+        {% for c in categories %}
+        <button type="button" class="menu-cat-chip" data-cat="{{ c.id }}">{{ c.name_ar }}</button>
+        {% endfor %}
+      </nav>
+      {% endif %}
+
+      <section class="shop-products menu-browse-card" id="menu-products" aria-live="polite">
+        {% for p in products %}
+        <article class="shop-card" data-category-id="{{ p.category_id or '' }}">
+          <div class="shop-card-img">
+            {% if p.image_url %}
+            <img src="{{ p.image_url }}" alt="{{ p.name_ar }}" loading="lazy" decoding="async" />
+            {% else %}
+            <div class="shop-card-img-ph" aria-hidden="true">🍽️</div>
+            {% endif %}
+          </div>
+          <div class="shop-card-body">
+            <h3 class="shop-card-title">{{ p.name_ar }}</h3>
+            {% if p.category_name %}
+            <p class="shop-card-cat">{{ p.category_name }}</p>
+            {% endif %}
+            <p class="shop-card-price" dir="ltr">{{ p.sell_price }} د.ل</p>
+          </div>
+        </article>
+        {% else %}
+        <p class="menu-browse-empty">لا توجد أصناف معروضة في المنيو حالياً.</p>
+        {% endfor %}
+      </section>
+    </main>
+
+    <script>
+      (function () {
+        var bar = document.getElementById("menu-cat-bar");
+        var products = document.getElementById("menu-products");
+        if (!bar || !products) return;
+        var filterMap = {{ filter_map | tojson }};
+        bar.addEventListener("click", function (ev) {
+          var btn = ev.target.closest("[data-cat]");
+          if (!btn) return;
+          var cat = btn.getAttribute("data-cat") || "all";
+          bar.querySelectorAll(".menu-cat-chip").forEach(function (el) {
+            el.classList.toggle("is-active", el === btn);
+          });
+          var allowed = null;
+          if (cat !== "all") {
+            var ids = filterMap[String(cat)] || [parseInt(cat, 10)];
+            allowed = {};
+            ids.forEach(function (id) { allowed[String(id)] = true; });
+          }
+          products.querySelectorAll(".shop-card").forEach(function (card) {
+            var cid = card.getAttribute("data-category-id") || "";
+            var show = !allowed || (cid && allowed[cid]);
+            card.hidden = !show;
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

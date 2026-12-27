@@ -71,6 +71,34 @@ def account_period_movement(
     return _q(Decimal(str(row[0] or 0))), _q(Decimal(str(row[1] or 0)))
 
 
+def period_movements_map(
+    db: Session, from_date: date, to_date: date, domain=None
+) -> dict[int, tuple[Decimal, Decimal]]:
+    """حركة الفترة لكل الحسابات في استعلام واحد."""
+    stmt = (
+        select(
+            GlJournalLine.account_id,
+            func.coalesce(func.sum(GlJournalLine.debit), 0),
+            func.coalesce(func.sum(GlJournalLine.credit), 0),
+        )
+        .select_from(GlJournalLine)
+        .join(GlJournalEntry, GlJournalEntry.id == GlJournalLine.entry_id)
+        .where(
+            _posted_entry_filter(),
+            GlJournalEntry.entry_date >= from_date,
+            GlJournalEntry.entry_date <= to_date,
+            _entry_domain_filter(domain),
+        )
+        .group_by(GlJournalLine.account_id)
+    )
+    out: dict[int, tuple[Decimal, Decimal]] = {}
+    for aid, debit, credit in db.execute(stmt).all():
+        if aid is None:
+            continue
+        out[int(aid)] = (_q(Decimal(str(debit or 0))), _q(Decimal(str(credit or 0))))
+    return out
+
+
 def _tb_columns(acc_type: GlAccountType, balance: Decimal) -> tuple[Decimal, Decimal]:
     """رصيد الحساب في عمودي مدين/دائن لميزان المراجعة."""
     if balance == _ZERO:
@@ -176,10 +204,11 @@ def build_profit_loss(
     revenue_lines: list[PlLine] = []
     expense_lines: list[PlLine] = []
     total_rev = total_exp = _ZERO
+    movement_map = period_movements_map(db, from_date, to_date, domain=domain)
     for acc in accounts:
         if acc.account_type not in (GlAccountType.REVENUE, GlAccountType.EXPENSE):
             continue
-        pd, pc = account_period_movement(db, acc.id, from_date, to_date, domain=domain)
+        pd, pc = movement_map.get(int(acc.id), (_ZERO, _ZERO))
         amt = _pl_amount(acc.account_type, pd, pc)
         if amt == _ZERO:
             continue

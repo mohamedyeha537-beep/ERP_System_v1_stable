@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from typing import Any
 
-from fastapi import UploadFile
+from starlette.datastructures import UploadFile
 
 _ALLOWED = {".jpg", ".jpeg", ".png", ".webp"}
 _MAX = 2 * 1024 * 1024
@@ -14,6 +15,21 @@ _EXT_TO_MIME = {
     ".png": "image/png",
     ".webp": "image/webp",
 }
+
+
+def is_uploaded_file(value: Any) -> bool:
+    """True إن كان الحقل مرفقاً multipart باسم ملف غير فارغ.
+
+    ``request.form()`` يعيد ``starlette.datastructures.UploadFile``.
+    ``fastapi.UploadFile`` صنف فرعي منه — لذا ``isinstance(..., fastapi.UploadFile)``
+    يفشل على ملفات النماذج ويتجاهل المرفق بصمت (فاتورة شراء ≥ عتبة الصورة).
+    """
+    if value is None or isinstance(value, (str, bytes, bytearray)):
+        return False
+    filename = getattr(value, "filename", None)
+    if not isinstance(filename, str) or not filename.strip():
+        return False
+    return hasattr(value, "file")
 
 
 def _detect_image_mime(data: bytes) -> str | None:

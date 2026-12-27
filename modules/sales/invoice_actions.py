@@ -41,6 +41,11 @@ def user_can_correct_payment(user: User) -> bool:
     )
 
 
+def user_can_correct_refund_payment(user: User) -> bool:
+    """تصحيح وسيلة دفع فاتورة مستردة — نفس صلاحية تصحيح الدفع أو الاسترداد."""
+    return user_can_correct_payment(user) or user_has_permission(user, SALES_REFUND)
+
+
 def user_can_refund_sale(user: User) -> bool:
     """بدء مسار الاسترداد (الزر ظاهر) — التنفيذ الفعلي يتطلب OTP مشرف."""
     return user_has_permission(user, SALES_REFUND) or user_has_permission(

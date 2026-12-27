@@ -13,9 +13,18 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload, selectinload
 
 from modules.payments.models import Purchase, PurchaseKind, PurchaseLine
+
+
+def _asset_line_load_options():
+    return (
+        selectinload(PurchaseLine.purchase).options(
+            noload(Purchase.lines),
+            noload(Purchase.payments),
+        ),
+    )
 
 
 @dataclass
@@ -140,6 +149,12 @@ def list_fixed_asset_lines(db: Session, domain=None) -> list[PurchaseLine]:
     """جميع بنود الأصول الثابتة (من فواتير ASSET أو مختلطة)، أحدثاً أولاً."""
     from modules.platform.business_domain import purchase_domain_db_values
 
+    cache = db.info.setdefault("_fixed_asset_lines_cache", {})
+    cache_key = None if domain is None else str(domain)
+    cached = cache.get(cache_key)
+    if isinstance(cached, list):
+        return list(cached)
+
     stmt = (
         select(PurchaseLine)
         .join(Purchase, Purchase.id == PurchaseLine.purchase_id)
@@ -149,11 +164,14 @@ def list_fixed_asset_lines(db: Session, domain=None) -> list[PurchaseLine]:
             PurchaseLine.product_id.is_(None),
         )
         .order_by(Purchase.id.desc(), PurchaseLine.id.desc())
+        .options(*_asset_line_load_options())
     )
     domain_vals = purchase_domain_db_values(domain)
     if domain_vals is not None:
         stmt = stmt.where(Purchase.business_domain.in_(domain_vals))
-    return list(db.scalars(stmt).all())
+    rows = list(db.scalars(stmt).all())
+    cache[cache_key] = list(rows)
+    return rows
 
 
 def list_consumable_asset_lines_in_period(
@@ -174,6 +192,7 @@ def list_consumable_asset_lines_in_period(
         )
         .where(Purchase.created_at >= s, Purchase.created_at < e)
         .order_by(Purchase.id.desc(), PurchaseLine.id.desc())
+        .options(*_asset_line_load_options())
     )
     domain_vals = purchase_domain_db_values(domain)
     if domain_vals is not None:

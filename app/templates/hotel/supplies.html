@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}مخزن الفندق{% endblock %}
+{% block body %}
+<h1 style="margin-top:0">مخزن الفندق</h1>
+<p class="muted" style="margin-top:-0.35rem">
+  مستلزمات الشقق والمغسلة: مناديل، منظفات، أدوات، ومواد الغسيل.
+  الخصم يتم من <strong>{{ hotel_warehouse.name_ar }}</strong> دون قيد على حساب النزيل.
+  المصروفات غير المتتبَّعة كمّياً تبقى في
+  <a href="/admin/consumables">مشتريات المستهلكات</a>.
+  إدخال الكمية عبر
+  <a href="/admin/hotel/purchases/new">فاتورة شراء الفندق</a>
+  إلى هذا المخزن، أو
+  <a href="/admin/warehouses/transfer">صرف من المخزن الرئيسي</a>.
+  خصم الاستهلاك اليدوي يتم عبر
+  <a href="/admin/hotel/issues/new">إذن صرف</a>
+  مثل فاتورة الشراء، والحفظ يخصم الكمية من المخزن.
+  يمكن تعديل الفاتورة أو إذن الصرف أو حذفهما مع عكس أثر المخزون.
+</p>
+
+<p style="display:flex;gap:0.5rem;flex-wrap:wrap">
+  <a class="btn" href="/admin/hotel/dashboard">← لوحة الفندق</a>
+  <a class="btn" href="/admin/hotel/housekeeping">التنظيف</a>
+  {% if pos_perm(request)('purchases:manage') or pos_perm(request)('purchases:invoices') %}
+  <a class="btn btn-primary" href="/admin/hotel/purchases/new">فاتورة شراء جديدة</a>
+  <a class="btn" href="/admin/hotel/purchases">فواتير المشتريات</a>
+  {% endif %}
+  {% if pos_perm(request)('hotel:housekeeping') or pos_perm(request)('inventory:adjust') or pos_perm(request)('laundry:manage') or pos_perm(request)('purchases:manage') or pos_perm(request)('purchases:invoices') %}
+  <a class="btn btn-primary" href="/admin/hotel/issues/new">إذن صرف جديد</a>
+  <a class="btn" href="/admin/hotel/issues">أذونات الصرف</a>
+  {% endif %}
+  <a class="btn" href="/inventory?w={{ hotel_warehouse.id }}">أرصدة المخزن</a>
+  {% if pos_perm(request)('catalog:write') %}
+  <a class="btn" href="/catalog/products">إدارة الأصناف</a>
+  <a class="btn" href="/catalog/units">وحدات القياس</a>
+  {% endif %}
+</p>
+
+{% if saved == 'product' %}
+<div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تمت إضافة المستلزم ✓</div>
+{% elif saved == 'product_edit' %}
+<div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تم حفظ تعديل المستلزم ✓</div>
+{% elif saved == 'issue' %}
+<div class="alert" style="background:#ecfdf5;margin:0.75rem 0">تم خصم الاستهلاك من مخزن الفندق ✓</div>
+{% endif %}
+{% if error %}
+<div class="alert" style="background:#fef2f2;color:#b91c1c;margin:0.75rem 0">{{ error }}</div>
+{% endif %}
+
+{% set can_edit_supply = pos_perm(request)('hotel:housekeeping') or pos_perm(request)('inventory:adjust') or pos_perm(request)('laundry:manage') or pos_perm(request)('purchases:manage') or pos_perm(request)('purchases:invoices') or pos_perm(request)('catalog:write') %}
+{% if can_edit_supply %}
+<div class="card" style="margin-bottom:1rem">
+  <h2 style="margin-top:0;font-size:1.05rem">إضافة مستلزم</h2>
+  <form method="post" action="/admin/hotel/supplies/products" class="row" style="gap:0.5rem;flex-wrap:wrap;align-items:end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+    <div>
+      <label>الاسم</label>
+      <input class="input" name="name_ar" required placeholder="مثال: مناديل، كلور، شمّاعة" />
+    </div>
+    <div>
+      <label>الوحدة</label>
+      <select class="input" name="unit" style="max-width:10rem">
+        {% for unit_name in unit_choices %}
+        <option value="{{ unit_name }}" {% if unit_name == 'قطعة' %}selected{% endif %}>{{ unit_name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-primary" type="submit">إضافة للمخزن</button>
+  </form>
+  <p class="muted" style="margin:0.6rem 0 0">لتصحيح وحدة مستلزم موجود استخدم «حفظ التعديل» في جدول الأرصدة.{% if pos_perm(request)('catalog:write') %} وحدة جديدة تُضاف من <a href="/catalog/units">وحدات القياس</a>.{% endif %}</p>
+</div>
+{% endif %}
+
+<div class="card" style="margin-bottom:1rem">
+  <h2 style="margin-top:0;font-size:1.05rem">أرصدة {{ hotel_warehouse.name_ar }}</h2>
+  {% if stock_rows %}
+  <table>
+    <thead><tr><th>المستلزم</th><th>الوحدة</th><th>الرصيد</th>{% if can_edit_supply %}<th></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for row in stock_rows %}
+      <tr>
+        {% if can_edit_supply %}
+        <td>
+          <input class="input" form="supply-edit-{{ row.product.id }}" name="name_ar" value="{{ row.product.name_ar }}" required />
+        </td>
+        <td>
+          <select class="input" form="supply-edit-{{ row.product.id }}" name="unit" required style="max-width:10rem">
+            {% set current_unit = row.product.unit or 'قطعة' %}
+            {% set current_unit_ok = current_unit in unit_choices %}
+            {% if not current_unit_ok %}
+            <option value="" selected>اختر الوحدة</option>
+            {% endif %}
+            {% for unit_name in unit_choices %}
+            <option value="{{ unit_name }}" {% if current_unit_ok and current_unit == unit_name %}selected{% endif %}>{{ unit_name }}</option>
+            {% endfor %}
+          </select>
+          {% if not current_unit_ok %}
+          <div class="muted" style="font-size:0.8rem;margin-top:0.25rem">الوحدة الحالية «{{ current_unit }}» غير صالحة. اختر وحدة مثل قطعة أو لتر ثم احفظ التعديل.</div>
+          {% endif %}
+        </td>
+        <td>{{ pos_qty(row.quantity) }}</td>
+        <td>
+          <form id="supply-edit-{{ row.product.id }}" method="post" action="/admin/hotel/supplies/products/{{ row.product.id }}/edit">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+            <button class="btn" type="submit">حفظ التعديل</button>
+          </form>
+        </td>
+        {% else %}
+        <td>{{ row.product.name_ar }}</td>
+        <td>{{ row.product.unit }}</td>
+        <td>{{ pos_qty(row.quantity) }}</td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا توجد مستلزمات بعد. أضف صنفاً ثم اشترِ الكمية إلى مخزن الفندق.</p>
+  {% endif %}
+</div>
+
+<div class="card" style="margin-bottom:1rem">
+  <h2 style="margin-top:0;font-size:1.05rem">إذن صرف — خصم استهلاك</h2>
+  <p class="muted" style="margin-top:0">
+    الصرف اليدوي لما استُهلك في الشقق أو المغسلة أو التشغيل يتم بمستند إذن صرف،
+    بنفس أسلوب فاتورة الشراء: رأس وبنود تُضاف سطراً سطراً، والحفظ يخصم الكمية من مخزن الفندق.
+  </p>
+  <p style="display:flex;gap:0.5rem;flex-wrap:wrap;margin:0">
+    {% if pos_perm(request)('hotel:housekeeping') or pos_perm(request)('inventory:adjust') or pos_perm(request)('laundry:manage') or pos_perm(request)('purchases:manage') or pos_perm(request)('purchases:invoices') %}
+    <a class="btn btn-primary" href="/admin/hotel/issues/new">إنشاء إذن صرف</a>
+    {% endif %}
+    <a class="btn" href="/admin/hotel/issues">عرض أذونات الصرف</a>
+  </p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0;font-size:1.05rem">آخر أذونات الصرف</h2>
+  {% if issues %}
+  <table>
+    <thead><tr><th>#</th><th>جهة الصرف</th><th>ملاحظة</th><th>البنود</th><th></th></tr></thead>
+    <tbody>
+    {% for issue in issues %}
+      <tr>
+        <td>{{ issue.id }}</td>
+        <td>{{ issue.issued_to or '—' }}</td>
+        <td>{{ issue.note or '—' }}</td>
+        <td>
+          {% for line in issue.lines %}
+            {{ line.product.name_ar if line.product else line.product_id }} × {{ pos_qty(line.quantity) }}{% if not loop.last %} · {% endif %}
+          {% endfor %}
+        </td>
+        <td><a class="btn" href="/admin/hotel/issues/{{ issue.id }}" style="padding:0.2rem 0.5rem;font-size:0.85rem">عرض</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا توجد أذونات صرف بعد.</p>
+  {% endif %}
+</div>
+{% endblock %}

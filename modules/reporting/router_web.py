@@ -90,15 +90,68 @@ def _resolve_period(
     return period, s, e
 
 
-def _common_ctx(request: Request, period: str, s, e, start: str | None, end: str | None):
-    return {
+def _resolve_period_for_finance(
+    db,
+    request: Request,
+    user: User,
+    period: str,
+    start: str | None,
+    end: str | None,
+) -> tuple[str, datetime, datetime, object | None, bool]:
+    """فترة التقارير مع تصفية المجال + حد أدنى لتاريخ تصفير المطعم."""
+    from modules.platform.business_domain import BusinessDomain, resolve_finance_domain
+    from modules.platform.restaurant_accounting import (
+        clamp_period_to_restaurant_accounting,
+        get_restaurant_accounting_start,
+    )
+
+    period, s, e = _resolve_period(period, start, end)
+    domain = resolve_finance_domain(user, request.session)
+    clamped = False
+    if domain == BusinessDomain.RESTAURANT:
+        s, e, clamped = clamp_period_to_restaurant_accounting(db, s, e)
+    return period, s, e, domain, clamped
+
+
+def _common_ctx(
+    request: Request,
+    period: str,
+    s,
+    e,
+    start: str | None,
+    end: str | None,
+    *,
+    db=None,
+    domain=None,
+    clamped: bool = False,
+):
+    # استخدم الحدود المحسوبة (بعد حد تصفير المطعم) وليس نص الاستعلام الخام
+    ctx = {
         "request": request,
         "period": period,
         "period_labels": _PERIOD_LABELS,
         "start": s,
         "end": e,
-        "start_str": start or format_local_dt(s, "%Y-%m-%d"),
-        "end_str": end or (format_local_dt(e, "%Y-%m-%d") if e else ""),
+        "start_str": format_local_dt(s, "%Y-%m-%d"),
+        "end_str": format_local_dt(e, "%Y-%m-%d") if e else "",
+    }
+    if db is not None:
+        ctx.update(_accounting_ctx(db, domain, clamped=clamped))
+    return ctx
+
+
+def _accounting_ctx(db, domain, *, clamped: bool = False) -> dict:
+    from modules.platform.business_domain import BusinessDomain
+    from modules.platform.restaurant_accounting import ensure_restaurant_accounting_start
+
+    start_day = None
+    if domain == BusinessDomain.RESTAURANT:
+        start_day = ensure_restaurant_accounting_start(db)
+    return {
+        "restaurant_accounting_start": start_day.isoformat() if start_day else None,
+        "restaurant_period_clamped": bool(
+            clamped and domain == BusinessDomain.RESTAURANT
+        ),
     }
 
 
@@ -136,8 +189,9 @@ def reports_hub(
 
     if is_treasury_clerk_user(user):
         return RedirectResponse("/pos/treasury/reports", 302)
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
 
     from modules.platform.business_domain import domain_label
     from modules.reporting.domain_financials import (
@@ -150,7 +204,10 @@ def reports_hub(
     inv_value = report_queries.inventory_value(db)
     low_count = sum(1 for r in report_queries.inventory_snapshot(db, only_low=True))
 
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(bundle)
     ctx.update(
         {
@@ -197,8 +254,9 @@ def reports_unified_transactions(
     """سجل موحّد: مبيعات + مقبوضات + مشتريات + مصروفات — الأحدث أولاً."""
     from modules.platform.business_domain import domain_label
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     kind_f = (kind or "all").strip().lower()
     q_f = (q or "").strip()
     rows, summary, total, total_pages = list_unified_transactions(
@@ -213,7 +271,10 @@ def reports_unified_transactions(
     export_qs = _unified_export_query_params(period, start, end, kind_f, q_f)
     from modules.platform.business_domain import is_system_admin
 
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "rows": rows,
@@ -246,8 +307,9 @@ def export_unified_transactions_csv(
     kind: str = Query("all"),
     q: str = Query(""),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     rows = export_unified_rows(
         db, s, e, domain=domain, kind=kind, q=(q or "").strip()
     )
@@ -290,8 +352,9 @@ def export_unified_transactions_xlsx(
     kind: str = Query("all"),
     q: str = Query(""),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     rows = export_unified_rows(
         db, s, e, domain=domain, kind=kind, q=(q or "").strip()
     )
@@ -426,8 +489,9 @@ def reports_sales(
     start: str | None = Query(None),
     end: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     from modules.platform.business_domain import BusinessDomain, domain_label
 
     if domain == BusinessDomain.HOTEL:
@@ -462,7 +526,10 @@ def reports_sales(
 
     handoff_ok = request.query_params.get("handoff_ok")
     handoff_err = request.query_params.get("handoff_err")
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "summary": summary,
@@ -496,14 +563,17 @@ def reports_product_invoices(
     end: str | None = Query(None),
     q: str | None = Query(None),
     product_id: str | None = Query(None),
+    all_matches: str | None = Query(None),
 ):
-    """بحث فواتير البيع التي ظهر فيها صنف معيّن — بالاسم مع فلترة زمنية."""
+    """بحث فواتير البيع / حجم مبيعات أصناف — بالاسم مع فلترة زمنية."""
     from modules.catalog.models import Product
     from modules.platform.business_domain import BusinessDomain, domain_label
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     search_q = (q or "").strip()
+    want_all = str(all_matches or "").strip().lower() in ("1", "true", "yes", "on")
     pid: int | None = None
     if product_id and str(product_id).strip().isdigit():
         pid = int(str(product_id).strip())
@@ -518,7 +588,9 @@ def reports_product_invoices(
         amount_total=Decimal("0"),
     )
     need_pick = False
+    aggregate_mode = False
     notice = None
+    volume_by_product: list = []
 
     if domain == BusinessDomain.HOTEL:
         notice = "تقرير فواتير الأصناف خاص بنقطة البيع (POS). بدّل نطاق العرض إلى المطعم/الكل."
@@ -531,6 +603,7 @@ def reports_product_invoices(
             rows, summary = report_queries.product_sale_invoices(
                 db, s, e, product_ids=[selected.id]
             )
+            volume_by_product = report_queries.product_volume_breakdown(rows)
     elif search_q:
         matched = report_queries.search_catalog_products(db, search_q)
         if not matched:
@@ -540,9 +613,21 @@ def reports_product_invoices(
             rows, summary = report_queries.product_sale_invoices(
                 db, s, e, product_ids=[selected.id]
             )
+            volume_by_product = report_queries.product_volume_breakdown(rows)
+        elif want_all:
+            aggregate_mode = True
+            rows, summary = report_queries.product_sale_invoices(
+                db, s, e, product_ids=[int(p.id) for p in matched]
+            )
+            volume_by_product = report_queries.product_volume_breakdown(rows)
+            notice = (
+                f"حجم مبيعات مجمّع لـ {len(matched)} صنفاً مطابقاً لـ «{search_q}»."
+            )
         else:
             need_pick = True
-            notice = f"وُجد {len(matched)} صنفاً — اختر صنفاً من القائمة لعرض فواتيره."
+            notice = (
+                f"وُجد {len(matched)} صنفاً — اختر صنفاً، أو اعرض كل المطابقات معاً لحجم المبيعات."
+            )
     else:
         notice = "ابحث باسم الصنف أو الباركود أو SKU، أو افتح الرابط من كرت الصنف."
 
@@ -554,9 +639,14 @@ def reports_product_invoices(
         extra_parts.append(f"&product_id={selected.id}")
     elif pid is not None:
         extra_parts.append(f"&product_id={pid}")
+    if aggregate_mode:
+        extra_parts.append("&all_matches=1")
     extra_params = "".join(extra_parts)
 
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "search_q": search_q,
@@ -564,6 +654,8 @@ def reports_product_invoices(
             "selected_product": selected,
             "matched_products": matched,
             "need_pick": need_pick,
+            "aggregate_mode": aggregate_mode,
+            "volume_by_product": volume_by_product,
             "rows": rows,
             "summary": summary,
             "notice": notice,
@@ -590,13 +682,17 @@ def reports_hotel_collections(
     if not reports_show_hotel_sections(user, request.session):
         return RedirectResponse("/reports/sales?period=month", status_code=302)
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     rows, summary = hotel_collections_detail(db, s, e)
     from modules.hotel.revenue_stats import hotel_collections_by_payment_method
 
     sales_by_pm = hotel_collections_by_payment_method(db, s, e)
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "rows": rows,
@@ -624,10 +720,14 @@ def reports_hotel_bookings(
     if not reports_show_hotel_sections(user, request.session):
         return RedirectResponse("/reports/sales?period=month", status_code=302)
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     rows, summary = hotel_bookings_in_period(db, s, e)
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "rows": rows,
@@ -655,12 +755,16 @@ def reports_laundry(
     if not reports_show_hotel_sections(user, request.session):
         return RedirectResponse("/reports?period=month", status_code=302)
 
-    period, s, e = _resolve_period(period, start, end)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     date_from = s.date() if hasattr(s, "date") else s
     date_to = e.date() if hasattr(e, "date") else e
     report = build_laundry_pnl_report(db, date_from=date_from, date_to=date_to)
-    domain = _finance_domain_filter(request, user)
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "report": report,
@@ -724,8 +828,9 @@ def reports_hotel_daily_close(
     if not reports_show_hotel_sections(user, request.session):
         return RedirectResponse("/reports/sales?period=month", status_code=302)
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     rows, summary = hotel_daily_close_report(db, s, e)
     hotel_gl_recon = None
     from modules.hotel.revenue_stats import hotel_cash_collected
@@ -734,7 +839,10 @@ def reports_hotel_daily_close(
     hotel_gl_recon = hotel_gl_reconciliation_for_period(
         db, s, e, operational_net=hotel_cash_collected(db, s, e)
     )
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "rows": rows,
@@ -760,10 +868,14 @@ def reports_gl_reconciliation(
     from modules.platform.business_domain import domain_label
     from modules.reporting.gl_reconciliation_report import build_gl_reconciliation_report
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     report = build_gl_reconciliation_report(db, s, e, domain=domain)
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "report": report,
@@ -799,8 +911,9 @@ def reports_revenue_matrix(
         resolve_segment_filter,
     )
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     report = build_revenue_matrix_report(
         db,
         s,
@@ -816,7 +929,10 @@ def reports_revenue_matrix(
         and reports_show_hotel_sections(user, request.session)
         and reports_show_pos_sections(user, request.session)
     )
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     matrix_qs_parts = [
         f"period={period}",
         f"bucket={report.granularity}",
@@ -870,8 +986,9 @@ def reports_pos_daily_close(
     if not reports_show_pos_sections(user, request.session):
         return RedirectResponse("/reports/hotel-daily-close?period=month", status_code=302)
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     rows, summary = pos_daily_close_report(db, s, e)
     pos_fin = build_domain_period_financials(
         db, s, e, domain=BusinessDomain.RESTAURANT
@@ -879,7 +996,10 @@ def reports_pos_daily_close(
     restaurant_gl_recon = restaurant_gl_reconciliation_for_period(
         db, s, e, operational_net=pos_fin.net_collected
     )
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "rows": rows,
@@ -950,8 +1070,9 @@ def reports_purchases(
     start: str | None = Query(None),
     end: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     summary = report_queries.inventory_purchases_summary(db, s, e, domain=domain)
     by_pm = report_queries.purchases_by_payment_method(
         db, s, e, kind=PurchaseKind.INVENTORY, domain=domain
@@ -975,7 +1096,10 @@ def reports_purchases(
         domain=domain,
     )
     pay_by_id = {r.purchase_id: r for r in pay_rows}
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "summary": summary,
@@ -1024,8 +1148,9 @@ def reports_expenses(
     end: str | None = Query(None),
     q: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     from modules.platform.business_domain import domain_label
 
     items, query, filtered = _load_expense_report(db, s, e, domain, q)
@@ -1037,7 +1162,10 @@ def reports_expenses(
         by_cat = report_queries.expenses_by_category(db, s, e, domain=domain)
     else:
         summary, by_cat, by_pm = filtered
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "summary": summary,
@@ -1061,8 +1189,9 @@ def reports_profit(
     start: str | None = Query(None),
     end: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     from modules.platform.business_domain import domain_label
     from modules.reporting.domain_financials import build_profit_report_bundle
 
@@ -1076,7 +1205,10 @@ def reports_profit(
         else []
     )
 
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(bundle)
     ctx.update(
         {
@@ -1108,7 +1240,9 @@ def reports_inventory(
 
     from modules.inventory.service import get_main_warehouse, get_warehouse, list_warehouses
 
-    period, s, e = _resolve_period(period, start, end)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     warehouses = list_warehouses(db)
     warehouse_id = get_main_warehouse(db).id
     if w:
@@ -1133,7 +1267,10 @@ def reports_inventory(
             db, only_low=True, warehouse_id=warehouse_id
         )
     )
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "rows": rows,
@@ -1151,6 +1288,179 @@ def reports_inventory(
     return templates.TemplateResponse("reports_inventory.html", ctx)
 
 
+def _parse_optional_int(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _meal_report_context(
+    request: Request,
+    db,
+    user: User,
+    period: str,
+    start: str | None,
+    end: str | None,
+    category_id: str | None,
+    product_id: str | None,
+    q: str | None = None,
+):
+    from modules.catalog.models import Product, ProductKind
+    from modules.platform.business_domain import (
+        BusinessDomain,
+        resolve_finance_domain,
+    )
+    from modules.platform.restaurant_accounting import clamp_period_to_restaurant_accounting
+    from modules.reporting.meal_consumption import (
+        MEAL_PERIOD_LABELS,
+        build_meal_consumption_report,
+        category_subtree_ids,
+        list_meal_categories,
+        resolve_meal_period,
+    )
+    from modules.reporting.meal_trace import build_meal_trace, meal_ids_matching_search
+
+    period, s, e = resolve_meal_period(period, start, end)
+    domain = resolve_finance_domain(user, request.session)
+    clamped = False
+    if domain == BusinessDomain.RESTAURANT:
+        s, e, clamped = clamp_period_to_restaurant_accounting(db, s, e)
+    cid = _parse_optional_int(category_id)
+    pid = _parse_optional_int(product_id)
+    needle = (q or "").strip()
+    report = build_meal_consumption_report(
+        db, s, e, category_id=cid, product_id=pid, q=needle or None
+    )
+    trace = None
+    trace_id = pid
+    if trace_id is None and needle:
+        matched = meal_ids_matching_search(
+            db, needle, category_id=cid, product_id=pid
+        )
+        if len(matched) == 1:
+            trace_id = next(iter(matched))
+    if trace_id is not None:
+        trace = build_meal_trace(db, s, e, trace_id)
+    categories = list_meal_categories(db)
+    meal_stmt = select(Product).where(Product.kind == ProductKind.FINAL_SELLABLE)
+    if cid:
+        meal_stmt = meal_stmt.where(Product.category_id.in_(category_subtree_ids(db, cid)))
+    meal_options = list(
+        db.scalars(meal_stmt.order_by(Product.name_ar, Product.id)).all()
+    )
+    category_label = next((label for cat_id, label in categories if cat_id == cid), None)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=clamped,
+    )
+    ctx.update(
+        {
+            "period_labels": MEAL_PERIOD_LABELS,
+            "report": report,
+            "categories": categories,
+            "category_id": cid,
+            "product_id": pid,
+            "q": needle,
+            "meal_options": meal_options,
+            "category_label": category_label,
+            "trace": trace,
+        }
+    )
+    return ctx, report
+
+
+@router.get("/staff-consumption", response_class=HTMLResponse)
+def reports_staff_consumption(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+    period: str = Query("month"),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+):
+    from modules.platform.business_domain import reports_show_pos_sections
+    from modules.reporting.staff_consumption import build_staff_consumption_report
+
+    if not reports_show_pos_sections(user, request.session):
+        return RedirectResponse("/reports/sales?period=month", status_code=302)
+
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
+    report = build_staff_consumption_report(db, s, e)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
+    ctx["report"] = report
+    return templates.TemplateResponse("reports_staff_consumption.html", ctx)
+
+
+@router.get("/meal-consumption", response_class=HTMLResponse)
+def reports_meal_consumption(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+    period: str = Query("month"),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+    category_id: str | None = Query(None),
+    product_id: str | None = Query(None),
+    q: str | None = Query(None),
+):
+    from modules.platform.business_domain import reports_show_pos_sections
+
+    if not reports_show_pos_sections(user, request.session):
+        return RedirectResponse("/reports/sales?period=month", status_code=302)
+
+    ctx, _report = _meal_report_context(
+        request, db, user, period, start, end, category_id, product_id, q
+    )
+    return templates.TemplateResponse("reports_meal_consumption.html", ctx)
+
+
+@router.get("/export/meal-consumption.xlsx")
+def export_meal_consumption_xlsx(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+    period: str = Query("month"),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+    category_id: str | None = Query(None),
+    product_id: str | None = Query(None),
+    q: str | None = Query(None),
+):
+    from modules.platform.business_domain import reports_show_pos_sections
+    from modules.reporting.meal_consumption import meal_consumption_export_sheets
+
+    if not reports_show_pos_sections(user, request.session):
+        return xlsx_response(
+            "meal-consumption-blocked",
+            [
+                SheetSpec(
+                    name="ملاحظة",
+                    headers=["ملاحظة"],
+                    rows=[["تقرير الوجبات غير متاح في وضع الفندق."]],
+                )
+            ],
+        )
+    _ctx, report = _meal_report_context(
+        request, db, user, period, start, end, category_id, product_id, q
+    )
+    return xlsx_response(
+        "meal-consumption",
+        meal_consumption_export_sheets(report),
+    )
+
+
 @router.get("/assets", response_class=HTMLResponse)
 def reports_assets(
     request: Request,
@@ -1160,8 +1470,9 @@ def reports_assets(
     start: str | None = Query(None),
     end: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     from modules.platform.business_domain import domain_label
 
     summary = report_queries.assets_summary(db, s, e, domain=domain)
@@ -1174,7 +1485,10 @@ def reports_assets(
     from modules.gl.role_maps import asset_roles_gl_summary
 
     gl_asset = asset_roles_gl_summary(db, s, e)
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "summary": summary,
@@ -1200,8 +1514,9 @@ def reports_fixed_assets(
     end: str | None = Query(None),
 ):
     """سجل الأصول الثابتة وحسابات الإهلاك (Fixed Assets Register)."""
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     from modules.platform.business_domain import domain_label
 
     lines = list_fixed_asset_lines(db, domain=domain)
@@ -1219,7 +1534,10 @@ def reports_fixed_assets(
     from modules.gl.role_maps import asset_roles_gl_summary
 
     gl_asset = asset_roles_gl_summary(db, s, e)
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "snapshots": snapshots,
@@ -1243,8 +1561,9 @@ def reports_comprehensive(
     start: str | None = Query(None),
     end: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
 
     from modules.platform.business_domain import (
         BusinessDomain,
@@ -1316,7 +1635,10 @@ def reports_comprehensive(
             db, s, e, operational_net=pos_net
         )
 
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(bundle)
     ctx.update(
         {
@@ -1377,8 +1699,9 @@ def reports_financial_operational(
     customer_id: str | None = Query(None),
 ):
     """تقرير مالي تشغيلي موثّق: استحقاق مبيعات + مرتجعات + تحصيل/ردود — دون مسودات ودون جدول قيود عام بعد."""
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     from modules.platform.business_domain import BusinessDomain, domain_label, payment_method_visible_for_domain
 
     def _parse_opt_id(raw: str | None) -> int | None:
@@ -1431,7 +1754,10 @@ def reports_financial_operational(
     if cid is not None:
         extra_bits.append(f"customer_id={cid}")
     filter_extra = ("&" + "&".join(extra_bits)) if extra_bits else ""
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "stmt": stmt,
@@ -1465,8 +1791,9 @@ def export_financial_operational_csv(
 ):
     from modules.platform.business_domain import BusinessDomain, domain_label
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
 
     def _parse_opt_id(raw: str | None) -> int | None:
         if raw is None or str(raw).strip() == "":
@@ -1546,8 +1873,9 @@ def reports_break_even(
     """تقرير تحليل التعادل (CVP / Break-Even Analysis):
     يحسب العبء اليومي ويُقارن إيرادات أيام الفترة بالعتبة، مع إبراز الأيام الرابحة والخاسرة.
     """
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     burden = compute_daily_burden(db, operating_days_per_month=days, domain=domain)
 
     from datetime import timedelta as _td
@@ -1608,7 +1936,10 @@ def reports_break_even(
     daily_rows.reverse()
     from modules.platform.business_domain import domain_label
 
-    ctx = _common_ctx(request, period, s, e, start, end)
+    ctx = _common_ctx(
+        request, period, s, e, start, end,
+        db=db, domain=domain, clamped=_acct_clamped,
+    )
     ctx.update(
         {
             "burden": burden,
@@ -1665,8 +1996,9 @@ def export_sales_csv(
         domain_sales_by_payment_method,
     )
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     summary = build_domain_period_financials(db, s, e, domain=domain).sales_sum
     by_pm = domain_sales_by_payment_method(db, s, e, domain=domain)
     sales_cash_in, refunds_cash_out, net_collected = _payment_flow_totals(by_pm)
@@ -1720,6 +2052,127 @@ def export_sales_csv(
     return csv_response(f"sales-{_period_tag(period, s, e)}", headers, rows)
 
 
+def _top_products_export_payload(
+    request: Request,
+    db: DBSession,
+    user: User,
+    period: str,
+    start: str | None,
+    end: str | None,
+    *,
+    limit: int = 500,
+) -> tuple[str, datetime, datetime, list[str], list[list], list[list], bool]:
+    """(period, start, end, headers, data_rows, meta_rows, blocked_hotel)."""
+    from modules.platform.business_domain import BusinessDomain
+    from modules.reporting.top_products_export import build_top_products_export_table
+
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
+    if domain == BusinessDomain.HOTEL:
+        return (
+            period,
+            s,
+            e,
+            ["ملاحظة"],
+            [["تصدير أفضل المنتجات غير متاح في وضع الفندق — التقرير يخص مبيعات المطعم."]],
+            [],
+            True,
+        )
+    items = report_queries.top_products(db, s, e, limit=limit)
+    period_label = _PERIOD_LABELS.get(period, period)
+    headers, data_rows, meta_rows = build_top_products_export_table(
+        items, period_label=period_label, start=s, end=e
+    )
+    return period, s, e, headers, data_rows, meta_rows, False
+
+
+@router.get("/export/top-products.csv")
+def export_top_products_csv(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+    period: str = Query("month"),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+):
+    """تصدير أفضل المنتجات مبيعاً (CSV يفتح في Excel)."""
+    period, s, e, headers, data_rows, meta_rows, blocked = _top_products_export_payload(
+        request, db, user, period, start, end
+    )
+    tag = _period_tag(period, s, e)
+    if blocked:
+        return csv_response(f"top-products-{tag}", headers, data_rows)
+    rows: list[list] = []
+    for meta in meta_rows:
+        padded = list(meta) + [""] * max(0, len(headers) - len(meta))
+        rows.append(padded[: len(headers)])
+    rows.append([])
+    rows.extend(data_rows)
+    return csv_response(f"top-products-{tag}", headers, rows)
+
+
+@router.get("/export/top-products.xlsx")
+def export_top_products_xlsx(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+    period: str = Query("month"),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+):
+    """تصدير أفضل المنتجات مبيعاً كملف Excel (.xlsx)."""
+    period, s, e, headers, data_rows, meta_rows, blocked = _top_products_export_payload(
+        request, db, user, period, start, end
+    )
+    tag = _period_tag(period, s, e)
+    if blocked:
+        return xlsx_response(
+            f"top-products-{tag}",
+            [SheetSpec(name="ملاحظة", headers=headers, rows=data_rows)],
+        )
+    return xlsx_response(
+        f"top-products-{tag}",
+        [
+            SheetSpec(name="ملخص الفترة", headers=["البند", "القيمة"], rows=meta_rows),
+            SheetSpec(name="أفضل المبيعات", headers=headers, rows=data_rows),
+        ],
+    )
+
+
+@router.get("/top-products/print", response_class=HTMLResponse)
+def top_products_print(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(_perm),
+    period: str = Query("month"),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+    autoprint: int = Query(0, ge=0, le=1),
+):
+    """صفحة طباعة/حفظ PDF لتقرير أفضل المنتجات مبيعاً."""
+    from modules.platform.business_domain import BusinessDomain, domain_label
+
+    period, s, e, domain, clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
+    blocked = domain == BusinessDomain.HOTEL
+    top = [] if blocked else report_queries.top_products(db, s, e, limit=500)
+    ctx = _common_ctx(
+        request, period, s, e, start, end, db=db, domain=domain, clamped=clamped
+    )
+    ctx.update(
+        {
+            "top": top,
+            "blocked": blocked,
+            "domain_label": domain_label(domain) if domain else "",
+            "autoprint": bool(autoprint),
+            "period_label": _PERIOD_LABELS.get(period, period),
+        }
+    )
+    return templates.TemplateResponse(request, "reports_top_products_print.html", ctx)
+
+
 @router.get("/export/sales-detailed.csv")
 def export_sales_detailed_csv(
     request: Request,
@@ -1732,8 +2185,9 @@ def export_sales_detailed_csv(
     """تصدير كل بنود المبيعات (سطر لكل صنف في كل فاتورة) — POS فقط."""
     from modules.platform.business_domain import BusinessDomain
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     if domain == BusinessDomain.HOTEL:
         headers = ["ملاحظة"]
         rows = [["تصدير بنود POS غير متاح في وضع الفندق — استخدم تقرير المبيعات أو تحصيلات الحجز."]]
@@ -1745,7 +2199,6 @@ def export_sales_detailed_csv(
     from modules.refunds.models import SaleReturn, SaleReturnLine, SaleReturnStatus
     from modules.sales.models import Sale, SaleLine, SaleStatus
 
-    period, s, e = _resolve_period(period, start, end)
     rows = db.execute(
         _sel(
             Sale.id,
@@ -1845,11 +2298,13 @@ def export_product_invoices_csv(
     end: str | None = Query(None),
     q: str | None = Query(None),
     product_id: str | None = Query(None),
+    all_matches: str | None = Query(None),
 ):
     from modules.platform.business_domain import BusinessDomain
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     headers = [
         "رقم الفاتورة",
         "التاريخ",
@@ -1871,6 +2326,7 @@ def export_product_invoices_csv(
         )
 
     search_q = (q or "").strip()
+    want_all = str(all_matches or "").strip().lower() in ("1", "true", "yes", "on")
     pid: int | None = None
     if product_id and str(product_id).strip().isdigit():
         pid = int(str(product_id).strip())
@@ -1882,6 +2338,8 @@ def export_product_invoices_csv(
         matched = report_queries.search_catalog_products(db, search_q)
         if len(matched) == 1:
             product_ids = [matched[0].id]
+        elif len(matched) > 1 and want_all:
+            product_ids = [int(p.id) for p in matched]
         elif len(matched) > 1:
             return csv_response(
                 f"product-invoices-{_period_tag(period, s, e)}",
@@ -1889,7 +2347,7 @@ def export_product_invoices_csv(
                 [
                     [
                         "—",
-                        f"نتائج متعددة ({len(matched)}) — حدّد product_id",
+                        f"نتائج متعددة ({len(matched)}) — حدّد product_id أو all_matches=1",
                         "",
                         "",
                         "",
@@ -1940,7 +2398,9 @@ def export_hotel_collections_csv(
     from modules.hotel.revenue_stats import hotel_collections_detail
     from modules.platform.business_domain import domain_label, reports_show_hotel_sections
 
-    period, s, e = _resolve_period(period, start, end)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     if not reports_show_hotel_sections(user, request.session):
         return csv_response(
             f"hotel-collections-{_period_tag(period, s, e)}",
@@ -2007,7 +2467,9 @@ def export_hotel_bookings_csv(
     from modules.hotel.bookings_report import hotel_bookings_in_period
     from modules.platform.business_domain import domain_label, reports_show_hotel_sections
 
-    period, s, e = _resolve_period(period, start, end)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     if not reports_show_hotel_sections(user, request.session):
         return csv_response(
             f"hotel-bookings-{_period_tag(period, s, e)}",
@@ -2025,11 +2487,11 @@ def export_hotel_bookings_csv(
         "النزيل",
         "دخول",
         "خروج",
-        "ليالي",
+        "ليالي الفترة",
         "حالة الحجز",
         "حالة الدفع",
-        "القيمة المالية",
-        "استحقاق الإقامة",
+        "قيمة الفترة",
+        "إقامة الفترة",
         "مدفوع (كل الوسائل)",
         "المتبقي",
     ]
@@ -2038,10 +2500,10 @@ def export_hotel_bookings_csv(
         ["مجال التقرير", dom_tag],
         ["شقق مؤجّرة", summary.room_count],
         ["عدد الحجوزات", summary.booking_count],
-        ["إجمالي الليالي", summary.nights_total],
-        ["القيمة المالية", summary.folio_total],
-        ["إجمالي استحقاق الإقامة", summary.accommodation_total],
-        ["إجمالي المدفوع (كل الوسائل)", summary.paid_total],
+        ["ليالي الفترة", summary.nights_total],
+        ["مبيعات الفترة", summary.folio_total],
+        ["إقامة الفترة", summary.accommodation_total],
+        ["مدفوع كامل الإقامة على الحجوزات الظاهرة", summary.paid_total],
         ["منها كاش", summary.paid_cash],
         ["منها مصرف", summary.paid_bank],
         ["منها محفظة/شركات", summary.paid_other],
@@ -2146,7 +2608,9 @@ def export_hotel_daily_close_csv(
     from modules.hotel.daily_close_report import hotel_daily_close_report
     from modules.platform.business_domain import domain_label, reports_show_hotel_sections
 
-    period, s, e = _resolve_period(period, start, end)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     if not reports_show_hotel_sections(user, request.session):
         return csv_response(
             f"hotel-daily-close-{_period_tag(period, s, e)}",
@@ -2246,8 +2710,9 @@ def export_gl_reconciliation_csv(
         gl_reconciliation_csv_rows,
     )
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     dom_tag = domain_label(domain) if domain else "الكل"
     report = build_gl_reconciliation_report(db, s, e, domain=domain)
     rows = gl_reconciliation_csv_rows(report, dom_tag, s, e)
@@ -2272,8 +2737,9 @@ def export_revenue_matrix_csv(
     from modules.platform.business_domain import domain_label
     from modules.reporting.revenue_matrix import build_revenue_matrix_report, revenue_matrix_csv_rows
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     report = build_revenue_matrix_report(
         db,
         s,
@@ -2314,7 +2780,9 @@ def export_pos_daily_close_csv(
     from modules.platform.business_domain import BusinessDomain
     from modules.reporting.pos_daily_close_report import pos_daily_close_report
 
-    period, s, e = _resolve_period(period, start, end)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     if not reports_show_pos_sections(user, request.session):
         return csv_response(
             f"pos-daily-close-{_period_tag(period, s, e)}",
@@ -2388,8 +2856,9 @@ def export_purchases_csv(
     start: str | None = Query(None),
     end: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     items = list_purchases(db, s, e, kind=PurchaseKind.INVENTORY, domain=domain)
     headers = [
         "رقم الفاتورة",
@@ -2425,8 +2894,9 @@ def export_expenses_csv(
     end: str | None = Query(None),
     q: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     items, query, _filtered = _load_expense_report(db, s, e, domain, q)
     headers = [
         "الرقم",
@@ -2464,8 +2934,9 @@ def export_assets_csv(
     start: str | None = Query(None),
     end: str | None = Query(None),
 ):
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     items = list_purchases(db, s, e, kind=PurchaseKind.ASSET, domain=domain)
     headers = [
         "التاريخ",
@@ -2501,8 +2972,9 @@ def export_profit_by_product_csv(
     from modules.platform.business_domain import BusinessDomain
     from modules.reporting.domain_financials import build_domain_period_financials
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     fin = build_domain_period_financials(db, s, e, domain=domain)
     headers = [
         "الصنف",
@@ -2645,8 +3117,9 @@ def export_comprehensive_csv(
     from modules.reporting.comprehensive_helpers import build_comprehensive_csv_rows
     from modules.reporting.domain_financials import build_profit_report_bundle
 
-    period, s, e = _resolve_period(period, start, end)
-    domain = _finance_domain_filter(request, user)
+    period, s, e, domain, _acct_clamped = _resolve_period_for_finance(
+        db, request, user, period, start, end
+    )
     bundle = build_profit_report_bundle(db, s, e, domain=domain)
     dom_tag = domain_label(domain) if domain else "الكل"
     headers = ["البند", "القيمة (د.ل)"]

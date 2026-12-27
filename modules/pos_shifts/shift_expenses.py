@@ -11,10 +11,12 @@ from modules.payments.models import PaymentMethod, PaymentMethodKind, Purchase, 
 from modules.payments.service import PaymentsError, record_expense
 from modules.payments.shift_handoff_service import list_cashier_wallet_methods
 from modules.pos_shifts.expense_categories import (
+    KIND_ADVANCE,
     active_categories_for_pos,
     category_expense_label,
     is_advance_category,
     known_expense_labels,
+    load_shift_expense_categories,
 )
 from modules.pos_shifts.models import PosShift, PosShiftStatus
 from modules.pos_shifts.service import PosShiftError
@@ -161,13 +163,18 @@ def shift_expense_ui_context(
     cats = active_categories_for_pos(db)
     wallets = shift_expense_wallet_options(db, user=user)
     single = wallets[0] if len(wallets) == 1 else None
+    loaded = {c["key"]: c for c in load_shift_expense_categories(db)}
     base = {
         "shift_expense_categories": cats,
         "shift_expense_wallet_options": wallets,
         "shift_expense_single_wallet": single,
         "shift_expense_employees": shift_expense_employees(db),
         "shift_expense_advance_keys": [
-            k for k, lab in cats if is_advance_category(db, k) or "سلف" in lab
+            k
+            for k, lab in cats
+            if (loaded.get(k) or {}).get("kind") == KIND_ADVANCE
+            or k == "advance"
+            or "سلف" in lab
         ],
     }
     if shift_id is None:

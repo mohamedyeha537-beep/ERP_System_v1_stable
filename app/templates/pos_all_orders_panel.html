@@ -152,6 +152,13 @@
 
             {% endif %}
 
+            {% if row.can_apply_invoice_discount|default(false) %}
+            <button type="button" class="btn pos-discount-open"
+              data-sale-id="{{ row.id }}"
+              style="padding:0.25rem 0.5rem;font-size:0.75rem;border-color:#f59e0b;background:#fff7ed;color:#9a3412;white-space:nowrap"
+              title="خصم مبلغ ثابت من إجمالي الفاتورة">تطبيق خصم</button>
+            {% endif %}
+
             {% if row.can_edit_invoice %}
 
             <a class="btn" href="/sales/invoices/{{ row.id }}/edit" target="_blank" rel="noopener"

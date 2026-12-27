@@ -39,6 +39,7 @@
     {{ sidebar_link('/pos/treasury/custody', 'العهد', '/pos/treasury/custody') }}
     {{ sidebar_link('/admin/expenses', 'المصروفات', '/admin/expenses') }}
     {{ sidebar_link('/admin/purchases', 'المشتريات والفواتير', '/admin/purchases') }}
+    {{ sidebar_link('/admin/suppliers', 'الموردون', '/admin/suppliers') }}
     {{ sidebar_link('/admin/purchase-orders', 'أوامر الشراء', '/admin/purchase-orders') }}
     {{ sidebar_link('/admin/payroll', 'الرواتب', '/admin/payroll') }}
     {{ sidebar_link('/admin/attendance', 'الحضور والانصراف', '/admin/attendance') }}
@@ -117,7 +118,7 @@
         {% if p('sales:create') %}{{ sidebar_link('/pos', 'نقطة البيع', '/pos', exact=true, ui='ui_pos') }}{% endif %}
 
         {% if p('tables:manage') %}{{ sidebar_link('/admin/tables', 'الطاولات', '/admin/tables', ui='ui_tables') }}{% endif %}
-        {% if p('tables:manage') %}{{ sidebar_link('/admin/order-qr', 'QR طاولات وشقق', '/admin/order-qr', ui='ui_tables') }}{% endif %}
+        {% if p('tables:manage') %}{{ sidebar_link('/admin/order-qr', 'QR المنيو', '/admin/order-qr', ui='ui_tables') }}{% endif %}
 
         {% if p('kds:view') %}{{ sidebar_link('/admin/kds', 'شاشة المطبخ', '/admin/kds', ui='ui_kds') }}{% endif %}
 
@@ -157,6 +158,8 @@
 
         {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchases', 'المشتريات', '/admin/purchases', ui='ui_purchases') }}{% endif %}
 
+        {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/suppliers', 'الموردون', '/admin/suppliers', ui='ui_purchases') }}{% endif %}
+
         {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchase-orders', 'أوامر الشراء', '/admin/purchase-orders', ui='ui_purchases') }}{% endif %}
 
       </div>
@@ -176,6 +179,8 @@
         {% if p('purchases:manage') %}{{ sidebar_link('/admin/consumable-categories', 'تصنيفات المستهلكات', '/admin/consumable-categories', ui='ui_purchases') }}{% endif %}
 
         {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchases', 'فواتير المشتريات', '/admin/purchases', ui='ui_purchases') }}{% endif %}
+
+        {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/suppliers', 'الموردون', '/admin/suppliers', ui='ui_purchases') }}{% endif %}
 
         {% if p('purchases:manage') or p('purchases:invoices') %}{{ sidebar_link('/admin/purchase-orders', 'أوامر الشراء', '/admin/purchase-orders', ui='ui_purchases') }}{% endif %}
 

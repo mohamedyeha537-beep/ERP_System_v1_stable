@@ -49,7 +49,7 @@
     <thead><tr><th>المورّد</th><th>عدد الفواتير</th><th>المستحق</th></tr></thead>
     <tbody>
       {% for g in by_supplier %}
-      <tr><td><strong>{{ g.supplier_label }}</strong></td><td>{{ g.invoice_count }}</td><td style="color:#b91c1c;font-weight:700">{{ g.total_outstanding }} د.ل</td></tr>
+      <tr><td><strong><a href="/admin/suppliers?q={{ g.supplier_label|urlencode }}">{{ g.supplier_label }}</a></strong></td><td>{{ g.invoice_count }}</td><td style="color:#b91c1c;font-weight:700">{{ g.total_outstanding }} د.ل</td></tr>
       {% endfor %}
     </tbody>
   </table>

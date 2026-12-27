@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}دمج أصناف{% endblock %}
+{% block body %}
+<h1>دمج أصناف مكررة</h1>
+<p class="muted" style="margin-top:-0.35rem">
+  يُجمع رصيد المخزون، وتُنقل فواتير الشراء/البيع والتركيبات إلى الصنف المُبقى، ثم تُحذف الأصناف الأخرى.
+  يجب أن تكون <strong>نفس الوحدة</strong> ونفس النوع (مخزني أو نهائي).
+</p>
+
+<form method="post" action="/catalog/products/merge/confirm" class="card" style="padding:1rem;max-width:40rem">
+  {% for p in products %}
+  <input type="hidden" name="product_ids" value="{{ p.id }}" />
+  {% endfor %}
+
+  <h2 style="margin-top:0;font-size:1.05rem">الأصناف المحددة</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>المُبقى</th>
+        <th>الاسم</th>
+        <th>النوع</th>
+        <th>الوحدة</th>
+        <th>الرصيد</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in products %}
+      <tr>
+        <td>
+          <input
+            type="radio"
+            name="keep_product_id"
+            value="{{ p.id }}"
+            {% if p.id == default_keep_id %}checked{% endif %}
+            required
+          />
+        </td>
+        <td>{{ p.name_ar }} <span class="muted">#{{ p.id }}</span></td>
+        <td>{% if p.kind.value == 'FINAL_SELLABLE' %}نهائي{% else %}مخزني{% endif %}</td>
+        <td>{{ p.unit }}</td>
+        <td>{{ pos_qty(balances.get(p.id, 0)) }} {{ p.unit }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p style="margin:0.75rem 0">
+    <strong>المجموع بعد الدمج:</strong>
+    {{ pos_qty(grand_total) }} {{ products[0].unit if products else '' }}
+  </p>
+
+  <h2 style="font-size:1.05rem">اسم الصنف المدمج</h2>
+  <div style="display:flex;flex-direction:column;gap:0.45rem;margin-bottom:1rem">
+    {% for p in products %}
+    <label style="display:flex;align-items:center;gap:0.4rem;font-weight:500">
+      <input type="radio" name="name_mode" value="name:{{ p.id }}" {% if loop.first %}checked{% endif %} />
+      استخدام اسم «{{ p.name_ar }}»
+    </label>
+    {% endfor %}
+    <label style="display:flex;align-items:flex-start;gap:0.4rem;font-weight:500;flex-wrap:wrap">
+      <span style="display:flex;align-items:center;gap:0.4rem">
+        <input type="radio" name="name_mode" value="custom" id="name-mode-custom" />
+        اسم جديد:
+      </span>
+      <input
+        type="text"
+        name="custom_name"
+        placeholder="اكتب الاسم الموحّد"
+        style="flex:1;min-width:12rem"
+        onfocus="document.getElementById('name-mode-custom').checked = true"
+      />
+    </label>
+  </div>
+
+  <div class="row" style="gap:0.5rem;flex-wrap:wrap">
+    <button type="submit" class="btn btn-primary" onclick="return confirm('تأكيد الدمج؟ لا يمكن التراجع بسهولة.');">
+      تنفيذ الدمج
+    </button>
+    <a class="btn" href="/catalog/products">إلغاء</a>
+  </div>
+</form>
+{% endblock %}

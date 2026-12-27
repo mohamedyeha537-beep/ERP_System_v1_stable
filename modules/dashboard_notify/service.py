@@ -58,6 +58,7 @@ def record_activity(
         )
     )
     db.flush()
+    db.info.pop("_unresolved_dashboard_activities", None)
     try:
         from modules.dashboard_notify.whatsapp_forward import forward_hub_item_to_whatsapp
 
@@ -103,6 +104,7 @@ def resolve_activity(
         row.resolved_at = now
     if rows:
         db.flush()
+        db.info.pop("_unresolved_dashboard_activities", None)
     return len(rows)
 
 
@@ -252,6 +254,7 @@ def sync_activity_resolution(db: Session, *, force: bool = False) -> None:
                 act.resolved_at = now
 
     db.flush()
+    db.info.pop("_unresolved_dashboard_activities", None)
 
 
 def load_purchase_domain_map(db: Session, purchase_ids: set[int]) -> dict[int, str]:
@@ -291,6 +294,19 @@ def activity_matches_finance_domain(
     return pdom is not None and pdom in domain_vals
 
 
+def _unresolved_activities(db: Session) -> list[DashboardActivity]:
+    cached = db.info.get("_unresolved_dashboard_activities")
+    if isinstance(cached, list):
+        return cached
+    rows = list(
+        db.scalars(
+            select(DashboardActivity).where(DashboardActivity.resolved_at.is_(None))
+        ).all()
+    )
+    db.info["_unresolved_dashboard_activities"] = rows
+    return rows
+
+
 def _activity_badge_counts(
     db: Session,
     user_id: int,
@@ -301,12 +317,7 @@ def _activity_badge_counts(
     """أقسام تعتمد على سجل النشاط."""
     from modules.platform.business_domain import purchase_domain_db_values
 
-    sync_activity_resolution(db)
-    rows = list(
-        db.scalars(
-            select(DashboardActivity).where(DashboardActivity.resolved_at.is_(None))
-        ).all()
-    )
+    rows = _unresolved_activities(db)
     domain_vals = purchase_domain_db_values(domain)
     purchase_domain_by_id: dict[int, str] = {}
     if domain_vals is not None:
@@ -344,14 +355,11 @@ def _inventory_info_activity_count(
     db: Session, user_id: int, last_seen: dict[str, datetime]
 ) -> int:
     """حركات مخزون إعلامية — تُمسح بزيارة صفحة المخزون."""
-    rows = list(
-        db.scalars(
-            select(DashboardActivity).where(
-                DashboardActivity.section_key == INVENTORY,
-                DashboardActivity.resolved_at.is_(None),
-            )
-        ).all()
-    )
+    rows = [
+        act
+        for act in _unresolved_activities(db)
+        if act.section_key == INVENTORY
+    ]
     seen: set[int | str] = set()
     n = 0
     for act in rows:

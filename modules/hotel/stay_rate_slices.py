@@ -83,12 +83,29 @@ def format_stay_rate_slices(parts: list[tuple[int, Decimal]]) -> str:
     return " + ".join(f"{nights} × {rate}" for nights, rate in parts if nights > 0)
 
 
+def billed_nights(booking) -> int:
+    """عدد الليالي المفوترة فعلياً (من الشرائح إن وُجدت، وإلا من فرق التواريخ)."""
+    parts = parse_stay_rate_slices(getattr(booking, "stay_rate_slices", None))
+    if parts:
+        return sum(max(0, int(n)) for n, _ in parts)
+    return max(0, int(getattr(booking, "nights", 0) or 0))
+
+
+def calendar_nights(booking) -> int:
+    """عدد ليالي الإقامة من التواريخ (وصول → مغادرة)، مستقل عن الشرائح."""
+    return max(0, int(getattr(booking, "nights", 0) or 0))
+
+
 def ensure_uniform_slice(booking) -> list[tuple[int, Decimal]]:
     """ليالٍ مسجّلة بلا شرائح: تُحفظ كشريحة واحدة بسعرها المحسوب أصلاً."""
     existing = parse_stay_rate_slices(getattr(booking, "stay_rate_slices", None))
     if existing:
         return existing
-    nights = max(0, int(getattr(booking, "nights", 0) or 0))
+    # عند غياب الشرائح: ابنِ من إجمالي الإقامة ÷ الليالي المفوترة السابقة
+    # لا تستخدم calendar nights بعد تمديد تاريخ بدون تسعير — ذلك يخفض سعر الليلة خطأً.
+    nights = billed_nights(booking)
+    if nights <= 0:
+        nights = calendar_nights(booking)
     acc = Decimal(str(getattr(booking, "accommodation_total", 0) or 0)).quantize(Q)
     if nights <= 0 or acc <= 0:
         return []
@@ -124,6 +141,57 @@ def append_rate_slice(
         parts.append((add_n, add_rate))
     write_stay_rate_slices(booking, parts)
     return parts
+
+
+def align_slices_to_calendar_nights(
+    booking, *, nightly_rate: Decimal | None = None
+) -> int:
+    """إن تجاوزت ليالي التقويم الليالي المفوترة، أضف الفرق بنفس سعر الليلة.
+
+    يعالج حالة شائعة: تمديد تاريخ المغادرة (أو تأخير مغادرة) دون تحديث الشرائح
+    فيظهر «إقامة 4 ليلة» بمبلغ 3 ليال.
+    يرجع عدد الليالي المُضافة.
+    """
+    cal = calendar_nights(booking)
+    billed = billed_nights(booking)
+    missing = cal - billed
+    if missing <= 0:
+        return 0
+    rate = Decimal(str(nightly_rate or 0)).quantize(Q)
+    if rate <= 0:
+        rate = Decimal(str(getattr(booking, "nightly_rate", 0) or 0)).quantize(Q)
+    if rate <= 0 and billed > 0:
+        acc = Decimal(str(getattr(booking, "accommodation_total", 0) or 0)).quantize(Q)
+        if acc > 0:
+            rate = (acc / Decimal(billed)).quantize(Q)
+    if rate <= 0:
+        return 0
+    before = billed_nights(booking)
+    append_rate_slice(booking, nights=missing, rate=rate)
+    after = billed_nights(booking)
+    return max(0, after - before)
+
+
+def rewrite_slices_to_priced_calendar(booking) -> None:
+    """بعد إعادة تسعير كاملة: الشرائح تتبع ليالي التقويم وإجمالي الإقامة الحالي.
+
+    تصحيح التواريخ كان يحدّث المبلغ ويترك شرائح الليالي القديمة، ثم التمديد
+    يعيد كتابة الإجمالي من تلك الشرائح فيُحسب ليالٍ أُلغيت.
+    """
+    nights = calendar_nights(booking)
+    total = Decimal(str(getattr(booking, "accommodation_total", 0) or 0)).quantize(Q)
+    if nights <= 0:
+        if total <= 0:
+            booking.stay_rate_slices = None
+        return
+    rate = Decimal(str(getattr(booking, "nightly_rate", 0) or 0)).quantize(Q)
+    slice_total = (Decimal(nights) * rate).quantize(Q) if rate > 0 else Decimal("0")
+    if rate <= 0 or abs(slice_total - total) > Decimal("0.002"):
+        rate = (total / Decimal(nights)).quantize(Q) if total > 0 else Decimal("0")
+    if rate <= 0 and total <= 0:
+        booking.stay_rate_slices = None
+        return
+    booking.stay_rate_slices = dump_stay_rate_slices([(nights, rate)])
 
 
 def trim_slices_to_nights(booking, keep_nights: int) -> Decimal | None:

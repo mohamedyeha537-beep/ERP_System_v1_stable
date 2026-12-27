@@ -52,6 +52,17 @@ def can_admin_close_hotel_shift(user) -> bool:
     )
 
 
+def can_correct_hotel_payment(user) -> bool:
+    """تصحيح وسيلة دفع حجز فندق — أدمن النظام أو صلاحية إقفال مالية الفندق/الخزينة."""
+    from modules.platform.business_domain import is_system_admin
+
+    if is_system_admin(user):
+        return True
+    return user_has_permission(user, PAYMENTS_MANAGE) or user_has_permission(
+        user, HOTEL_FINANCE_CLOSE
+    )
+
+
 def can_apply_shortage_deduction(user) -> bool:
     return (
         user_has_permission(user, POS_SHORTAGE_DEDUCT)

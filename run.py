@@ -6,7 +6,6 @@ os.environ.pop("PYTHONHOME", None)
 os.environ.pop("PYTHONPATH", None)
 
 import socket
-import subprocess
 
 import uvicorn
 
@@ -25,59 +24,6 @@ def _resolve_port() -> int:
         return 8011
 
 
-_POS_PORTS = tuple(range(8011, 8031))
-
-
-def _stop_stale_pos_servers() -> None:
-    """إيقاف عملية تستمع على منافذ POS (سريع: netstat + taskkill، بدون WMI)."""
-    if sys.platform != "win32":
-        return
-    if os.getenv("POS_SKIP_STALE_KILL", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    ):
-        return
-    try:
-        out = subprocess.run(
-            ["netstat", "-ano", "-p", "tcp"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return
-    if out.returncode != 0 or not out.stdout:
-        return
-
-    import re
-
-    port_needles = tuple(f":{p}" for p in _POS_PORTS)
-    pids: set[int] = set()
-    for line in out.stdout.splitlines():
-        if "LISTENING" not in line:
-            continue
-        if not any(needle in line for needle in port_needles):
-            continue
-        match = re.search(r"\s+(\d+)\s*$", line)
-        if match:
-            pids.add(int(match.group(1)))
-
-    for pid in pids:
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/F"],
-            capture_output=True,
-            timeout=3,
-            check=False,
-        )
-    if pids:
-        import time
-
-        time.sleep(0.3)
-
-
 def _port_is_free(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         if sys.platform == "win32" and _WIN_EXCLUSIVE is not None:
@@ -92,17 +38,10 @@ def _port_is_free(host: str, port: int) -> bool:
 
 
 def _pick_port(host: str, preferred: int) -> int:
-    """يختار منفذاً متاحاً — يبدأ بالمطلوب ثم بدائل قريبة."""
-    candidates = [preferred]
-    for alt in (8011, 8020, 8030, 8888, 9010):
-        if alt not in candidates:
-            candidates.append(alt)
-    for port in candidates:
-        if _port_is_free(host, port):
-            return port
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((host, 0))
-        return int(sock.getsockname()[1])
+    """Keep the advertised address stable and leave any existing listener alone."""
+    if not _port_is_free(host, preferred):
+        raise SystemExit(f"POS: cannot bind {host}:{preferred}; no second server started.")
+    return preferred
 
 
 def _reload_enabled() -> bool:
@@ -122,7 +61,10 @@ def _resolve_host() -> str:
 
 
 def _lan_ipv4s() -> list[str]:
-    """عناوين LAN مفيدة لفتح النظام من الهاتف (بدون VMware/VPN/APIPA)."""
+    """عناوين LAN مفيدة لفتح النظام من الهاتف (بدون VMware/VPN/APIPA).
+
+    لا يعتمد على الإنترنت: تعداد واجهات محلية أولاً، ثم UDP اختياري.
+    """
     skip_prefixes = (
         "127.",
         "169.254.",
@@ -132,38 +74,41 @@ def _lan_ipv4s() -> list[str]:
         "192.168.248.",
     )
     found: list[str] = []
-    try:
-        # UDP connect لا يرسل بيانات؛ يعطينا عنوان الواجهة المستخدمة للإنترنت
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            if ip and not any(ip.startswith(p) for p in skip_prefixes):
-                found.append(ip)
-    except OSError:
-        pass
+
+    def _accept(ip: str) -> None:
+        if not ip or any(ip.startswith(p) for p in skip_prefixes):
+            return
+        if ip not in found:
+            found.append(ip)
+
+    # 1) واجهات محلية — يعمل بدون بوابة/إنترنت
     try:
         hostname = socket.gethostname()
         for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
-            ip = info[4][0]
-            if any(ip.startswith(p) for p in skip_prefixes):
-                continue
-            if ip not in found:
-                found.append(ip)
+            _accept(info[4][0])
+    except OSError:
+        pass
+    # 2) UDP إلى عنوان عام: يفضّل واجهة المسار الافتراضي إن وُجدت (لا يرسل بيانات)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.3)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not any(ip.startswith(p) for p in skip_prefixes):
+                if ip in found:
+                    found.remove(ip)
+                found.insert(0, ip)
+            elif ip:
+                _accept(ip)
     except OSError:
         pass
     return found
 
 
 if __name__ == "__main__":
-    _stop_stale_pos_servers()
     host = _resolve_host()
     preferred = _resolve_port()
-    port = _pick_port(host if host != "0.0.0.0" else "127.0.0.1", preferred)
-    if port != preferred:
-        print(
-            f"تحذير: المنفذ {preferred} مشغول — التشغيل على المنفذ {port}.",
-            file=sys.stderr,
-        )
+    port = _pick_port(host, preferred)
     use_reload = _reload_enabled()
     kwargs: dict = {"host": host, "port": port}
     if use_reload:

@@ -21,6 +21,7 @@ log = logging.getLogger("security.supervisor_otp")
 
 PURPOSE_POS_REFUND = "pos_refund"
 PURPOSE_POS_VOID = "pos_void"
+PURPOSE_POS_DISCOUNT = "pos_discount"
 PURPOSE_HOTEL_REFUND = "hotel_refund"
 PURPOSE_HOTEL_CANCEL = "hotel_cancel"
 PURPOSE_HOTEL_PRICE_OVERRIDE = "hotel_price_override"
@@ -41,6 +42,11 @@ OTP_POLICY: dict[str, tuple[str, bool, str]] = {
         "otp_require_pos_void",
         True,
         "إلغاء فاتورة مطبخ كاملة أو مسح فوق عتبة المبلغ",
+    ),
+    PURPOSE_POS_DISCOUNT: (
+        "otp_require_pos_discount",
+        True,
+        "خصم مبلغ ثابت على فاتورة المطعم",
     ),
     PURPOSE_HOTEL_CANCEL: (
         "otp_require_hotel_cancel",
@@ -236,7 +242,11 @@ def request_refund_otp(
     dom = parse_employee_domain(
         domain.value if isinstance(domain, BusinessDomain) else str(domain)
     )
-    if purpose in (PURPOSE_POS_REFUND, PURPOSE_POS_VOID) and dom != BusinessDomain.RESTAURANT:
+    if purpose in (
+        PURPOSE_POS_REFUND,
+        PURPOSE_POS_VOID,
+        PURPOSE_POS_DISCOUNT,
+    ) and dom != BusinessDomain.RESTAURANT:
         raise SupervisorOtpError("رمز المطعم يُرسل لمشرفي المطعم فقط.")
     if purpose in (
         PURPOSE_HOTEL_REFUND,
@@ -300,6 +310,7 @@ def verify_refund_otp(
     ref_type: str,
     ref_id: int,
     code: str,
+    consume: bool = True,
 ) -> SupervisorOtpChallenge:
     dom = parse_employee_domain(
         domain.value if isinstance(domain, BusinessDomain) else str(domain)
@@ -333,8 +344,11 @@ def verify_refund_otp(
         db.commit()
         raise SupervisorOtpError("رمز الاعتماد غير صحيح.")
 
-    challenge.consumed_at = now
-    db.commit()
+    if consume:
+        challenge.consumed_at = now
+        db.commit()
+    else:
+        db.flush()
     return challenge
 
 
@@ -634,3 +648,41 @@ def peek_adjust_discount_pending(session: dict) -> dict | None:
 
 def clear_adjust_discount_pending(session: dict) -> None:
     session.pop(SESSION_ADJUST_DISCOUNT, None)
+
+
+SESSION_POS_DISCOUNT = "pos_discount_pending"
+
+
+def stash_pos_discount_pending(
+    session: dict,
+    *,
+    sale_id: int,
+    discount_amount: str,
+) -> None:
+    import time
+
+    session[SESSION_POS_DISCOUNT] = {
+        "sale_id": int(sale_id),
+        "discount_amount": str(discount_amount),
+        "exp": time.time() + SESSION_AUTH_TTL_SEC,
+    }
+
+
+def peek_pos_discount_pending(session: dict) -> dict | None:
+    import time
+
+    raw = session.get(SESSION_POS_DISCOUNT)
+    if not isinstance(raw, dict):
+        return None
+    try:
+        exp = float(raw.get("exp") or 0)
+    except (TypeError, ValueError):
+        return None
+    if exp <= time.time():
+        session.pop(SESSION_POS_DISCOUNT, None)
+        return None
+    return raw
+
+
+def clear_pos_discount_pending(session: dict) -> None:
+    session.pop(SESSION_POS_DISCOUNT, None)

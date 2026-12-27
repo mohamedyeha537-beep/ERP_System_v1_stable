@@ -134,7 +134,11 @@ def topup_customer_wallet_with_receipt(
             db, customer_id=int(c.id), user_id=user_id
         )
     except Exception:  # noqa: BLE001
-        pass
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "wallet top-up auto-settle failed customer_id=%s", c.id
+        )
 
     db.refresh(c)
     return c, txn, tf

@@ -31,6 +31,9 @@
         {% if can_edit_invoice|default(false) %}
         <a class="btn btn-primary" href="/sales/invoices/{{ sale.id }}/edit">تعديل الفاتورة</a>
         {% endif %}
+        {% if can_apply_invoice_discount|default(false) %}
+        <a class="btn" href="/sales/invoices/{{ sale.id }}/edit#invoice-money-discount" style="border-color:#f59e0b;background:#fff7ed;color:#9a3412">تطبيق خصم</a>
+        {% endif %}
         {% set back_q = ('&back=' ~ (back_href|urlencode)) if back_href and back_href != '/pos' else '' %}
         {# أوراق المطعم = فاتورة فقط — لا «إيصال قبض» #}
         <a class="btn" href="/pos/receipt/{{ sale.id }}?doc=invoice{% if embed|default(0) %}&embed=1{% endif %}{{ back_q }}">فاتورة</a>
@@ -116,7 +119,7 @@
               {% endif %}
             </td>
             <td class="num">{{ pos_qty(line.quantity) }}</td>
-            <td class="num">{{ pos_money(line.unit_price) }}</td>
+            <td class="num">{% if product_is_staff_consumption(line.product) %}{{ pos_money(0) }}{% else %}{{ pos_money(line.unit_price) }}{% endif %}</td>
             <td class="num">{{ pos_money(line.line_total) }}</td>
           </tr>
           {% endfor %}

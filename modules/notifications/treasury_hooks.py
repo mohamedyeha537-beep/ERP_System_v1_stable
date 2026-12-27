@@ -30,36 +30,52 @@ def _global_enabled(db: Session) -> bool:
 
 
 def treasury_balances_payload(db: Session) -> dict[str, Any]:
-    from modules.payments.service import wallet_breakdown
+    """أرصدة مفصّلة: خزينة كاش / عهدة كاش / مصرف / عهدة مصرف — بلا دمج."""
+    from modules.payments.service import (
+        is_purchase_custody_payment_method,
+        wallet_breakdown,
+    )
 
-    totals: dict[str, Decimal] = {
-        "cash_balance": Decimal("0"),
-        "bank_balance": Decimal("0"),
-        "restaurant_cash_balance": Decimal("0"),
-        "restaurant_bank_balance": Decimal("0"),
-        "hotel_cash_balance": Decimal("0"),
-        "hotel_bank_balance": Decimal("0"),
-        "shared_cash_balance": Decimal("0"),
-        "shared_bank_balance": Decimal("0"),
-    }
+    keys = (
+        "cash_balance",
+        "cash_custody_balance",
+        "bank_balance",
+        "bank_custody_balance",
+        "restaurant_cash_balance",
+        "restaurant_cash_custody_balance",
+        "restaurant_bank_balance",
+        "restaurant_bank_custody_balance",
+        "hotel_cash_balance",
+        "hotel_cash_custody_balance",
+        "hotel_bank_balance",
+        "hotel_bank_custody_balance",
+        "shared_cash_balance",
+        "shared_cash_custody_balance",
+        "shared_bank_balance",
+        "shared_bank_custody_balance",
+    )
+    totals: dict[str, Decimal] = {k: Decimal("0") for k in keys}
     for row in wallet_breakdown(db, None, None):
         kind = row.method.kind
         if kind not in (PaymentMethodKind.CASH, PaymentMethodKind.BANK):
             continue
         kind_key = "cash" if kind == PaymentMethodKind.CASH else "bank"
+        custody = is_purchase_custody_payment_method(row.method)
+        slot = f"{kind_key}_custody" if custody else kind_key
         bal = Decimal(str(row.net or 0)).quantize(Decimal("0.001"))
-        totals[f"{kind_key}_balance"] += bal
+        totals[f"{slot}_balance"] += bal
 
         domain = getattr(row.method, "business_domain", None)
         if domain == PaymentMethodDomain.HOTEL or str(domain) == PaymentMethodDomain.HOTEL.value:
-            totals[f"hotel_{kind_key}_balance"] += bal
+            prefix = "hotel"
         elif (
             domain == PaymentMethodDomain.RESTAURANT
             or str(domain) == PaymentMethodDomain.RESTAURANT.value
         ):
-            totals[f"restaurant_{kind_key}_balance"] += bal
+            prefix = "restaurant"
         else:
-            totals[f"shared_{kind_key}_balance"] += bal
+            prefix = "shared"
+        totals[f"{prefix}_{slot}_balance"] += bal
 
     return {k: _fmt(v) for k, v in totals.items()}
 

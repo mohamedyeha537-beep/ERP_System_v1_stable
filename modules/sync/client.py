@@ -18,11 +18,13 @@ from modules.sync.models import SyncIncomingEvent
 from modules.sync.schemas import SyncPullIn, SyncPushIn
 from modules.sync.service import (
     apply_remote_event,
+    apply_room_price_only,
     get_or_create_sync_state,
     get_pending_events,
     get_site_id,
     mark_events_sent,
     replay_unlinked_room_charges,
+    retry_unapplied_incoming_events,
     update_sync_state,
 )
 
@@ -126,11 +128,27 @@ def _json_default(obj: Any) -> Any:
 _SYNC_USER_AGENT = "POS2-SyncClient/1.0 (+https://baytak.baytak.ly)"
 
 
+def _is_transport_error(exc: BaseException) -> bool:
+    """أخطاء شبكة/DNS/مهلة — ليست ردّ سيرفر (HTTP 4xx/5xx)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    if isinstance(exc, (TimeoutError, OSError, urllib.error.URLError)):
+        return True
+    msg = str(exc).lower()
+    return (
+        "timed out" in msg
+        or "getaddrinfo failed" in msg
+        or "name or service not known" in msg
+        or "network is unreachable" in msg
+        or "failed to establish" in msg
+    )
+
+
 def _http_post(
     url: str,
     payload: dict[str, Any],
     api_key: str,
-    timeout: int = 45,
+    timeout: int = 8,
 ) -> dict[str, Any] | None:
     data = json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
     headers = {
@@ -240,10 +258,19 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
                     f"{base}/api/sync/push",
                     _payload_for(chunk),
                     settings.online_sync_api_key,
-                    timeout=90,
+                    timeout=12,
                 )
                 acked, failed = _apply_response(resp)
             except Exception as batch_exc:
+                # انقطاع النت: لا نعيد كل حدث على حدة (كان يجمّد اتصال DB دقائق).
+                if _is_transport_error(batch_exc):
+                    update_sync_state(
+                        db,
+                        is_online=False,
+                        last_error=str(batch_exc)[:500],
+                    )
+                    db.commit()
+                    return acked_total, str(batch_exc)
                 log.warning("batch push failed (%s); retrying one by one", batch_exc)
                 acked, failed = [], []
                 for ev in chunk:
@@ -252,7 +279,7 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
                             f"{base}/api/sync/push",
                             _payload_for([ev]),
                             settings.online_sync_api_key,
-                            timeout=60,
+                            timeout=12,
                         )
                         one_acked, one_failed = _apply_response(resp)
                         acked.extend(one_acked)
@@ -262,6 +289,14 @@ def push_pending(db: ORMSession) -> tuple[int, str | None]:
                         crashed = int(getattr(one_exc, "code", 0) or 0) == 500
                         failed.append((ev.event_id, str(one_exc)[:500], crashed))
                     except Exception as one_exc:
+                        if _is_transport_error(one_exc):
+                            update_sync_state(
+                                db,
+                                is_online=False,
+                                last_error=str(one_exc)[:500],
+                            )
+                            db.commit()
+                            return acked_total, str(one_exc)
                         failed.append((ev.event_id, str(one_exc)[:500], False))
 
             mark_events_sent(db, acked, acked=True)
@@ -359,7 +394,8 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
             db.info["_sync_processing"] = True
             try:
                 for ev_data in events:
-                    if str(ev_data.get("event_id") or "") in burst_ids:
+                    is_burst = str(ev_data.get("event_id") or "") in burst_ids
+                    if is_burst and str(ev_data.get("table_name") or "") != "hotel_rooms":
                         log.info(
                             "skip snapshot burst %s %s",
                             ev_data.get("table_name"),
@@ -373,26 +409,33 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
                             SyncIncomingEvent.event_id == ev_data["event_id"]
                         )
                     )
-                    if existing is not None:
+                    if existing is not None and existing.applied_at is not None:
                         continue
-                    ev = SyncIncomingEvent(
-                        event_id=ev_data["event_id"],
-                        site_id=ev_data["site_id"],
-                        action=ev_data["action"],
-                        table_name=ev_data["table_name"],
-                        record_id=ev_data["record_id"],
-                        payload_json=ev_data["payload_json"],
-                        source_updated_at=datetime.fromisoformat(
-                            ev_data["source_updated_at"]
-                        ),
-                    )
+                    ev = existing
+                    if ev is None:
+                        ev = SyncIncomingEvent(
+                            event_id=ev_data["event_id"],
+                            site_id=ev_data["site_id"],
+                            action=ev_data["action"],
+                            table_name=ev_data["table_name"],
+                            record_id=ev_data["record_id"],
+                            payload_json=ev_data["payload_json"],
+                            source_updated_at=datetime.fromisoformat(
+                                ev_data["source_updated_at"]
+                            ),
+                        )
                     try:
                         with db.begin_nested():
-                            db.add(ev)
-                            db.flush()
-                            ok, msg = apply_remote_event(db, ev)
+                            if existing is None:
+                                db.add(ev)
+                                db.flush()
+                            if is_burst and ev.table_name == "hotel_rooms":
+                                ok, msg = apply_room_price_only(db, ev)
+                            else:
+                                ok, msg = apply_remote_event(db, ev)
                             if ok:
                                 ev.applied_at = datetime.now(timezone.utc)
+                                ev.error = None
                                 applied_total += 1
                             else:
                                 ev.error = msg[:500]
@@ -434,6 +477,8 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
             if stopped_on_legacy or not resp.get("has_more"):
                 break
 
+        retried = retry_unapplied_incoming_events(db)
+        applied_total += retried
         if applied_total == 0:
             update_sync_state(
                 db,
@@ -441,6 +486,8 @@ def pull_remote(db: ORMSession) -> tuple[int, str | None]:
                 last_pull_at=datetime.now(timezone.utc),
                 last_error=None,
             )
+            db.commit()
+        elif retried:
             db.commit()
         return applied_total, None
     except Exception as exc:

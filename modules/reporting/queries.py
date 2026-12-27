@@ -247,6 +247,49 @@ class ProductInvoiceSummary:
     amount_total: Decimal
 
 
+@dataclass(frozen=True)
+class ProductVolumeRow:
+    product_id: int
+    product_name: str
+    qty_total: Decimal
+    amount_total: Decimal
+    invoice_count: int
+
+
+def product_volume_breakdown(
+    rows: list[ProductInvoiceRow],
+) -> list[ProductVolumeRow]:
+    """تجميع كمية/مبلغ المبيعات لكل صنف من صفوف فواتير الأصناف."""
+    buckets: dict[int, dict] = {}
+    for row in rows:
+        pid = int(row.product_id)
+        bucket = buckets.get(pid)
+        if bucket is None:
+            bucket = {
+                "product_id": pid,
+                "product_name": row.product_name,
+                "qty_total": Decimal("0"),
+                "amount_total": Decimal("0"),
+                "sale_ids": set(),
+            }
+            buckets[pid] = bucket
+        bucket["qty_total"] += Decimal(str(row.quantity or 0))
+        bucket["amount_total"] += Decimal(str(row.line_total or 0))
+        bucket["sale_ids"].add(int(row.sale_id))
+    out = [
+        ProductVolumeRow(
+            product_id=int(b["product_id"]),
+            product_name=str(b["product_name"] or ""),
+            qty_total=Decimal(str(b["qty_total"])).quantize(Decimal("0.0001")),
+            amount_total=Decimal(str(b["amount_total"])).quantize(Decimal("0.001")),
+            invoice_count=len(b["sale_ids"]),
+        )
+        for b in buckets.values()
+    ]
+    out.sort(key=lambda item: item.amount_total, reverse=True)
+    return out
+
+
 def search_catalog_products(db: Session, q: str, *, limit: int = 40) -> list:
     """بحث أصناف بالاسم / الباركود / SKU."""
     from modules.catalog.models import Product
@@ -622,6 +665,9 @@ def expenses_by_category(
 
 def avg_unit_cost_per_product(db: Session) -> dict[int, Decimal]:
     """تكلفة الوحدة لكل صنف — FIFO (أقدم دفعة) مع احتياط المتوسط الموزون."""
+    cached = db.info.get("_avg_unit_cost_per_product")
+    if isinstance(cached, dict):
+        return dict(cached)
     from modules.inventory.costing import fifo_unit_cost_map
 
     fifo = fifo_unit_cost_map(db)
@@ -629,8 +675,11 @@ def avg_unit_cost_per_product(db: Session) -> dict[int, Decimal]:
         legacy = _weighted_avg_unit_cost_per_product(db)
         for pid, cost in legacy.items():
             fifo.setdefault(pid, cost)
+        db.info["_avg_unit_cost_per_product"] = dict(fifo)
         return fifo
-    return _weighted_avg_unit_cost_per_product(db)
+    legacy = _weighted_avg_unit_cost_per_product(db)
+    db.info["_avg_unit_cost_per_product"] = dict(legacy)
+    return legacy
 
 
 def _weighted_avg_unit_cost_per_product(db: Session) -> dict[int, Decimal]:
@@ -772,25 +821,25 @@ def inventory_value(db: Session, warehouse_id: int | None = None) -> Decimal:
     from modules.inventory.models import StockMovement
 
     avg_costs = avg_unit_cost_per_product(db)
-    products = list(
-        db.scalars(
-            select(Product).where(
+    product_ids = {
+        int(pid)
+        for (pid,) in db.execute(
+            select(Product.id).where(
                 Product.is_active.is_(True),
-                (
-                    (Product.kind == ProductKind.STOCK_ONLY)
-                    | (
-                        (Product.kind == ProductKind.FINAL_SELLABLE)
-                        & Product.direct_purchase_enabled.is_(True)
-                    )
+                (Product.kind == ProductKind.STOCK_ONLY)
+                | (
+                    (Product.kind == ProductKind.FINAL_SELLABLE)
+                    & Product.direct_purchase_enabled.is_(True)
                 ),
             )
         ).all()
-    )
+        if pid is not None
+    }
     if warehouse_id is not None:
         warehouse_ids = [resolve_warehouse_id(db, warehouse_id)]
     else:
         warehouse_ids = [w.id for w in list_warehouses(db)]
-    if not warehouse_ids or not products:
+    if not warehouse_ids or not product_ids:
         return Decimal("0.000")
     sums = db.execute(
         select(
@@ -805,7 +854,6 @@ def inventory_value(db: Session, warehouse_id: int | None = None) -> Decimal:
         (int(pid), int(wid)): Decimal(str(qty or 0)) for pid, wid, qty in sums
     }
     val = Decimal("0")
-    product_ids = {int(p.id) for p in products}
     for (pid, wid), qty in qty_map.items():
         if pid not in product_ids:
             continue
@@ -834,40 +882,69 @@ class ProfitRow:
     gross_profit: Decimal
 
 
+def _bom_lines_by_parent(db: Session) -> dict[int, list]:
+    cached = db.info.get("_bom_lines_by_parent")
+    if isinstance(cached, dict):
+        return cached
+    from modules.catalog.models import BillOfMaterialsLine
+
+    out: dict[int, list] = {}
+    for row in db.scalars(select(BillOfMaterialsLine)).all():
+        out.setdefault(int(row.parent_product_id), []).append(row)
+    db.info["_bom_lines_by_parent"] = out
+    return out
+
+
+def _product_ref_cost_map(db: Session) -> dict:
+    cache = db.info.get("_product_ref_cost")
+    if isinstance(cache, dict) and cache.get("_loaded_all"):
+        return cache
+    from modules.catalog.models import Product
+
+    loaded: dict = {"_loaded_all": True}
+    for pid, raw in db.execute(select(Product.id, Product.reference_unit_cost)).all():
+        if pid is None:
+            continue
+        ref = None
+        if raw:
+            q = Decimal(str(raw)).quantize(Decimal("0.001"))
+            if q > Decimal("0"):
+                ref = q
+        loaded[int(pid)] = ref
+    db.info["_product_ref_cost"] = loaded
+    return loaded
+
+
+def _product_ref_cost(db: Session, product_id: int) -> Decimal | None:
+    cache = _product_ref_cost_map(db)
+    key = int(product_id)
+    if key not in cache:
+        cache[key] = None
+    return cache[key]
+
+
 def _unit_cost_via_bom(
     db: Session, product_id: int, avg_costs: dict[int, Decimal], *, _stack: frozenset[int] | None = None
 ) -> Decimal:
     """تكلفة وحدة المنتج مع توسيع المنتجات الوسيطة (بدون مواد التغليف)."""
-    from modules.catalog.bom_explosion import product_has_recipe
-    from modules.catalog.models import BillOfMaterialsLine
-
     stack = _stack or frozenset()
     if product_id in stack:
         return Decimal("0")
     stack = stack | {product_id}
 
-    bom = list(
-        db.scalars(
-            select(BillOfMaterialsLine).where(
-                BillOfMaterialsLine.parent_product_id == product_id
-            )
-        ).all()
-    )
+    bom_map = _bom_lines_by_parent(db)
+    bom = [b for b in bom_map.get(int(product_id), [])]
     if not bom:
-        from modules.catalog.models import Product
-
-        prod = db.get(Product, int(product_id))
-        if prod is not None and prod.reference_unit_cost:
-            ref = Decimal(str(prod.reference_unit_cost)).quantize(Decimal("0.001"))
-            if ref > Decimal("0"):
-                return ref
+        ref = _product_ref_cost(db, int(product_id))
+        if ref is not None:
+            return ref
         return avg_costs.get(int(product_id), Decimal("0"))
     cost = Decimal("0")
     for b in bom:
         if b.packaging_only:
             continue
         comp_id = int(b.component_product_id)
-        if product_has_recipe(db, comp_id):
+        if bom_map.get(comp_id):
             unit = _unit_cost_via_bom(db, comp_id, avg_costs, _stack=stack)
         else:
             unit = avg_costs.get(comp_id, Decimal("0"))
@@ -879,61 +956,73 @@ def _packaging_unit_cost_via_bom(
     db: Session, product_id: int, avg_costs: dict[int, Decimal], *, _stack: frozenset[int] | None = None
 ) -> Decimal:
     """تكلفة مواد التغليف لوحدة واحدة من المنتج."""
-    from modules.catalog.bom_explosion import product_has_recipe
-    from modules.catalog.models import BillOfMaterialsLine
-
+    cache = db.info.setdefault("_packaging_unit_cost", {})
+    if _stack is None and product_id in cache:
+        return cache[product_id]
     stack = _stack or frozenset()
     if product_id in stack:
         return Decimal("0")
     stack = stack | {product_id}
 
-    bom = list(
-        db.scalars(
-            select(BillOfMaterialsLine).where(
-                BillOfMaterialsLine.parent_product_id == product_id,
-                BillOfMaterialsLine.packaging_only.is_(True),
-            )
-        ).all()
-    )
+    bom_map = _bom_lines_by_parent(db)
+    bom = [b for b in bom_map.get(int(product_id), []) if b.packaging_only]
     if not bom:
+        if _stack is None:
+            cache[product_id] = Decimal("0")
         return Decimal("0")
     cost = Decimal("0")
     for b in bom:
         comp_id = int(b.component_product_id)
-        if product_has_recipe(db, comp_id):
+        if bom_map.get(comp_id):
             unit = _unit_cost_via_bom(db, comp_id, avg_costs, _stack=stack)
         else:
             unit = avg_costs.get(comp_id, Decimal("0"))
         cost += b.qty_per_parent * unit
-    return cost.quantize(Decimal("0.001"))
+    result = cost.quantize(Decimal("0.001"))
+    if _stack is None:
+        cache[product_id] = result
+    return result
+
+
+def _packaging_sale_filter():
+    """نفس شرط sale_requires_packaging: أونلاين أو طلب خارجي استلام/توصيل."""
+    from modules.sales.models import ExternalOrderType, SaleContext, SaleSource
+
+    return or_(
+        Sale.source == SaleSource.ONLINE,
+        and_(
+            Sale.context_type == SaleContext.EXTERNAL,
+            Sale.external_order_type.in_(
+                (ExternalOrderType.PICKUP, ExternalOrderType.DELIVERY)
+            ),
+        ),
+    )
 
 
 def packaging_cogs_summary(db: Session, start: datetime, end: datetime) -> Decimal:
     """تكلفة مواد التغليف للطلبات التي تتطلب تغليفاً (أونلاين / استلام / توصيل)."""
     from modules.catalog.models import Product  # noqa: F401
-    from modules.sales.models import Sale, SaleLine, SaleStatus
-    from modules.sales.packaging import sale_requires_packaging
+    from modules.sales.models import Sale, SaleLine, SaleStatus  # noqa: F401
 
     s0, s1 = _range_utc(start, end)
-    sales = list(
-        db.scalars(
-            select(Sale)
-            .where(_sale_in_period(s0, s1))
-            .options(selectinload(Sale.lines))
-        ).all()
-    )
+    rows = db.execute(
+        select(
+            SaleLine.product_id,
+            func.coalesce(func.sum(SaleLine.quantity), 0),
+        )
+        .join(Sale, Sale.id == SaleLine.sale_id)
+        .where(_sale_in_period(s0, s1), _packaging_sale_filter())
+        .group_by(SaleLine.product_id)
+    ).all()
     avg_costs = avg_unit_cost_per_product(db)
     total = Decimal("0")
-    for sale in sales:
-        if not sale_requires_packaging(sale):
+    for pid, qty in rows:
+        if not pid:
             continue
-        for line in sale.lines:
-            if not line.product_id:
-                continue
-            unit = _packaging_unit_cost_via_bom(db, int(line.product_id), avg_costs)
-            if unit <= 0:
-                continue
-            total += Decimal(str(line.quantity or 0)) * unit
+        unit = _packaging_unit_cost_via_bom(db, int(pid), avg_costs)
+        if unit <= 0:
+            continue
+        total += Decimal(str(qty or 0)) * unit
     return total.quantize(Decimal("0.001"))
 
 

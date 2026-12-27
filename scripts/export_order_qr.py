@@ -72,8 +72,19 @@ def main() -> None:
                 ).first()
             except Exception:
                 base_row = None
+        import os
+
         base = (base_row[0] if base_row else "") or ""
-        base = str(base).strip().rstrip("/") or "http://127.0.0.1:8011"
+        base = str(base).strip().rstrip("/")
+        if not base or base.startswith("http://127.") or "192.168." in base:
+            base = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+        if not base or base.startswith("http://127.") or "192.168." in base:
+            base = (os.environ.get("ONLINE_SYNC_URL") or "").strip().rstrip("/")
+        if not base or "192.168." in base or "127.0.0.1" in base:
+            raise SystemExit(
+                "Refuse offline QR: set public_base_url / PUBLIC_BASE_URL "
+                "to an online HTTPS host (e.g. https://baytak.baytak.ly)."
+            )
 
         tables = conn.execute(
             text(

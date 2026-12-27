@@ -29,18 +29,23 @@ _perm = require_any_permission(PAYMENTS_MANAGE, PURCHASES_MANAGE, TREASURY_HANDO
 def variances_page(
     request: Request,
     db: DBSession,
-    _: User = Depends(_perm),
+    user: User = Depends(_perm),
     status: str = "",
 ):
+    from modules.platform.business_domain import domain_label, resolve_finance_domain
+
     st = (status or "").strip() or None
+    domain = resolve_finance_domain(user, request.session)
     return templates.TemplateResponse(
         "admin_shift_variances.html",
         {
             "request": request,
-            "rows": list_shift_variances(db, status=st),
+            "rows": list_shift_variances(db, status=st, domain=domain),
             "status_filter": st or "",
-            "pending_count": count_pending_variances(db),
-            "recurrence": employee_shortage_recurrence(db),
+            "pending_count": count_pending_variances(db, domain=domain),
+            "recurrence": employee_shortage_recurrence(db, domain=domain),
+            "finance_domain": domain.value if domain else None,
+            "domain_label": domain_label(domain) if domain else "الكل",
             "saved": request.query_params.get("saved"),
             "err": request.query_params.get("err"),
         },

@@ -7,8 +7,29 @@ from decimal import Decimal
 from pathlib import Path
 
 from starlette.datastructures import UploadFile
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import event, func, or_, select, update
 from sqlalchemy.orm import Session
+
+
+def _bump_wallet_breakdown_gen(session: Session, _flush_context) -> None:
+    session.info["_wallet_breakdown_gen"] = int(session.info.get("_wallet_breakdown_gen", 0)) + 1
+    session.info.pop("_wallet_breakdown_cache", None)
+    session.info.pop("_booking_services_cache", None)
+    session.info.pop("_open_room_charges_cache", None)
+    session.info.pop("_breakfast_sale_cache", None)
+    session.info.pop("_fixed_asset_lines_cache", None)
+
+
+def _invalidate_payment_methods_cache(session: Session, _flush_context, _instances) -> None:
+    """يُسقط كاش طرق الدفع فقط عند إنشاء/تعديل/حذف صف PaymentMethod."""
+    for obj in (*session.new, *session.dirty, *session.deleted):
+        if isinstance(obj, PaymentMethod):
+            session.info.pop("_payment_methods_cache", None)
+            return
+
+
+event.listen(Session, "after_flush", _bump_wallet_breakdown_gen)
+event.listen(Session, "before_flush", _invalidate_payment_methods_cache)
 
 from sqlalchemy import func, or_, select, update
 from modules.inventory.models import StockMovementType
@@ -206,10 +227,13 @@ def ensure_hotel_treasury_payment_methods(db: Session) -> dict[str, PaymentMetho
 
     التحصيل اليومي للاستقبال عبر ensure_hotel_reception_payment_methods.
     """
+    cached = db.info.get("_hotel_treasury_pms")
+    if isinstance(cached, dict) and cached.get("CASH") is not None and cached.get("BANK") is not None:
+        return cached
     ensure_hotel_reception_payment_methods(db)
 
     def _ensure(name: str, kind: PaymentMethodKind, sort_order: int) -> PaymentMethod:
-        row = db.scalar(select(PaymentMethod).where(PaymentMethod.name_ar == name))
+        row = payment_method_by_name(db, name)
         if row is None:
             row = PaymentMethod(
                 name_ar=name,
@@ -227,15 +251,23 @@ def ensure_hotel_treasury_payment_methods(db: Session) -> dict[str, PaymentMetho
             db.add(row)
             db.flush()
         else:
-            row.kind = kind
-            row.is_active = True
-            row.can_receive = False
-            row.can_pay = True
-            row.can_fund = True
-            row.is_system = True
-            row.show_on_dashboard = True
-            row.business_domain = PaymentMethodDomain.HOTEL
-            db.flush()
+            wanted = {
+                "kind": kind,
+                "is_active": True,
+                "can_receive": False,
+                "can_pay": True,
+                "can_fund": True,
+                "is_system": True,
+                "show_on_dashboard": True,
+                "business_domain": PaymentMethodDomain.HOTEL,
+            }
+            dirty = False
+            for field, value in wanted.items():
+                if getattr(row, field) != value:
+                    setattr(row, field, value)
+                    dirty = True
+            if dirty:
+                db.flush()
         return row
 
     out = {
@@ -254,14 +286,18 @@ def ensure_hotel_treasury_payment_methods(db: Session) -> dict[str, PaymentMetho
         ensure_hotel_wallet_gl_maps(db)
     except Exception:  # noqa: BLE001
         pass
+    db.info["_hotel_treasury_pms"] = out
     return out
 
 
 def ensure_hotel_reception_payment_methods(db: Session) -> dict[str, PaymentMethod]:
     """محافظ تحصيل الاستقبال — تقبض من النزيل أثناء الجلسة (قبل اعتماد الخزينة)."""
+    cached = db.info.get("_hotel_reception_pms")
+    if isinstance(cached, dict) and cached.get("CASH") is not None and cached.get("BANK") is not None:
+        return cached
 
     def _ensure(name: str, kind: PaymentMethodKind, sort_order: int) -> PaymentMethod:
-        row = db.scalar(select(PaymentMethod).where(PaymentMethod.name_ar == name))
+        row = payment_method_by_name(db, name)
         if row is None:
             row = PaymentMethod(
                 name_ar=name,
@@ -278,35 +314,51 @@ def ensure_hotel_reception_payment_methods(db: Session) -> dict[str, PaymentMeth
             db.add(row)
             db.flush()
         else:
-            row.kind = kind
-            row.is_active = True
-            row.can_receive = True
-            row.can_pay = True
-            row.can_fund = True
-            row.is_system = True
-            row.show_on_dashboard = True
-            row.business_domain = PaymentMethodDomain.HOTEL
-            db.flush()
+            wanted = {
+                "kind": kind,
+                "is_active": True,
+                "can_receive": True,
+                "can_pay": True,
+                "can_fund": True,
+                "is_system": True,
+                "show_on_dashboard": True,
+                "business_domain": PaymentMethodDomain.HOTEL,
+            }
+            dirty = False
+            for field, value in wanted.items():
+                if getattr(row, field) != value:
+                    setattr(row, field, value)
+                    dirty = True
+            if dirty:
+                db.flush()
         return row
 
-    return {
+    out = {
         "CASH": _ensure(HOTEL_RECEPTION_CASH_PM_NAME, PaymentMethodKind.CASH, 58),
         "BANK": _ensure(HOTEL_RECEPTION_BANK_PM_NAME, PaymentMethodKind.BANK, 59),
     }
+    db.info["_hotel_reception_pms"] = out
+    return out
 
 
 def ensure_supplier_credit_payment_method(db: Session) -> PaymentMethod:
     """محفظة افتراضية لفواتير الشراء الآجلة (ذمم دائن للمورد)."""
-    row = db.execute(
-        select(PaymentMethod).where(PaymentMethod.name_ar == SUPPLIER_CREDIT_PM_NAME)
-    ).scalar_one_or_none()
+    row = payment_method_by_name(db, SUPPLIER_CREDIT_PM_NAME)
     if row is not None:
-        row.can_receive = False
-        row.can_pay = False
-        row.can_fund = False
-        row.is_system = True
-        row.show_on_dashboard = False
-        db.flush()
+        wanted = {
+            "can_receive": False,
+            "can_pay": False,
+            "can_fund": False,
+            "is_system": True,
+            "show_on_dashboard": False,
+        }
+        dirty = False
+        for field, value in wanted.items():
+            if getattr(row, field) != value:
+                setattr(row, field, value)
+                dirty = True
+        if dirty:
+            db.flush()
         return row
     pm = PaymentMethod(
         name_ar=SUPPLIER_CREDIT_PM_NAME,
@@ -333,16 +385,21 @@ def _legacy_owner_equity_names() -> tuple[str, ...]:
 
 
 def _configure_owner_equity_pm(row: PaymentMethod, *, kind: PaymentMethodKind, sort_order: int) -> None:
-    row.kind = kind
-    row.can_receive = False
-    row.can_pay = True
-    row.can_fund = True
-    row.is_system = True
-    row.is_active = True
-    # لا يظهر في بطاقات الخزينة — يبقى في قوائم التحويل فقط
-    row.show_on_dashboard = False
-    row.sort_order = sort_order
-    row.business_domain = PaymentMethodDomain.SHARED
+    wanted = {
+        "kind": kind,
+        "can_receive": False,
+        "can_pay": True,
+        "can_fund": True,
+        "is_system": True,
+        "is_active": True,
+        # لا يظهر في بطاقات الخزينة — يبقى في قوائم التحويل فقط
+        "show_on_dashboard": False,
+        "sort_order": sort_order,
+        "business_domain": PaymentMethodDomain.SHARED,
+    }
+    for field, value in wanted.items():
+        if getattr(row, field) != value:
+            setattr(row, field, value)
 
 
 def _ensure_owner_equity_wallet(
@@ -352,9 +409,7 @@ def _ensure_owner_equity_wallet(
     kind: PaymentMethodKind,
     sort_order: int,
 ) -> PaymentMethod:
-    row = db.execute(
-        select(PaymentMethod).where(PaymentMethod.name_ar == name_ar)
-    ).scalar_one_or_none()
+    row = payment_method_by_name(db, name_ar)
     if row is None:
         row = PaymentMethod(name_ar=name_ar)
         db.add(row)
@@ -870,10 +925,14 @@ def list_payment_methods_purchase_custody_for_pay(
 def list_payment_methods_for_purchase_term_custody(
     db: Session, *, only_active: bool = True, domain=None
 ) -> list[PaymentMethod]:
-    """فواتير شراء لموظف المشتريات — عهدة كاش/مصرف فقط."""
-    return list_payment_methods_purchase_custody_for_pay(
+    """فواتير شراء لموظف المشتريات — عهدة كاش/مصرف أو غير مدفوع (دين المورد)."""
+    rows = list_payment_methods_purchase_custody_for_pay(
         db, only_active=only_active, domain=domain
     )
+    credit = ensure_supplier_credit_payment_method(db)
+    if credit.id not in {m.id for m in rows} and (not only_active or credit.is_active):
+        rows.append(credit)
+    return rows
 
 
 def assert_purchase_custody_or_supplier_credit(
@@ -1218,6 +1277,30 @@ def sum_purchase_payments(db: Session, purchase_id: int) -> Decimal:
     return Decimal(str(total or 0)).quantize(Decimal("0.001"))
 
 
+def sum_purchase_payments_map(
+    db: Session, purchase_ids: list[int]
+) -> dict[int, Decimal]:
+    """مجموع مدفوعات عدة فواتير في استعلام واحد."""
+    ids = [int(pid) for pid in purchase_ids if pid]
+    if not ids:
+        return {}
+    out: dict[int, Decimal] = {}
+    chunk_size = 400
+    for i in range(0, len(ids), chunk_size):
+        chunk = ids[i : i + chunk_size]
+        rows = db.execute(
+            select(
+                PurchasePayment.purchase_id,
+                func.coalesce(func.sum(PurchasePayment.amount), 0),
+            )
+            .where(PurchasePayment.purchase_id.in_(chunk))
+            .group_by(PurchasePayment.purchase_id)
+        ).all()
+        for pid, total in rows:
+            out[int(pid)] = Decimal(str(total or 0)).quantize(Decimal("0.001"))
+    return out
+
+
 def purchase_outstanding(db: Session, purchase: Purchase) -> Decimal:
     from modules.payments.cost_reference import is_cost_reference_purchase
 
@@ -1314,22 +1397,43 @@ def list_payment_methods(
         payment_method_visible_for_domain,
     )
 
-    stmt = select(PaymentMethod).order_by(PaymentMethod.sort_order, PaymentMethod.id)
+    cache = db.info.setdefault("_payment_methods_cache", {})
+    rows = cache.get("_all")
+    if not isinstance(rows, list):
+        rows = list(
+            db.scalars(
+                select(PaymentMethod).order_by(
+                    PaymentMethod.sort_order, PaymentMethod.id
+                )
+            ).all()
+        )
+        cache["_all"] = rows
+    visible = list(rows)
     if only_active:
-        stmt = stmt.where(PaymentMethod.is_active.is_(True))
-    rows = list(db.scalars(stmt).all())
+        visible = [m for m in visible if m.is_active]
     if domain is None:
-        return rows
+        return visible
     filter_domain = domain if isinstance(domain, BusinessDomain) else BusinessDomain(domain)
     return [
         m
-        for m in rows
+        for m in visible
         if payment_method_visible_for_domain(
             getattr(m, "business_domain", PaymentMethodDomain.SHARED),
             filter_domain=filter_domain,
             pm_name=getattr(m, "name_ar", None),
         )
     ]
+
+
+def payment_method_by_name(db: Session, name: str) -> PaymentMethod | None:
+    """يبحث بالاسم من كاش الجلسة بدل استعلام مستقل لكل محفظة."""
+    needle = (name or "").strip()
+    if not needle:
+        return None
+    for method in list_payment_methods(db, only_active=False):
+        if (method.name_ar or "").strip() == needle:
+            return method
+    return None
 
 
 def create_payment_method(
@@ -1607,13 +1711,30 @@ def record_sale_payment(
 
 
 def list_sale_payments(db: Session, sale_id: int) -> list[SalePayment]:
-    return list(
+    return list_sale_payments_many(db, [int(sale_id)]).get(int(sale_id), [])
+
+
+def list_sale_payments_many(
+    db: Session, sale_ids: list[int]
+) -> dict[int, list[SalePayment]]:
+    """مدفوعات عدة فواتير دفعة واحدة مرتبة زمنياً."""
+    from sqlalchemy.orm import selectinload
+
+    ids = sorted({int(i) for i in sale_ids if i})
+    if not ids:
+        return {}
+    rows = list(
         db.scalars(
             select(SalePayment)
-            .where(SalePayment.sale_id == sale_id)
-            .order_by(SalePayment.created_at, SalePayment.id)
+            .where(SalePayment.sale_id.in_(ids))
+            .options(selectinload(SalePayment.method))
+            .order_by(SalePayment.sale_id, SalePayment.created_at, SalePayment.id)
         ).all()
     )
+    out: dict[int, list[SalePayment]] = {sid: [] for sid in ids}
+    for p in rows:
+        out.setdefault(int(p.sale_id), []).append(p)
+    return out
 
 
 def sum_sale_payments(db: Session, sale_id: int) -> Decimal:
@@ -1623,6 +1744,27 @@ def sum_sale_payments(db: Session, sale_id: int) -> Decimal:
         )
     ).scalar_one()
     return Decimal(str(total or 0)).quantize(Decimal("0.001"))
+
+
+def sum_sale_payments_many(
+    db: Session, sale_ids: list[int]
+) -> dict[int, Decimal]:
+    """مجموع مدفوعات عدة فواتير في استعلام واحد."""
+    ids = sorted({int(i) for i in sale_ids if i})
+    if not ids:
+        return {}
+    zero = Decimal("0").quantize(Decimal("0.001"))
+    out = {sid: zero for sid in ids}
+    for sid, amt in db.execute(
+        select(
+            SalePayment.sale_id,
+            func.coalesce(func.sum(SalePayment.amount), 0),
+        )
+        .where(SalePayment.sale_id.in_(ids))
+        .group_by(SalePayment.sale_id)
+    ).all():
+        out[int(sid)] = Decimal(str(amt or 0)).quantize(Decimal("0.001"))
+    return out
 
 
 def list_payment_methods_for_sale_correction(
@@ -1637,15 +1779,10 @@ def list_payment_methods_for_sale_correction(
         for m in list_cashier_wallet_methods(
             db, kind, only_active=only_active, user=user
         ):
-            # تصحيح يتطلب قبض + تحويل وارد (can_fund) أو نفعّله للمحفظة
-            if not m.can_fund:
-                m.can_fund = True
             if int(m.id) in seen:
                 continue
             seen.add(int(m.id))
             out.append(m)
-    if out:
-        db.flush()
     return out
 
 
@@ -1656,17 +1793,28 @@ def correct_sale_payment_method(
     *,
     user_id: int | None,
 ) -> SalePayment:
-    """تصحيح وسيلة دفع فاتورة مغلقة — نقل المبلغ بين محافظ قبض الكاشير (كاش↔مصرف)."""
-    from modules.sales.models import Sale, SaleStatus
+    """بدّل تصنيف نفس الدفعة. رصيد المحفظة يُحسب منها، فلا ننشئ تحويلاً."""
+    from modules.gl.posting import GlPostingError, reclassify_posted_receipt
+    from modules.payments.shift_handoff_service import is_pos_cashier_collection_wallet
+    from modules.pos_shifts.models import PosShift, PosShiftStatus
+    from modules.session_activity.models import DOMAIN_RESTAURANT
+    from modules.session_activity.service import log_session_event
 
     sale = db.get(Sale, sale_id)
     if sale is None or sale.status != SaleStatus.COMPLETED:
         raise PaymentsError("يمكن تصحيح الدفع للفواتير المغلقة فقط.")
+    if sale.pos_shift_id is not None:
+        shift = db.get(PosShift, sale.pos_shift_id, with_for_update=True, populate_existing=True)
+        if shift is None or shift.status != PosShiftStatus.OPEN:
+            raise PaymentsError("الجلسة مغلقة؛ أعد فتحها كمسودة قبل تصحيح وسيلة الدفع.")
     from modules.refunds.service import get_open_room_charge
 
     if get_open_room_charge(db, sale_id) is not None:
         raise PaymentsError("لا يمكن تغيير وسيلة الدفع لحساب الشقة من هنا.")
-    pays = list_sale_payments(db, sale_id)
+    pays = db.scalars(
+        select(SalePayment).where(SalePayment.sale_id == sale_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).all()
     if len(pays) != 1:
         raise PaymentsError(
             "تصحيح وسيلة الدفع متاح حالياً للفواتير بدفعة واحدة فقط."
@@ -1683,32 +1831,159 @@ def correct_sale_payment_method(
         raise PaymentsError(
             f"«{new_pm.name_ar}» ليست محفظة قبض — اختر كاش أو مصرف الكاشير."
         )
-    if not is_treasury_wallet_method(new_pm):
+    if not is_pos_cashier_collection_wallet(new_pm):
         raise PaymentsError("اختر محفظة كاش أو مصرف فقط.")
     if old_pm is None:
         raise PaymentsError("وسيلة الدفع الحالية غير موجودة.")
     amount = Decimal(str(sp.amount or 0)).quantize(Decimal("0.001"))
     if amount <= 0:
         raise PaymentsError("مبلغ الدفع غير صالح.")
-    # توا وغيرها قد تُنشأ بلا can_fund فتفشل التحويلات الواردة
-    if not new_pm.can_fund:
-        new_pm.can_fund = True
+    with db.begin_nested():
+        event = log_session_event(
+            db, domain=DOMAIN_RESTAURANT, action="audit", shift_id=sale.pos_shift_id,
+            actor_user_id=user_id, entity_type="sale_payment", entity_id=sp.id,
+            summary_ar=f"تصحيح وسيلة دفع فاتورة #{sale_id}: {old_pm.name_ar} ← {new_pm.name_ar}",
+            before={"payment_method_id": old_id}, after={"payment_method_id": new_pm.id},
+            meta={"sale_id": sale_id, "amount": amount},
+        )
+        if event is None:
+            raise PaymentsError("تعذّر حفظ سجل تصحيح وسيلة الدفع.")
+        try:
+            reclassify_posted_receipt(db, sp, new_pm.id, event.id, user_id=user_id)
+        except GlPostingError as exc:
+            raise PaymentsError(str(exc)) from exc
+        sp.payment_method_id = new_pm.id
+        sp.method = new_pm
         db.flush()
-    if not old_pm.can_pay:
-        old_pm.can_pay = True
-        db.flush()
-    record_manual_transfer(
-        db,
-        from_payment_method_id=old_id,
-        to_payment_method_id=new_payment_method_id,
-        amount=amount,
-        user_id=user_id,
-        note=f"تصحيح دفع فاتورة #{sale_id}",
-        transfer_type=PaymentTransferType.SALE_PAYMENT_CORRECTION,
-    )
-    sp.payment_method_id = int(new_payment_method_id)
-    db.flush()
     return sp
+
+
+def list_payment_methods_for_refund_correction(
+    db: Session, *, only_active: bool = True, user=None
+) -> list[PaymentMethod]:
+    """محافظ صرف نقطة البيع (كاش/مصرف بـ can_pay) — لتصحيح وسيلة رد المرتجع."""
+    return [
+        m
+        for m in list_payment_methods_for_sale_correction(
+            db, only_active=only_active, user=user
+        )
+        if m.can_pay
+    ]
+
+
+def correct_refund_payment_method(
+    db: Session,
+    sale_return_id: int,
+    new_payment_method_id: int,
+    *,
+    user_id: int | None,
+) -> RefundPayment:
+    """بدّل تصنيف نفس رد المرتجع. رصيد المحفظة يُحسب منها، فلا ننشئ تحويلاً."""
+    from modules.gl.posting import GlPostingError, reclassify_posted_refund_payment
+    from modules.payments.shift_handoff_service import is_pos_cashier_collection_wallet
+    from modules.pos_shifts.models import PosShift, PosShiftStatus
+    from modules.refunds.models import SaleReturn, SaleReturnStatus
+    from modules.session_activity.models import DOMAIN_RESTAURANT
+    from modules.session_activity.service import log_session_event
+
+    sr = db.get(
+        SaleReturn,
+        sale_return_id,
+        with_for_update=True,
+        populate_existing=True,
+    )
+    if sr is None or sr.status != SaleReturnStatus.POSTED:
+        raise PaymentsError("سند الاسترداد غير موجود أو غير مرحّل.")
+    sale = db.get(Sale, int(sr.original_sale_id)) if sr.original_sale_id else None
+    if sale is not None and sale.pos_shift_id is not None:
+        shift = db.get(
+            PosShift,
+            sale.pos_shift_id,
+            with_for_update=True,
+            populate_existing=True,
+        )
+        if shift is None or shift.status != PosShiftStatus.OPEN:
+            raise PaymentsError(
+                "الجلسة مغلقة؛ أعد فتحها كمسودة قبل تصحيح وسيلة الاسترداد."
+            )
+    transfers = list(
+        db.scalars(
+            select(PaymentTransfer).where(
+                PaymentTransfer.sale_return_id == sale_return_id
+            )
+        ).all()
+    )
+    if transfers:
+        raise PaymentsError(
+            "لا يمكن تصحيح وسيلة الاسترداد عند وجود قيد تسوية مرتبط؛ راجع الخزينة."
+        )
+    rps = list(
+        db.scalars(
+            select(RefundPayment)
+            .where(RefundPayment.sale_return_id == sale_return_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).all()
+    )
+    if len(rps) != 1:
+        raise PaymentsError(
+            "تصحيح وسيلة الاسترداد متاح فقط للمرتجعات برد مبلغ واحد مسجّل."
+        )
+    rp = rps[0]
+    old_id = int(rp.payment_method_id)
+    if old_id == int(new_payment_method_id):
+        raise PaymentsError("وسيلة الاسترداد الجديدة مطابقة للحالية.")
+    new_pm = db.get(PaymentMethod, new_payment_method_id)
+    old_pm = db.get(PaymentMethod, old_id)
+    if new_pm is None or not new_pm.is_active:
+        raise PaymentsError("وسيلة الاسترداد الجديدة غير صالحة.")
+    if not new_pm.can_pay:
+        raise PaymentsError(
+            f"«{new_pm.name_ar}» غير مسموح برد المبالغ — اختر كاش أو مصرف الكاشير."
+        )
+    if not is_pos_cashier_collection_wallet(new_pm):
+        raise PaymentsError("اختر محفظة كاش أو مصرف فقط.")
+    if old_pm is None:
+        raise PaymentsError("وسيلة الاسترداد الحالية غير موجودة.")
+    amount = Decimal(str(rp.amount or 0)).quantize(Decimal("0.001"))
+    if amount <= 0:
+        raise PaymentsError("مبلغ الاسترداد غير صالح.")
+    shift_id = sale.pos_shift_id if sale is not None else None
+    with db.begin_nested():
+        event = log_session_event(
+            db,
+            domain=DOMAIN_RESTAURANT,
+            action="audit",
+            shift_id=shift_id,
+            actor_user_id=user_id,
+            entity_type="refund_payment",
+            entity_id=rp.id,
+            summary_ar=(
+                f"تصحيح وسيلة استرداد مرتجع #{sale_return_id}: "
+                f"{old_pm.name_ar} ← {new_pm.name_ar}"
+            ),
+            before={"payment_method_id": old_id},
+            after={"payment_method_id": new_pm.id},
+            meta={
+                "sale_return_id": sale_return_id,
+                "sale_id": int(sr.original_sale_id) if sr.original_sale_id else None,
+                "amount": amount,
+            },
+        )
+        if event is None:
+            raise PaymentsError("تعذّر حفظ سجل تصحيح وسيلة الاسترداد.")
+        try:
+            reclassify_posted_refund_payment(
+                db, rp, new_pm.id, event.id, user_id=user_id
+            )
+        except GlPostingError as exc:
+            raise PaymentsError(str(exc)) from exc
+        rp.payment_method_id = new_pm.id
+        rp.method = new_pm
+        sr.refund_payment_method_id = new_pm.id
+        sr.refund_payment_method = new_pm
+        db.flush()
+    return rp
 
 
 def record_refund_payment(
@@ -2391,7 +2666,7 @@ def record_inventory_purchase(
             raise PaymentsError(str(e)) from e
 
     if purchase_custody_only:
-        pm = assert_purchase_custody_payment_method(db, payment_method_id)
+        pm = assert_purchase_custody_or_supplier_credit(db, payment_method_id)
     else:
         pm = assert_purchase_term_payment_method(db, payment_method_id)
 
@@ -2405,14 +2680,13 @@ def record_inventory_purchase(
         for pid in pids
         if pid in products_by_id
         and products_by_id[pid].kind == ProductKind.FINAL_SELLABLE
-        and not products_by_id[pid].direct_purchase_enabled
     ]
     if bad_products:
         names = [bp.name_ar for bp in bad_products]
         raise PaymentsError(
-            "لا يمكن شراء منتجات نهائية غير مفعّل لها خيار الشراء المباشر: "
+            "لا يمكن شراء منتجات نهائية في فاتورة المخزون: "
             + "، ".join(names)
-            + ". فعّل «قابل للشراء والتوريد» من كرت الصنف إذا كان يُشترى جاهزاً مثل الكولا."
+            + ". أضف الصنف كـ«مخزني فقط» إن كان يُشترى جاهزاً، أو اشترِ مكوّناته."
         )
 
     from modules.catalog.service import CatalogError
@@ -2780,6 +3054,11 @@ def wallet_breakdown(
 ) -> list[WalletRow]:
     """يحسب لكل أسلوب دفع: مدخل المبيعات، المرتجعات، التسويات، خرج المشتريات، الصافي خلال الفترة.
     إن كانت start/end None: حسبة كل الوقت."""
+    cache = db.info.setdefault("_wallet_breakdown_cache", {})
+    cache_key = (start, end, int(db.info.get("_wallet_breakdown_gen", 0)))
+    cached = cache.get(cache_key)
+    if isinstance(cached, list):
+        return list(cached)
     from modules.delivery.models import DeliveryCashSettlement
 
     methods = list_payment_methods(db, only_active=False)
@@ -2937,6 +3216,7 @@ def wallet_breakdown(
                 net=(sin + tin - rout - tout - dfout - pout).quantize(Decimal("0.001")),
             )
         )
+    cache[cache_key] = list(rows)
     return rows
 
 

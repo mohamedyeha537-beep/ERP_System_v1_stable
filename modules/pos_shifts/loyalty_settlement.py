@@ -132,7 +132,7 @@ def reconcile_loyalty_false_shortages(db: Session) -> int:
     now = datetime.now(timezone.utc)
     for row in rows:
         action = (getattr(row, "resolved_action", None) or "").strip().upper()
-        if action in ("DEDUCT", "FORGIVE", "LOYALTY"):
+        if action in ("DEDUCT", "FORGIVE", "LOYALTY", "WRITE_OFF"):
             continue
         sh = db.get(PosShift, row.shift_id)
         if sh is None or sh.status != PosShiftStatus.CLOSED:

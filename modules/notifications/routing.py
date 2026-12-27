@@ -135,7 +135,22 @@ def resolve_system_phones(
     recipient_type: str,
 ) -> list[str]:
     """مسارات مخصّصة ثم الرقم الاحتياطي لنوع المستلم."""
+    key = (event_key or "").strip().lower()
     routed = resolve_routed_phones(db, event_key=event_key, recipient_type=recipient_type)
+    if key == "kitchen.order_delayed":
+        from modules.kds.delay_notify import kitchen_delay_notify_phone
+
+        phone = kitchen_delay_notify_phone(db)
+        phones: list[str] = []
+        if phone:
+            phones.append(phone)
+        for p in routed:
+            if p and p not in phones:
+                phones.append(p)
+        if phones:
+            return phones
+        fb = fallback_system_phone(db, recipient_type)
+        return [fb] if fb else []
     if routed:
         return routed
     fb = fallback_system_phone(db, recipient_type)

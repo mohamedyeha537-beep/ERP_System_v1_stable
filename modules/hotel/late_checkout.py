@@ -234,7 +234,12 @@ def apply_auto_late_night(
             "new_check_out": new_out,
         }
 
-    nights_before = max(1, int(booking.nights or 0))
+    from modules.hotel.stay_rate_slices import billed_nights
+
+    # الليالي المفوترة قبل التمديد (الشرائح) — لا فرق التواريخ بعد التحريك
+    nights_before = max(0, billed_nights(booking))
+    if nights_before <= 0:
+        nights_before = max(1, int(booking.nights or 0))
     try:
         extend_stay(db, booking.id, new_out, user_id=None)
     except BookingError as exc:
@@ -286,13 +291,35 @@ def _ensure_overstay_added_a_billable_night(
 ) -> bool:
     """التمديد يجب أن يزيد الليالي المفوترة — لا يكفي تحريك تاريخ المغادرة فقط.
 
-    إن كانت أول ليلة قابلة للتحصيل بعد تاريخ الوصول، يبقى الفرق يوماً واحداً
-    بعد التمديد وتُعرض «ليلة واحدة» رغم احتساب التأخير.
+    يقارن الليالي المفوترة (الشرائح) لا فرق التواريخ وحده: بعد تمديد check_out
+    يصبح booking.nights أكبر فوراً حتى لو بقي المبلغ على 3 ليال.
     """
-    from modules.hotel.booking_service import _apply_stay_pricing
+    from modules.hotel.booking_service import _apply_stay_pricing, _current_room_nightly_rate
+    from modules.hotel.stay_rate_slices import (
+        align_slices_to_calendar_nights,
+        billed_nights,
+    )
 
-    if int(booking.nights or 0) > int(nights_before or 0):
+    billed_before = max(0, int(nights_before or 0))
+    # إن زادت الليالي المفوترة فعلاً اكتفِ
+    if billed_nights(booking) > billed_before:
+        # قد يبقى التقويم أطول من الشرائح (مسار نادر) — طابق
+        added = align_slices_to_calendar_nights(
+            booking, nightly_rate=_current_room_nightly_rate(db, booking)
+        )
+        if added:
+            db.flush()
+            return True
         return False
+
+    added = align_slices_to_calendar_nights(
+        booking, nightly_rate=_current_room_nightly_rate(db, booking)
+    )
+    if added > 0:
+        db.flush()
+        return True
+
+    # مسار قديم: أول ليلة قابلة للتحصيل بعد الوصول كانت تخفي فرق التمديد
     start = getattr(booking, "first_chargeable_night", None)
     if start is None or booking.check_in is None or start <= booking.check_in:
         return False
@@ -303,33 +330,49 @@ def _ensure_overstay_added_a_billable_night(
 
 
 def repair_overstay_missing_night(db: Session, booking: HotelBooking) -> bool:
-    """يلحق ليلة التأخير إن مُدّد الحجز تلقائياً دون زيادة الإقامة المفوترة."""
-    auto_n = 0
-    try:
-        auto_n = len(
-            list(
-                db.scalars(
-                    select(HotelAuditLog.id).where(
-                        HotelAuditLog.entity_type == "booking",
-                        HotelAuditLog.entity_id == int(booking.id),
-                        HotelAuditLog.action == "auto_late_checkout",
-                    )
-                ).all()
-            )
-        )
-    except Exception:  # noqa: BLE001
-        auto_n = 0
-    if auto_n <= 0:
-        return False
-    start = getattr(booking, "first_chargeable_night", None)
-    if start is None or booking.check_in is None or start <= booking.check_in:
-        return False
-    span = max(0, (booking.check_out - booking.check_in).days)
-    if int(booking.nights or 0) >= span:
-        return False
-    return _ensure_overstay_added_a_billable_night(
-        db, booking, nights_before=int(booking.nights or 0)
+    """يلحق ليلة التأخير إن مُدّد الحجز دون زيادة الإقامة المفوترة (الشرائح)."""
+    from modules.hotel.booking_service import _current_room_nightly_rate
+    from modules.hotel.stay_rate_slices import (
+        align_slices_to_calendar_nights,
+        billed_nights,
+        calendar_nights,
     )
+
+    cal = calendar_nights(booking)
+    billed = billed_nights(booking)
+    if cal <= billed:
+        # مسار first_chargeable القديم إن لزم
+        start = getattr(booking, "first_chargeable_night", None)
+        if start is None or booking.check_in is None or start <= booking.check_in:
+            return False
+        auto_n = 0
+        try:
+            auto_n = len(
+                list(
+                    db.scalars(
+                        select(HotelAuditLog.id).where(
+                            HotelAuditLog.entity_type == "booking",
+                            HotelAuditLog.entity_id == int(booking.id),
+                            HotelAuditLog.action == "auto_late_checkout",
+                        )
+                    ).all()
+                )
+            )
+        except Exception:  # noqa: BLE001
+            auto_n = 0
+        if auto_n <= 0:
+            return False
+        return _ensure_overstay_added_a_billable_night(
+            db, booking, nights_before=billed
+        )
+
+    added = align_slices_to_calendar_nights(
+        booking, nightly_rate=_current_room_nightly_rate(db, booking)
+    )
+    if added > 0:
+        db.flush()
+        return True
+    return False
 
 
 def _notify_auto_late_night(

@@ -38,6 +38,7 @@ from modules.notifications.events import (
     INVENTORY_UNUSUAL_STOCK_MOVEMENT,
     INVENTORY_WASTE_RECORDED,
     KITCHEN_ITEM_CANCELLED,
+    KITCHEN_ORDER_DELAYED,
     KITCHEN_TICKET_CREATED,
     LOYALTY_ACCOUNT_CREATED,
     LOYALTY_POINTS_EARNED,
@@ -111,6 +112,22 @@ def _upsert_template(
     return row
 
 
+CUSTOMER_CREATED_WELCOME_BODY = (
+    "مرحباً {customer_name}،\n"
+    "أهلاً بك في {store_name} 🌟\n\n"
+    "تصفّح المنيو (عرض فقط — بدون سلة):\n"
+    "{menu_url}\n\n"
+    "لأي استفسار تواصل معنا عبر واتساب:\n"
+    "*{contact_whatsapp}*\n\n"
+    "سعداء بانضمامك ☕🍽️"
+)
+
+
+def _is_customer_created_welcome_current(body: str | None) -> bool:
+    b = body or ""
+    return "{menu_url}" in b and "{contact_whatsapp}" in b
+
+
 LOYALTY_REDEEM_TEMPLATE_BODY = (
     "🎉 مرحباً {customer_name}،\n\n"
     "تم استخدام {points} نقطة من رصيدك كخصم بقيمة {points_value} د.ل على فاتورتك.\n\n"
@@ -181,6 +198,16 @@ KITCHEN_CANCEL_BODY = (
     "❌ إلغاء مطبخ — طلب #{order_id}\n"
     "عدد الأصناف: {item_count}\n"
     "السبب: {reason}"
+)
+
+
+KITCHEN_DELAY_BODY = (
+    "⚠️ تأخر تجهيز مطبخ — {store_name}\n"
+    "طلب #{order_id} · تذكرة #{ticket_id}\n"
+    "القسم: {section_name}\n"
+    "مضى {age_minutes} د (الحد {due_minutes} د)\n"
+    "{late_items}\n"
+    "{table_label}"
 )
 
 
@@ -459,6 +486,32 @@ def _patch_loyalty_earn_templates(db: Session) -> None:
         pass
 
 
+ORDER_CANCELLED_TEMPLATE_BODY = (
+    "تم إلغاء طلبك #{order_id} في {store_name}.\n"
+    "الأصناف: {items_summary}\n"
+    "{reason}"
+)
+
+
+def _is_order_cancelled_template_current(body: str | None) -> bool:
+    return "{items_summary}" in (body or "")
+
+
+def _patch_order_cancelled_templates(db: Session) -> None:
+    """ترقية قالب إلغاء الطلب ليشمل الأصناف."""
+    rows = list(
+        db.scalars(
+            select(NotificationTemplate).where(
+                NotificationTemplate.event_key == ORDER_CANCELLED,
+            )
+        ).all()
+    )
+    for row in rows:
+        if _is_order_cancelled_template_current(row.body_template):
+            continue
+        row.body_template = ORDER_CANCELLED_TEMPLATE_BODY
+
+
 def _is_loyalty_redeem_template_current(body: str | None) -> bool:
     b = (body or "").strip()
     return "🎉" in b and "تم استخدام" in b and "💳 رصيدك الحالي" in b
@@ -676,48 +729,76 @@ def _import_legacy_messaging_templates(db: Session) -> None:
         )
 
 
+_TREASURY_BALANCES_BLOCK = (
+    "خزائن المطعم:\n"
+    "• خزينة كاش: {restaurant_cash_balance} د.ل\n"
+    "• خزينة عهدة (كاش): {restaurant_cash_custody_balance} د.ل\n"
+    "• مصرف: {restaurant_bank_balance} د.ل\n"
+    "• عهدة مصرف: {restaurant_bank_custody_balance} د.ل\n"
+    "خزائن الفندق:\n"
+    "• خزينة كاش: {hotel_cash_balance} د.ل\n"
+    "• خزينة عهدة (كاش): {hotel_cash_custody_balance} د.ل\n"
+    "• مصرف: {hotel_bank_balance} د.ل\n"
+    "• عهدة مصرف: {hotel_bank_custody_balance} د.ل\n"
+    "مشترك/غير مصنّف:\n"
+    "• خزينة كاش: {shared_cash_balance} د.ل\n"
+    "• خزينة عهدة (كاش): {shared_cash_custody_balance} د.ل\n"
+    "• مصرف: {shared_bank_balance} د.ل\n"
+    "• عهدة مصرف: {shared_bank_custody_balance} د.ل\n"
+    "الإجمالي:\n"
+    "• خزينة كاش: {cash_balance} د.ل\n"
+    "• خزينة عهدة (كاش): {cash_custody_balance} د.ل\n"
+    "• مصرف: {bank_balance} د.ل\n"
+    "• عهدة مصرف: {bank_custody_balance} د.ل"
+)
+
+
+def _refresh_treasury_split_body(tpl, body: str) -> None:
+    """يفرض القالب المفصّل إن كان النص القديم يدمج كاش/عهدة أو ينقص متغيرات العهدة."""
+    cur = tpl.body_template or ""
+    if "{cash_custody_balance}" in cur and "{bank_custody_balance}" in cur:
+        return
+    tpl.body_template = body
+
+
 def _seed_treasury(db: Session) -> None:
+    shift_body = (
+        "تم إغلاق جلسة البيع #{shift_id} بواسطة {cashier_name}.\n"
+        "عدّ الجلسة — كاش: معدود {counted_cash} / متوقع {expected_cash} / فرق {cash_difference}\n"
+        "عدّ الجلسة — مصرف: معدود {counted_bank} / متوقع {expected_bank} / فرق {bank_difference}\n"
+        f"{_TREASURY_BALANCES_BLOCK}"
+    )
+    movement_body = (
+        "حركة خزينة: {movement_label}\n"
+        "المبلغ: {amount} د.ل\n"
+        "من: {from_method} → إلى: {to_method}\n"
+        f"{_TREASURY_BALANCES_BLOCK}"
+    )
+    balance_body = f"تحديث أرصدة الخزائن (مفصّلة):\n{_TREASURY_BALANCES_BLOCK}"
     shift_tpl = _upsert_template(
         db,
         name="إغلاق جلسة وخزينة",
         event_key=TREASURY_SHIFT_CLOSED,
         recipient_type="admin",
-        body=(
-            "تم إغلاق جلسة البيع #{shift_id} بواسطة {cashier_name}.\n"
-            "كاش: معدود {counted_cash} / متوقع {expected_cash} / فرق {cash_difference}\n"
-            "مصرف: معدود {counted_bank} / متوقع {expected_bank} / فرق {bank_difference}\n"
-            "رصيد المطعم الآن: كاش {restaurant_cash_balance} · مصرف {restaurant_bank_balance}\n"
-            "رصيد الفندق الآن: كاش {hotel_cash_balance} · مصرف {hotel_bank_balance}\n"
-            "رصيد مشترك/غير مصنّف: كاش {shared_cash_balance} · مصرف {shared_bank_balance}"
-        ),
+        body=shift_body,
     )
+    _refresh_treasury_split_body(shift_tpl, shift_body)
     movement_tpl = _upsert_template(
         db,
         name="حركة خزينة",
         event_key=TREASURY_MOVEMENT,
         recipient_type="admin",
-        body=(
-            "حركة خزينة: {movement_label}\n"
-            "المبلغ: {amount} د.ل\n"
-            "من: {from_method} → إلى: {to_method}\n"
-            "رصيد المطعم: كاش {restaurant_cash_balance} · مصرف {restaurant_bank_balance}\n"
-            "رصيد الفندق: كاش {hotel_cash_balance} · مصرف {hotel_bank_balance}\n"
-            "رصيد مشترك/غير مصنّف: كاش {shared_cash_balance} · مصرف {shared_bank_balance}"
-        ),
+        body=movement_body,
     )
+    _refresh_treasury_split_body(movement_tpl, movement_body)
     balance_tpl = _upsert_template(
         db,
         name="تحديث أرصدة الخزائن",
         event_key=TREASURY_BALANCE_UPDATE,
         recipient_type="admin",
-        body=(
-            "تحديث أرصدة الخزائن:\n"
-            "المطعم: كاش {restaurant_cash_balance} · مصرف {restaurant_bank_balance}\n"
-            "الفندق: كاش {hotel_cash_balance} · مصرف {hotel_bank_balance}\n"
-            "المشترك/غير المصنّف: كاش {shared_cash_balance} · مصرف {shared_bank_balance}\n"
-            "الإجمالي: كاش {cash_balance} · مصرف {bank_balance}"
-        ),
+        body=balance_body,
     )
+    _refresh_treasury_split_body(balance_tpl, balance_body)
     for event_key, tpl_id in (
         (TREASURY_SHIFT_CLOSED, shift_tpl.id),
         (TREASURY_MOVEMENT, movement_tpl.id),
@@ -1277,6 +1358,7 @@ def ensure_notification_defaults(db: Session) -> None:
     _seed_default_routes(db)
     _patch_loyalty_earn_templates(db)
     _patch_loyalty_redeem_templates(db)
+    _patch_order_cancelled_templates(db)
     _patch_referral_link_templates(db)
     _patch_referral_first_order_buyer_templates(db)
     _patch_referral_referrer_templates(db)
@@ -1506,8 +1588,23 @@ def _seed_phase2(db: Session) -> None:
         name="عميل جديد",
         event_key=CUSTOMER_CREATED,
         recipient_type="customer",
-        body="مرحباً {customer_name} في {store_name}! سعداء بانضمامك.",
+        body=CUSTOMER_CREATED_WELCOME_BODY,
     )
+    if not _is_customer_created_welcome_current(t_cust.body_template):
+        t_cust.body_template = CUSTOMER_CREATED_WELCOME_BODY
+    # القالب المخصّص «ترحيب بـ عميل جديد» إن وُجد — حدّثه لنفس المحتوى
+    t_welcome = db.scalar(
+        select(NotificationTemplate).where(
+            NotificationTemplate.event_key == CUSTOMER_CREATED,
+            NotificationTemplate.recipient_type == "customer",
+            NotificationTemplate.name == "ترحيب بـ عميل جديد",
+        )
+    )
+    if t_welcome is not None and not _is_customer_created_welcome_current(
+        t_welcome.body_template
+    ):
+        t_welcome.body_template = CUSTOMER_CREATED_WELCOME_BODY
+    preferred_customer_created_tpl = t_welcome if t_welcome is not None else t_cust
     t_shift = _upsert_template(
         db,
         name="إغلاق جلسة",
@@ -1574,7 +1671,31 @@ def _seed_phase2(db: Session) -> None:
         condition_json='{"order_type": "DELIVERY"}',
     )
     _upsert_rule(db, event_key=LOYALTY_POINTS_REDEEMED, recipient_type="customer", template_id=t_redeem.id)
-    _upsert_rule(db, event_key=CUSTOMER_CREATED, recipient_type="customer", template_id=t_cust.id)
+    _upsert_rule(
+        db,
+        event_key=CUSTOMER_CREATED,
+        recipient_type="customer",
+        template_id=preferred_customer_created_tpl.id,
+    )
+    # قاعدة واحدة فقط لترحيب العميل — عطّل أي قواعد مكررة لنفس الحدث
+    cust_rules = list(
+        db.scalars(
+            select(NotificationRule).where(
+                NotificationRule.event_key == CUSTOMER_CREATED,
+                NotificationRule.recipient_type == "customer",
+            )
+        ).all()
+    )
+    kept = False
+    for rule in cust_rules:
+        if rule.template_id == preferred_customer_created_tpl.id and not kept:
+            rule.is_active = True
+            kept = True
+        else:
+            rule.is_active = False
+    if not kept and cust_rules:
+        cust_rules[0].is_active = True
+        cust_rules[0].template_id = preferred_customer_created_tpl.id
     _upsert_rule(db, event_key=POS_SHIFT_CLOSED, recipient_type="admin", template_id=t_shift.id)
     _upsert_rule(db, event_key=POS_CASH_SHORTAGE, recipient_type="admin", template_id=t_short.id)
     _upsert_rule(db, event_key=POS_ITEM_VOID_REQUESTED, recipient_type="supervisor", template_id=t_void_line.id)
@@ -1782,7 +1903,7 @@ def _seed_phase4(db: Session) -> None:
         name="إلغاء طلب",
         event_key=ORDER_CANCELLED,
         recipient_type="customer",
-        body="تم إلغاء طلبك #{order_id} في {store_name}. {reason}",
+        body=ORDER_CANCELLED_TEMPLATE_BODY,
     )
     t_k_t = _upsert_template(
         db,
@@ -1798,6 +1919,15 @@ def _seed_phase4(db: Session) -> None:
         recipient_type="admin",
         body=KITCHEN_CANCEL_BODY,
     )
+    t_k_delay = _upsert_template(
+        db,
+        name="تأخر تجهيز مطبخ",
+        event_key=KITCHEN_ORDER_DELAYED,
+        recipient_type="admin",
+        body=KITCHEN_DELAY_BODY,
+    )
+    if "{late_items}" not in (t_k_delay.body_template or ""):
+        t_k_delay.body_template = KITCHEN_DELAY_BODY
     t_shift_o = _upsert_template(
         db,
         name="فتح جلسة",
@@ -1821,5 +1951,12 @@ def _seed_phase4(db: Session) -> None:
     _upsert_rule(db, event_key=ORDER_CANCELLED, recipient_type="customer", template_id=t_cancel.id)
     _upsert_rule(db, event_key=KITCHEN_TICKET_CREATED, recipient_type="admin", template_id=t_k_t.id, throttle_minutes=60)
     _upsert_rule(db, event_key=KITCHEN_ITEM_CANCELLED, recipient_type="admin", template_id=t_k_c.id)
+    _upsert_rule(
+        db,
+        event_key=KITCHEN_ORDER_DELAYED,
+        recipient_type="admin",
+        template_id=t_k_delay.id,
+        throttle_minutes=0,
+    )
     _upsert_rule(db, event_key=POS_SHIFT_OPENED, recipient_type="admin", template_id=t_shift_o.id)
     _upsert_rule(db, event_key=POS_CASH_OVERAGE, recipient_type="admin", template_id=t_over.id)

@@ -34,7 +34,10 @@ def list_rooms(db: Session, *, only_active: bool = False) -> list[HotelRoom]:
 
 def list_occupied_rooms_for_pos(db: Session) -> list[HotelRoom]:
     """شقق مسكونة فقط لنقطة البيع — مع اسم/هاتف نزيل رقم 1 للعرض وواتساب."""
-    from sqlalchemy.orm import joinedload
+    cached = db.info.get("_occupied_rooms_for_pos")
+    if isinstance(cached, list):
+        return list(cached)
+    from sqlalchemy.orm import joinedload, noload
 
     from modules.hotel.booking_models import BookingStatus, HotelBooking, RoomPhysicalStatus
     from modules.hotel.booking_service import primary_staying_guest_contact
@@ -64,6 +67,7 @@ def list_occupied_rooms_for_pos(db: Session) -> list[HotelRoom]:
     rooms = list(
         db.scalars(
             select(HotelRoom)
+            .options(noload(HotelRoom.media_items), noload(HotelRoom.room_type))
             .where(HotelRoom.id.in_(ids), HotelRoom.is_active.is_(True))
             .order_by(HotelRoom.number)
         ).all()
@@ -71,7 +75,15 @@ def list_occupied_rooms_for_pos(db: Session) -> list[HotelRoom]:
     bookings = list(
         db.scalars(
             select(HotelBooking)
-            .options(joinedload(HotelBooking.guests))
+            .options(
+                joinedload(HotelBooking.guests),
+                noload(HotelBooking.services),
+                noload(HotelBooking.payments),
+                noload(HotelBooking.debts),
+                noload(HotelBooking.room_assignments),
+                noload(HotelBooking.room_type),
+                noload(HotelBooking.room),
+            )
             .where(
                 HotelBooking.booking_status == BookingStatus.CHECKED_IN,
                 HotelBooking.room_id.in_(ids),
@@ -96,6 +108,7 @@ def list_occupied_rooms_for_pos(db: Session) -> list[HotelRoom]:
         setattr(room, "pos_guest_name", name or "")
         setattr(room, "pos_guest_phone", phone or "")
         setattr(room, "pos_booking_id", int(booking.id) if booking else None)
+    db.info["_occupied_rooms_for_pos"] = list(rooms)
     return rooms
 
 
@@ -381,6 +394,7 @@ def open_room_charge(
         raise HotelError("الفاتورة مقيّدة على شقة بالفعل.")
 
     if booking_id is not None:
+        from modules.hotel.booking_models import BookingStatus
         from modules.hotel.booking_service import get_booking
         from modules.hotel.room_charge_admin import sale_in_stay_window
 
@@ -389,12 +403,21 @@ def open_room_charge(
             raise HotelError("الحجز غير موجود.")
         if int(booking_gate.room_id or 0) != int(room_id):
             raise HotelError("الحجز ليس على نفس الشقة.")
+        # منع قيد وجبات بعد المغادرة حتى لو تاريخ الفاتورة داخل نافذة الإقامة التقويمية
+        if booking_gate.booking_status != BookingStatus.CHECKED_IN:
+            raise HotelError(
+                "لا يمكن قيد فاتورة على حجز مغادر أو غير مسكون. "
+                "اختر شقة بها نزيل مقيم، أو حوّل الطلب إلى طاولة / خارجي."
+            )
         if not sale_in_stay_window(sale, booking_gate):
             raise HotelError(
                 "لا يمكن قيد هذه الفاتورة على الحجز: تاريخ الفاتورة خارج فترة الإقامة الحالية "
                 f"(وصول {booking_gate.check_in} — مغادرة {booking_gate.check_out})."
             )
         sale.booking_id = booking_id
+    from modules.sales.order_destination import bind_sale_destination_room
+
+    bind_sale_destination_room(sale, int(room_id) if room_id else None)
 
     # حد مستحق الشركة عند تحميل خدمات على حساب الشركة
     # إفطار مشمول = تكلفة فندق: لا دين على النزيل/الشركة ولا واتساب مطالبة
@@ -1199,6 +1222,20 @@ def settle_charges_with_splits(
         )
 
     db.flush()
+    # تسوية وجبات قد تصفّر الفوليو دون المرور بـ collect_debt — طابق ذمم المغادرة
+    booking_ids = {
+        int(rc.booking_id)
+        for rc in newly_settled
+        if getattr(rc, "booking_id", None) is not None
+    }
+    if booking_ids:
+        try:
+            from modules.hotel.booking_debts import sync_open_debts_with_folio
+
+            for bid in booking_ids:
+                sync_open_debts_with_folio(db, bid, user_id=user_id)
+        except Exception:  # noqa: BLE001
+            pass
     return newly_settled
 
 
@@ -1409,9 +1446,10 @@ def _ensure_booking_service_for_settled_sale(
     charged_to_guest=True  → مستحق على النزيل
     charged_to_guest=False → تكلفة فندق (إفطار مشمول) بلا مطالبة للنزيل
     """
-    from modules.hotel.booking_models import HotelBookingService
+    from modules.hotel.booking_models import HotelBooking, HotelBookingService
     from modules.hotel.booking_service import BookingError, add_booking_service
     from modules.hotel.folio import folio_pos_charge_description
+    from modules.hotel.room_charge_admin import sale_in_stay_window
 
     existing = db.scalar(
         select(HotelBookingService.id).where(
@@ -1421,14 +1459,21 @@ def _ensure_booking_service_for_settled_sale(
     )
     if existing is not None:
         return
+    booking_gate = db.get(HotelBooking, int(booking_id))
+    if booking_gate is None:
+        raise HotelError("الحجز غير موجود.")
+    # لا تُرحَّل وجبة خارج نافذة الإقامة إلى كشف النزيل (ذمم وهمية بعد المغادرة)
+    if charged_to_guest and not sale_in_stay_window(sale, booking_gate):
+        raise HotelError(
+            "لا يمكن ترحيل هذه الفاتورة لكشف الحجز: تاريخها خارج فترة الإقامة "
+            f"(وصول {booking_gate.check_in} — مغادرة {booking_gate.check_out})."
+        )
     label = folio_pos_charge_description(
         db, sale, int(sale.id), amount, include_item_details=False
     )
     room_label = ""
     if not charged_to_guest:
-        from modules.hotel.booking_models import HotelBooking
-
-        booking = db.get(HotelBooking, int(booking_id))
+        booking = booking_gate
         room = None
         if booking is not None and booking.room_id:
             room = db.get(HotelRoom, int(booking.room_id))
@@ -1787,4 +1832,17 @@ def _settle_charges_hotel_to_restaurant(
         newly_settled.append(rc)
 
     db.flush()
+    booking_ids = {
+        int(bid)
+        for _, _, _, bid in dues
+        if bid is not None
+    }
+    if booking_ids:
+        try:
+            from modules.hotel.booking_debts import sync_open_debts_with_folio
+
+            for bid in booking_ids:
+                sync_open_debts_with_folio(db, bid, user_id=user_id)
+        except Exception:  # noqa: BLE001
+            pass
     return newly_settled

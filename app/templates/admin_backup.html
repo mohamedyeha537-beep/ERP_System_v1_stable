@@ -442,12 +442,48 @@
     </form>
   </div>
 
+  <div class="danger-action" id="soft-open-day" style="border-color:#0f766e;background:linear-gradient(180deg,#ecfdf5 0%,#fff 55%)">
+    <h3 style="margin-top:0;color:#0f766e">افتتاح كيوم جديد (تصفير شامل للمطعم)</h3>
+    <p style="margin:0 0 0.75rem;line-height:1.55;font-size:0.9rem">
+      أداة واحدة لبدء التشغيل وكأن المطعم افتُتح اليوم:
+      <strong>مبيعات + جلسات كاشير + مشتريات + مخزون + تسوية وجبات الشقق</strong>.
+      <br>
+      <strong>يُبقى:</strong> حجوزات الفندق، الأصناف والأسعار، العملاء، المستخدمون، الإعدادات.
+      <br>
+      لا يُنفَّذ شيء تلقائياً — يحتاج كتابة عبارة التأكيد أدناه.
+    </p>
+    {% if soft_open_preview %}
+    <div style="margin:0 0 0.85rem;padding:0.65rem 0.75rem;border:1px dashed #99f6e4;border-radius:10px;background:#fff;font-size:0.88rem;line-height:1.5">
+      <strong>معاينة حالية (بدون حذف):</strong>
+      مبيعات {{ soft_open_preview.sales|default(0) }} —
+      بنود {{ soft_open_preview.sale_lines|default(0) }} —
+      جلسات {{ soft_open_preview.pos_shifts|default(0) }} —
+      مطبخ {{ soft_open_preview.kitchen_tickets|default(0) }} —
+      مشتريات {{ soft_open_preview.purchases_inventory_expense|default(0) }} —
+      أرصدة غير صفر {{ soft_open_preview.stock_balances_nonzero|default(0) }} —
+      تسوية مفتوحة {{ soft_open_preview.open_room_charges|default(0) }}
+    </div>
+    {% endif %}
+    <form method="post" action="/admin/backup/soft-open-day" onsubmit="return confirm('سيتم تصفير عمليات المطعم وتسوية وجبات الشقق. متأكد؟')">
+      <label style="display:flex;align-items:center;gap:0.45rem;margin:0 0 0.45rem;font-size:0.92rem;cursor:pointer;user-select:none">
+        <input type="checkbox" name="include_settlements" value="1" checked style="width:auto" />
+        تضمين تصفير تسوية وجبات الشقق
+      </label>
+      <label style="display:flex;align-items:center;gap:0.45rem;margin:0 0 0.65rem;font-size:0.92rem;cursor:pointer;user-select:none">
+        <input type="checkbox" name="restore_inventory" value="1" style="width:auto" />
+        عند إلغاء فواتير التسوية: إرجاع الكميات للمخزون (بطيء — اختياري)
+      </label>
+      <input type="text" name="confirm" placeholder="اكتب: {{ soft_open_confirm_phrase|default('افتتاح كيوم جديد') }}" required />
+      <button type="submit" style="background:#0f766e;border-color:#0d9488">تنفيذ افتتاح كيوم جديد</button>
+    </form>
+  </div>
+
   <div class="danger-action" id="restaurant-reset-levels" style="border-color:#f97316;background:linear-gradient(180deg,#fff7ed 0%,#fff 55%)">
-    <h3 style="margin-top:0;color:#9a3412">بداية جديدة للمطعم — 3 مستويات</h3>
+    <h3 style="margin-top:0;color:#9a3412">بداية جديدة للمطعم — 3 مستويات (منفصلة)</h3>
     <p style="margin:0 0 0.85rem;line-height:1.55;font-size:0.9rem">
-      حل مشكلة «رصيد غير كافٍ» عند حذف فاتورة شراء: لا تحذف فاتورة بفاتورة —
-      استخدم المستوى المناسب أدناه. <strong>لا يمس حجوزات الفندق</strong>.
-      يُنشأ نسخة احتياطية تلقائياً قبل التنفيذ.
+      إن أردت تصفيراً جزئياً فقط استخدم المستوى المناسب أدناه.
+      لبداية كاملة كيوم افتتاح استخدم «افتتاح كيوم جديد» أعلاه.
+      <strong>لا يمس حجوزات الفندق</strong>. يُنشأ نسخة احتياطية تلقائياً قبل التنفيذ.
     </p>
 
     <div style="margin:0 0 1rem;padding:0.75rem;border:1px solid #fed7aa;border-radius:10px;background:#fff">

@@ -150,6 +150,7 @@ ALL_EVENT_KEYS: list[tuple[str, str]] = [
     (HOTEL_SHIFT_OVERDUE, "تأخر إقفال وردية"),
     (KITCHEN_TICKET_CREATED, "تذكرة مطبخ"),
     (KITCHEN_ITEM_CANCELLED, "إلغاء صنف مطبخ"),
+    (KITCHEN_ORDER_DELAYED, "تأخر تجهيز مطبخ"),
     (INVENTORY_LOW_STOCK, "مخزون منخفض"),
     (INVENTORY_OUT_OF_STOCK, "نفاد مخزون"),
     (INVENTORY_NEGATIVE_STOCK, "مخزون سالب"),
@@ -224,6 +225,7 @@ PHASE4_EVENT_KEYS: frozenset[str] = frozenset(
         ORDER_CANCELLED,
         KITCHEN_TICKET_CREATED,
         KITCHEN_ITEM_CANCELLED,
+        KITCHEN_ORDER_DELAYED,
         POS_SHIFT_OPENED,
         POS_CASH_OVERAGE,
     }
@@ -283,6 +285,56 @@ WIRED_EVENT_KEYS: frozenset[str] = (
     | PHASE7_EVENT_KEYS
 )
 
+# أقسام واجهة قوالب الإشعارات — للفلترة السريعة في لوحة الإدارة
+TEMPLATE_SECTIONS: list[tuple[str, str]] = [
+    ("all", "الكل"),
+    ("restaurant", "المطعم"),
+    ("hotel", "الفندق"),
+    ("laundry", "المغسلة"),
+    ("inventory", "المخزون"),
+    ("treasury", "الخزينة"),
+    ("hr", "الموارد البشرية"),
+    ("other", "أخرى"),
+]
+
+
+def event_section(event_key: str | None) -> str:
+    """يصنّف مفتاح الحدث لقسم واجهة (مطعم/فندق/مغسلة/…)."""
+    key = (event_key or "").strip().lower()
+    if not key:
+        return "other"
+    if key.startswith("hotel.laundry"):
+        return "laundry"
+    if key.startswith("hotel."):
+        return "hotel"
+    if key.startswith(
+        ("order.", "kitchen.", "pos.", "customer.", "loyalty.", "referral.")
+    ):
+        return "restaurant"
+    if key.startswith("inventory."):
+        return "inventory"
+    if key.startswith(("treasury.", "shift.")):
+        return "treasury"
+    if key.startswith("hr."):
+        return "hr"
+    return "other"
+
+
+def event_matches_section(event_key: str | None, section: str | None) -> bool:
+    sec = (section or "all").strip().lower() or "all"
+    if sec in ("", "all"):
+        return True
+    return event_section(event_key) == sec
+
+
+def section_label(section: str | None) -> str:
+    sec = (section or "all").strip().lower() or "all"
+    for code, label in TEMPLATE_SECTIONS:
+        if code == sec:
+            return label
+    return sec
+
+
 DEFAULT_THROTTLE_MINUTES: dict[str, int] = {
     INVENTORY_LOW_STOCK: 360,
     INVENTORY_OUT_OF_STOCK: 60,
@@ -300,6 +352,7 @@ DEFAULT_THROTTLE_MINUTES: dict[str, int] = {
     HOTEL_NIGHT_PAYMENT_DUE: 1440,
     HOTEL_BALANCE_CLAIM: 1440,
     KITCHEN_TICKET_CREATED: 60,
+    KITCHEN_ORDER_DELAYED: 0,
     HR_ATTENDANCE_CHECK_IN: 60,
     HR_ATTENDANCE_CHECK_OUT: 60,
     HR_PAYROLL_PAID: 1440,

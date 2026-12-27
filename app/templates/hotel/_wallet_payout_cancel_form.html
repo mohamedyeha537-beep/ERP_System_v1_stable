@@ -1,0 +1,15 @@
+{% if can_cancel_wallet_payout|default(false) and purchase %}
+<form method="post" action="/admin/hotel/wallet-payouts/{{ purchase.id }}/cancel"
+      class="no-print"
+      style="display:flex;flex-wrap:wrap;gap:0.3rem;align-items:center;margin-top:0.3rem"
+      onsubmit="return confirm('إلغاء صرف المحفظة {{ '%.3f'|format(purchase.amount) }} د.ل؟\nسيُعاد الرصيد لمحفظة العميل ويُعكس خروج النقد من الدرج.');">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
+  <input type="hidden" name="next" value="{{ cancel_next|default('/admin/hotel/wallet-credits') }}" />
+  <input name="reason" required minlength="8" maxlength="200"
+         placeholder="سبب الإلغاء"
+         style="font-size:0.78rem;max-width:12rem" />
+  <button type="submit" class="btn" style="padding:0.2rem 0.5rem;font-size:0.78rem;background:#b91c1c;border-color:#991b1b;color:#fff">
+    إلغاء صرف
+  </button>
+</form>
+{% endif %}

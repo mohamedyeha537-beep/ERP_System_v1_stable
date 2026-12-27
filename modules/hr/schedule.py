@@ -44,6 +44,34 @@ class DayScheduleSpec:
         return f"{self.start_time} – {self.end_time} ({self.work_hours} س)"
 
 
+def _parse_hhmm_parts(value: str) -> tuple[int, int]:
+    parts = (value or "00:00").strip().split(":")
+    h = int(parts[0]) if parts and parts[0].isdigit() else 0
+    m = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    return max(0, min(23, h)), max(0, min(59, m))
+
+
+def hhmm_plus_hours(start_hhmm: str, hours: Decimal | float | int) -> str:
+    """يحسب وقت النهاية من البداية + ساعات العقد (يدعم تجاوز منتصف الليل)."""
+    h, m = _parse_hhmm_parts(start_hhmm)
+    try:
+        mins_add = int(float(hours) * 60)
+    except (TypeError, ValueError):
+        mins_add = 8 * 60
+    total = (h * 60 + m + max(0, mins_add)) % (24 * 60)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def span_minutes(start_hhmm: str, end_hhmm: str) -> int:
+    sh, sm = _parse_hhmm_parts(start_hhmm)
+    eh, em = _parse_hhmm_parts(end_hhmm)
+    start_m = sh * 60 + sm
+    end_m = eh * 60 + em
+    if end_m <= start_m:
+        end_m += 24 * 60
+    return max(0, end_m - start_m)
+
+
 def spec_from_shift(shift: WorkShift) -> DayScheduleSpec:
     return DayScheduleSpec(
         start_time=shift.start_time,
@@ -51,6 +79,31 @@ def spec_from_shift(shift: WorkShift) -> DayScheduleSpec:
         work_hours=Decimal(str(shift.work_hours or 8)).quantize(Decimal("0.01")),
         grace_minutes=max(0, int(shift.grace_minutes or 0)),
         source="shift",
+    )
+
+
+def apply_employee_contract_hours(
+    spec: DayScheduleSpec, emp: Employee | None
+) -> DayScheduleSpec:
+    """يجعل ساعات العقد في بروفايل الموظف هي المرجع — لا يُفرض 8 ساعات على الجميع."""
+    if spec.is_rest_day or emp is None:
+        return spec
+    from modules.hr.attendance_policy import contract_hours_per_day
+
+    contract = contract_hours_per_day(emp)
+    # إن كانت نهاية الوردية أقصر من العقد، مدّد النهاية لتطابق العقد
+    span = span_minutes(spec.start_time, spec.end_time)
+    need = int(float(contract) * 60)
+    end_time = spec.end_time
+    if span + 1 < need:
+        end_time = hhmm_plus_hours(spec.start_time, contract)
+    return DayScheduleSpec(
+        start_time=spec.start_time,
+        end_time=end_time,
+        work_hours=contract,
+        grace_minutes=spec.grace_minutes,
+        is_rest_day=False,
+        source=spec.source,
     )
 
 
@@ -103,6 +156,9 @@ def resolve_effective_schedule(
     if base_shift is None and emp.work_shift_id:
         base_shift = db.get(WorkShift, emp.work_shift_id)
 
+    from modules.hr.attendance_policy import contract_hours_per_day, employee_has_holiday
+
+    contract = contract_hours_per_day(emp)
     base: DayScheduleSpec | None
     if base_shift is not None:
         base = spec_from_shift(base_shift)
@@ -115,13 +171,23 @@ def resolve_effective_schedule(
         if shift_day is not None:
             base = _merge_spec(base, shift_day)
     else:
-        std = Decimal(str(emp.standard_hours_per_day or 8)).quantize(Decimal("0.01"))
+        start = "08:00"
         base = DayScheduleSpec(
-            start_time="08:00",
-            end_time="16:00",
-            work_hours=std,
+            start_time=start,
+            end_time=hhmm_plus_hours(start, contract),
+            work_hours=contract,
             grace_minutes=15,
             source="employee_default",
+        )
+
+    if employee_has_holiday(db, employee_id, check_in):
+        return DayScheduleSpec(
+            start_time=base.start_time,
+            end_time=base.end_time,
+            work_hours=Decimal("0"),
+            grace_minutes=base.grace_minutes,
+            is_rest_day=True,
+            source="holiday",
         )
 
     emp_day = db.scalar(
@@ -131,8 +197,14 @@ def resolve_effective_schedule(
         )
     )
     if emp_day is not None:
-        return _merge_spec(base, emp_day)
-    return base
+        merged = _merge_spec(base, emp_day)
+        # تخصيص يومي صريح لساعات اليوم يبقى؛ وإلا يُطبَّق عقد الموظف
+        if emp_day.is_rest_day:
+            return merged
+        if emp_day.work_hours is not None:
+            return merged
+        return apply_employee_contract_hours(merged, emp)
+    return apply_employee_contract_hours(base, emp)
 
 
 def list_employee_day_schedules(db: Session, employee_id: int) -> dict[int, EmployeeDaySchedule]:

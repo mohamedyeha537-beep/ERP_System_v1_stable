@@ -753,7 +753,7 @@ def close_shift(
     carried_to_employee_id: int | None = None,
     enforce_close_policy: bool = True,
 ) -> PosShift:
-    sh = db.get(PosShift, shift_id)
+    sh = db.get(PosShift, shift_id, with_for_update=True, populate_existing=True)
     if sh is None or sh.user_id != user_id:
         raise PosShiftError("الجلسة غير موجودة أو لا تخصّك.")
     if sh.status != PosShiftStatus.OPEN:
@@ -813,7 +813,7 @@ def admin_close_shift(
     responsible_employee_id: int | None = None,
 ) -> PosShift:
     """إغلاق إداري لجلسة عالقة — لا يتطلب تسجيل دخول الكاشير الأصلي."""
-    sh = db.get(PosShift, shift_id)
+    sh = db.get(PosShift, shift_id, with_for_update=True, populate_existing=True)
     if sh is None:
         raise PosShiftError("الجلسة غير موجودة.")
     if sh.status != PosShiftStatus.OPEN:
@@ -991,7 +991,7 @@ def reopen_closed_shift_to_draft(
     reason: str = "",
 ) -> PosShift:
     """يعيد جلسة مغلقة إلى مفتوحة لتعديل المعدود ثم إعادة الإقفال."""
-    sh = db.get(PosShift, shift_id)
+    sh = db.get(PosShift, shift_id, with_for_update=True, populate_existing=True)
     if sh is None or sh.status != PosShiftStatus.CLOSED:
         raise PosShiftError("الجلسة غير موجودة أو ليست مغلقة.")
     other = get_open_shift_for_user(db, int(sh.user_id))

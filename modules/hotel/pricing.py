@@ -11,6 +11,22 @@ from modules.hotel.booking_models import HotelPricingRule, HotelRatePlan, HotelR
 
 Q = Decimal("0.001")
 
+_PRICING_CACHE_KEYS = (
+    "_nightly_rate_for_date",
+    "_hotel_rate_plans",
+    "_hotel_pricing_rules",
+    "_hotel_events_by_night",
+)
+
+
+def invalidate_hotel_pricing_cache(db: Session) -> None:
+    """يمسح كاش تسعير الجلسة بعد حفظ حدث/خطة حتى لا يُعاد سعر قديم."""
+    info = getattr(db, "info", None)
+    if not isinstance(info, dict):
+        return
+    for key in _PRICING_CACHE_KEYS:
+        info.pop(key, None)
+
 
 def nightly_rate_for_date(
     db: Session,
@@ -24,9 +40,19 @@ def nightly_rate_for_date(
     room_nightly: إن وُجد سعر يدوي للشقة، أحداث النسبة تُطبَّق عليه؛
     أحداث المبلغ الثابت لا تمسّه (يُرجع السعر اليدوي).
     """
+    cache = db.info.setdefault("_nightly_rate_for_date", {})
+    cache_key = (
+        int(room_type_id),
+        night.isoformat(),
+        str(room_nightly) if room_nightly is not None else "",
+    )
+    hit = cache.get(cache_key)
+    if hit is not None:
+        return hit
     rt = db.get(HotelRoomType, room_type_id)
     if rt is None:
-        return Decimal("0")
+        cache[cache_key] = Decimal("0")
+        return cache[cache_key]
     base = Decimal(str(rt.base_price or 0))
     manual = None
     if room_nightly is not None:
@@ -44,38 +70,52 @@ def nightly_rate_for_date(
         room_nightly=manual,
         property_id=int(getattr(rt, "property_id", None) or 1),
     )
+    result: Decimal
     if event_rate is not None:
-        return event_rate
-    if manual is not None:
-        return manual
-
-    plans = list(
-        db.scalars(
-            select(HotelRatePlan).where(
-                HotelRatePlan.room_type_id == room_type_id,
-                HotelRatePlan.is_active.is_(True),
+        result = event_rate
+    elif manual is not None:
+        result = manual
+    else:
+        plan_cache = db.info.setdefault("_hotel_rate_plans", {})
+        plans = plan_cache.get(int(room_type_id))
+        if plans is None:
+            plans = list(
+                db.scalars(
+                    select(HotelRatePlan).where(
+                        HotelRatePlan.room_type_id == room_type_id,
+                        HotelRatePlan.is_active.is_(True),
+                    )
+                ).all()
             )
-        ).all()
-    )
-    if not plans:
-        return base.quantize(Q)
-    plan = plans[0]
-    dow = night.weekday()
-    rules = list(
-        db.scalars(
-            select(HotelPricingRule).where(
-                HotelPricingRule.rate_plan_id == plan.id,
-                HotelPricingRule.is_active.is_(True),
-            )
-        ).all()
-    )
-    for rule in rules:
-        if rule.date_from and rule.date_to:
-            if rule.date_from <= night <= rule.date_to:
-                return Decimal(str(rule.price)).quantize(Q)
-        if rule.day_of_week is not None and int(rule.day_of_week) == dow:
-            return Decimal(str(rule.price)).quantize(Q)
-    return Decimal(str(plan.base_price or base)).quantize(Q)
+            plan_cache[int(room_type_id)] = plans
+        if not plans:
+            result = base.quantize(Q)
+        else:
+            plan = plans[0]
+            dow = night.weekday()
+            rule_cache = db.info.setdefault("_hotel_pricing_rules", {})
+            rules = rule_cache.get(int(plan.id))
+            if rules is None:
+                rules = list(
+                    db.scalars(
+                        select(HotelPricingRule).where(
+                            HotelPricingRule.rate_plan_id == plan.id,
+                            HotelPricingRule.is_active.is_(True),
+                        )
+                    ).all()
+                )
+                rule_cache[int(plan.id)] = rules
+            result = Decimal(str(plan.base_price or base)).quantize(Q)
+            for rule in rules:
+                if rule.date_from and rule.date_to:
+                    if rule.date_from <= night <= rule.date_to:
+                        result = Decimal(str(rule.price)).quantize(Q)
+                        break
+                if rule.day_of_week is not None and int(rule.day_of_week) == dow:
+                    result = Decimal(str(rule.price)).quantize(Q)
+                    break
+    cache[cache_key] = result
+    return result
 
 
 def nightly_rate_for_stay(

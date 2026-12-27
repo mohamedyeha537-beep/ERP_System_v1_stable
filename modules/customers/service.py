@@ -206,6 +206,60 @@ def is_company_customer(customer: Customer | None) -> bool:
     return val.strip().upper() == "COMPANY"
 
 
+def normalize_company_name(name: str | None) -> str:
+    return " ".join((name or "").split()).casefold()
+
+
+def find_active_company_by_name(db: Session, company_name: str) -> Customer | None:
+    """أقدم حساب شركة نشط بنفس الاسم — يمنع إنشاء محفظة ثانية لنفس الجهة."""
+    from modules.customers.models import CustomerType
+
+    key = normalize_company_name(company_name)
+    if not key:
+        return None
+    rows = list(
+        db.scalars(
+            select(Customer)
+            .where(
+                Customer.is_active.is_(True),
+                Customer.customer_type == CustomerType.COMPANY,
+            )
+            .order_by(Customer.id.asc())
+        ).all()
+    )
+    for row in rows:
+        if normalize_company_name(row.company_name or row.name or "") == key:
+            return row
+    return None
+
+
+def active_same_name_company_ids(db: Session, customer: Customer) -> list[int]:
+    """معرّفات حسابات الشركة النشطة بنفس الاسم، بما فيها الحساب الحالي."""
+    if customer is None:
+        return []
+    cid = int(customer.id)
+    if not is_company_customer(customer):
+        return [cid]
+    key = normalize_company_name(customer.company_name or customer.name or "")
+    if not key:
+        return [cid]
+    from modules.customers.models import CustomerType
+
+    ids = [
+        int(row.id)
+        for row in db.scalars(
+            select(Customer).where(
+                Customer.is_active.is_(True),
+                Customer.customer_type == CustomerType.COMPANY,
+            )
+        ).all()
+        if normalize_company_name(row.company_name or row.name or "") == key
+    ]
+    if cid not in ids:
+        ids.append(cid)
+    return ids
+
+
 def _phone_storage_variants(canonical: str) -> list[str]:
     """صيغ قديمة مخزّنة في قاعدة البيانات قبل توحيد الأرقام."""
     if len(canonical) != 10:
@@ -463,6 +517,11 @@ def create_customer(
     from modules.customers.referral_service import ensure_referral_code
 
     ensure_referral_code(db, c, notify=False)
+    # ترحيب واتساب لعملاء المطعم/المشتركين فقط (ليس نزلاء الفندق فقط)
+    if dom != CustomerBusinessDomain.HOTEL:
+        from modules.notifications.hooks import emit_customer_created
+
+        emit_customer_created(db, c)
     return c
 
 
@@ -565,6 +624,12 @@ def ensure_company_customer(
             apply_default_company_credit(existing)
             db.flush()
             return existing
+        by_name = find_active_company_by_name(db, cname)
+        if by_name is not None:
+            apply_customer_domain(by_name, CustomerBusinessDomain.HOTEL)
+            apply_default_company_credit(by_name)
+            db.flush()
+            return by_name
         return create_customer(
             db,
             phone=p,
@@ -1496,7 +1561,13 @@ def grant_points_for_sale(
                 db, customer=customer, sale_id=sale_id, points=points
             )
         except Exception:  # noqa: BLE001
-            pass
+            import logging
+
+            logging.getLogger("loyalty").exception(
+                "loyalty earn notify failed sale=%s customer=%s",
+                sale_id,
+                customer.id,
+            )
     return points
 
 
@@ -1685,6 +1756,45 @@ def loyalty_discount_for_sale(
     if redeemed <= 0:
         return Decimal("0")
     return points_to_dinars(db, redeemed).quantize(Decimal("0.001"))
+
+
+def loyalty_discounts_for_sales(
+    db: Session, sale_customers: list[tuple[int, int | None]]
+) -> dict[int, Decimal]:
+    """خصم الولاء لعدة فواتير دفعة واحدة."""
+    wanted = {
+        int(sale_id): int(customer_id)
+        for sale_id, customer_id in sale_customers
+        if sale_id and customer_id
+    }
+    if not wanted:
+        return {}
+    redeemed_map: dict[int, Decimal] = {}
+    for sale_id, customer_id, total in db.execute(
+        select(
+            LoyaltyTransaction.sale_id,
+            LoyaltyTransaction.customer_id,
+            func.coalesce(func.sum(LoyaltyTransaction.points), 0),
+        )
+        .where(
+            LoyaltyTransaction.sale_id.in_(list(wanted)),
+            LoyaltyTransaction.kind == LoyaltyTxnKind.REDEEM,
+        )
+        .group_by(LoyaltyTransaction.sale_id, LoyaltyTransaction.customer_id)
+    ).all():
+        if sale_id is None or customer_id is None:
+            continue
+        if wanted.get(int(sale_id)) != int(customer_id):
+            continue
+        redeemed_map[int(sale_id)] = abs(Decimal(str(total or 0))).quantize(
+            Decimal("0.001")
+        )
+    out: dict[int, Decimal] = {}
+    for sale_id, redeemed in redeemed_map.items():
+        if redeemed <= 0:
+            continue
+        out[sale_id] = points_to_dinars(db, redeemed).quantize(Decimal("0.001"))
+    return out
 
 
 def sale_amount_paid(

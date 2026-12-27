@@ -87,7 +87,32 @@ def _looks_like_real_endpoint(value: str) -> bool:
     return not any(s in v for s in skip)
 
 
-def _format_low_stock_message(rows, store_name: str) -> str:
+def _append_final_shortage_section(
+    lines: list[str], db: Session, warehouse_id: int | None
+) -> None:
+    """يضيف ملخص نواقص المنتجات النهائية المرتبطة بالمكوّنات المنخفضة."""
+    if warehouse_id is None:
+        return
+    try:
+        from modules.inventory.buildable import (
+            final_shortage_reports,
+            format_shortage_digest,
+        )
+
+        reports = final_shortage_reports(db, warehouse_id=int(warehouse_id))
+        digest = format_shortage_digest(reports)
+        if digest:
+            lines.append("\nنواقص حسب المنتج النهائي:")
+            lines.append(digest)
+    except Exception as exc:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("alerts").warning(
+            "final shortage section failed warehouse=%s: %s", warehouse_id, exc
+        )
+
+
+def _format_low_stock_message(rows, store_name: str, *, db: Session | None = None, warehouse_id: int | None = None) -> str:
     if not rows:
         return f"[{store_name}] لا توجد أصناف منخفضة حالياً."
     lines = [f"[{store_name}] تنبيه نفاد مخزون — {len(rows)} صنف:"]
@@ -100,11 +125,13 @@ def _format_low_stock_message(rows, store_name: str) -> str:
         else:
             note = f"حد التنبيه {rl} {unit}".strip()
         lines.append(f"• {p.name_ar}: المتاح {q} {unit} ({note})")
+    if db is not None:
+        _append_final_shortage_section(lines, db, warehouse_id)
     return "\n".join(lines)
 
 
 def _format_low_stock_message_all(
-    by_warehouse: list[tuple], store_name: str
+    by_warehouse: list[tuple], store_name: str, *, db: Session | None = None
 ) -> str:
     """رسالة مجمّعة لكل المخازن التي فيها نقص."""
     if not by_warehouse:
@@ -123,6 +150,8 @@ def _format_low_stock_message_all(
             else:
                 note = f"حد {rl} {unit}".strip()
             lines.append(f"• {p.name_ar}: المتاح {q} {unit} ({note})")
+        if db is not None and hasattr(wh, "id"):
+            _append_final_shortage_section(lines, db, int(wh.id))
     return "\n".join(lines)
 
 
@@ -191,7 +220,7 @@ def send_low_stock_alert(
     by_wh = _collect_low_stock(db, all_warehouses=all_warehouses)
     out.items = sum(len(rows) for _wh, rows in by_wh)
     store_name = get_setting(db, "store_name", "نقطة البيع")
-    text = _format_low_stock_message_all(by_wh, store_name)
+    text = _format_low_stock_message_all(by_wh, store_name, db=db)
     out.message = text
 
     if not by_wh:

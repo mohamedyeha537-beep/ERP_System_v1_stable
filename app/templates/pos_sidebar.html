@@ -21,7 +21,25 @@
   data-order-label="{{ _order_lbl }}"
   data-send-confirm="{{ '1' if _op.get('send_confirm_enabled', true) else '0' }}"
   data-send-confirm-min="{{ _op.get('send_confirm_min_total', '0') }}"
-  data-sale-total="{{ sale.total }}"></div>
+  data-sale-total="{{ sale.total }}"
+  data-context="{{ _ctx }}"
+  data-table-id="{{ sale.table_id or '' }}"
+  data-guest-count="{{ sale.guest_count or '' }}"
+  data-need-guest-count="{{ '1' if (_ctx == 'TABLE' and sale.table_id and not sale.guest_count) else '0' }}"></div>
+{% if _ctx == 'TABLE' and sale.table %}
+<div class="pos-guest-count-row" style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;margin:0.35rem 0 0.15rem;padding:0.4rem 0.5rem;border:1px solid #bfdbfe;border-radius:8px;background:#eff6ff">
+  <span style="font-size:0.82rem;color:#1e3a8a">
+    {% if sale.guest_count %}
+    الجالسون: <strong>{{ sale.guest_count }}</strong>
+    {% else %}
+    عدد الجالسين غير محدد
+    {% endif %}
+  </span>
+  <button type="button" class="btn" data-pos-guest-count-open style="font-size:0.78rem;padding:0.2rem 0.5rem">
+    {% if sale.guest_count %}تعديل العدد{% else %}إدخال العدد{% endif %}
+  </button>
+</div>
+{% endif %}
 {% else %}
 <div id="pos-order-state" hidden data-sent-kitchen="0" data-sale-id="" data-order-label=""></div>
 {% endif %}
@@ -65,6 +83,33 @@
   <span>{{ pos_money(sale.total) }} <span class="money-currency">د.ل</span></span>
 </div>
 
+{% if sale.lines and (can_apply_invoice_discount|default(false) or show_invoice_discount|default(false)) %}
+<details class="no-print" id="pos-open-discount" style="margin:0.45rem 0 0;padding:0.55rem 0.65rem;border:1px solid #fbbf24;border-radius:10px;background:#fffbeb">
+  <summary style="cursor:pointer;font-weight:700;color:#92400e;font-size:0.9rem">تطبيق خصم مشرف</summary>
+  <form method="post" action="/pos/apply-discount" id="pos-open-discount-form" style="margin-top:0.55rem;display:flex;flex-direction:column;gap:0.4rem" onsubmit="return confirm('تأكيد خصم المبلغ من إجمالي هذا الطلب؟');">
+    {% include "_csrf_field.html" %}
+    <input type="hidden" name="sale_id" id="pos-open-discount-sale-id" value="{{ sale.id }}" />
+    <label class="muted" style="font-size:0.78rem;margin:0">مبلغ الخصم (د.ل)</label>
+    <input class="input" id="pos-open-discount-amount" name="discount_amount" type="number" min="0.001" step="0.001" required placeholder="مثال: 17" style="width:100%" />
+    <label class="muted" style="font-size:0.78rem;margin:0">سبب (اختياري)</label>
+    <input class="input" name="discount_reason" maxlength="200" placeholder="مثال: تخفيض مشرف" style="width:100%" />
+    <button type="button" class="btn" id="pos-discount-otp-send" data-sale-id="{{ sale.id }}" data-amount-input="pos-open-discount-amount" data-otp-url="/pos/discount-otp/request" style="width:100%;background:#059669;border-color:#047857;color:#fff;font-weight:700">
+      إرسال رمز للمشرف
+    </button>
+    <label class="muted" style="font-size:0.78rem;margin:0">رمز واتساب من المشرف (6 أرقام)</label>
+    <input class="input" name="discount_otp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="••••••" style="width:100%;letter-spacing:0.2em;text-align:center" />
+    <details style="border:1px solid #e5e7eb;border-radius:8px;padding:0.4rem 0.5rem;background:#fff">
+      <summary class="muted" style="cursor:pointer;font-size:0.78rem">أو أدخل كود المشرف (4 أرقام)</summary>
+      <input class="input" name="supervisor_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" placeholder="••••" style="width:100%;margin-top:0.4rem;letter-spacing:0.25em;text-align:center" />
+    </details>
+    <p class="muted" style="margin:0;font-size:0.72rem;line-height:1.4">يكفي رمز واتساب أو كود المشرف — لا يلزم الاثنان معاً.</p>
+    <button type="submit" class="btn" style="width:100%;background:#b45309;border-color:#b45309;color:#fff;font-weight:700">
+      تطبيق الخصم
+    </button>
+  </form>
+</details>
+{% endif %}
+
 {% if sale.lines %}
 <div class="pos-print-row no-print" style="display:flex;gap:0.35rem;flex-wrap:wrap;margin:0.35rem 0">
   {# طباعة أوامر المطبخ على جهاز KDS عبر الوكيل — لا زر طباعة يدوي أثناء الطلب المفتوح #}
@@ -100,6 +145,7 @@
   <div class="pos-settlement-ctx" style="font-size:0.78rem;color:var(--muted);margin:0.35rem 0 0.25rem">
     نوع الطلب: <strong style="color:#0f172a">{{ ctx_lbl }}</strong>
     {% if ctx == 'TABLE' and sale.table %} — {{ sale.table.name_ar }}{% endif %}
+    {% if ctx == 'TABLE' and sale.guest_count %} — الجالسون {{ sale.guest_count }}{% endif %}
     {% if ctx == 'ROOM' and session_room_number %} — شقة {{ session_room_number }}{% endif %}
   </div>
 
@@ -120,20 +166,18 @@
     <br /><button type="submit" form="charge-room-form" formaction="/pos/settle-as-pay" formmethod="post" style="font-weight:700;background:none;border:none;padding:0;color:#1d4ed8;cursor:pointer;text-decoration:underline">التحصيل والدفع</button>
     {% endif %}
   </div>
-  {% if can_void_after_kitchen %}
   <div class="no-print" style="margin:0.35rem 0">
-    {% if void_supervisor_configured %}
     <button type="button" class="btn pos-void-sale-btn" data-sale-id="{{ sale.id }}"
       data-sale-amount="{{ '%.3f'|format(sale.total|float) }}"
       data-full-void="1"
-      style="width:100%;font-size:0.82rem;background:#fef2f2;color:#b91c1c;border-color:#fca5a5">
-      ✕ إلغاء الفاتورة (بعد المطبخ)
+      style="width:100%;font-size:0.88rem;font-weight:700;background:#fef2f2;color:#b91c1c;border:2px solid #ef4444;padding:0.55rem 0.65rem"
+      {% if not void_supervisor_configured %}title="يُفضّل ضبط مشرف PIN أو واتساب"{% endif %}>
+      ✕ إلغاء / تعديل بعد المطبخ (OTP أو كود مشرف)
     </button>
-    {% else %}
-    <p class="muted" style="font-size:0.75rem;margin:0;text-align:center">لم يُضبط مشرف للإلغاء — راجع المدير</p>
-    {% endif %}
+    <p class="muted" style="font-size:0.72rem;margin:0.3rem 0 0;text-align:center;line-height:1.4">
+      للكاشير: اطلب رمز واتساب من المشرف · أو المشرف يدخل كوده مباشرة
+    </p>
   </div>
-  {% endif %}
   {% if ctx == 'EXTERNAL' and ext_mode == 'DELIVERY' %}
   {% set _sidebar_driver = pipeline.driver_label.split(' — ')[0] if pipeline and pipeline.driver_label else '' %}
   <button type="button" class="btn pos-driver-btn pos-status-btn--driver{% if _sidebar_driver %} is-assigned{% endif %}" data-sale-id="{{ sale.id }}" style="width:100%;margin:0.35rem 0;font-weight:700" title="{% if _sidebar_driver %}السائق: {{ _sidebar_driver }}{% else %}تسجيل سائق التوصيل{% endif %}">

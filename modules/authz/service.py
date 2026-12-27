@@ -250,6 +250,7 @@ def sync_permissions(db: Session) -> None:
 _CASHIER_ROLE_PERMISSIONS = (
     "sales:create",
     "sales:correct_payment",
+    "sales:void_after_kitchen",  # طلب إلغاء/تعديل بعد المطبخ — التنفيذ بكود المشرف فقط
     "customers:view",
     "hotel:charge",
 )
@@ -305,6 +306,7 @@ _HOTEL_STAFF_ROLE_PERMISSIONS = (
 
 _RESTAURANT_STAFF_ROLE_PERMISSIONS = (
     "sales:create",
+    "sales:void_after_kitchen",  # طلب إلغاء بعد المطبخ — التنفيذ بكود المشرف فقط
     "tables:manage",
     "kds:view",
     "customers:view",

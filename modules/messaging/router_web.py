@@ -107,6 +107,8 @@ SETTING_KEYS = [
     "shop_enabled",
     "shop_online_staff_phone",
     "kitchen_delay_whatsapp_phone",
+    "kitchen_delay_alerts_enabled",
+    "kitchen_delay_repeat_minutes",
     "shop_hours_enforce",
     "shop_hours_open",
     "shop_hours_close",

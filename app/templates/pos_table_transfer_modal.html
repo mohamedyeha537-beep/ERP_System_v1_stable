@@ -1,0 +1,64 @@
+{# نقل طاولة كاملة أو أصناف محددة — الأصناف تتطلب كود مشرف #}
+<dialog id="pos-table-transfer-dialog" style="border:none;padding:0;background:transparent;max-width:100%">
+  <div style="position:fixed;inset:0;background:rgba(15,23,42,0.45)" data-pos-xfer-close></div>
+  <div role="dialog" aria-labelledby="pos-xfer-title"
+    style="position:relative;z-index:1;margin:8vh auto 0;max-width:28rem;width:min(96vw,28rem);background:#fff;border-radius:12px;padding:1rem 1.05rem;box-shadow:0 18px 50px rgba(0,0,0,0.25)">
+    <h3 id="pos-xfer-title" style="margin:0 0 0.5rem;font-size:1.05rem">نقل بين الطاولات</h3>
+    <p class="muted" style="margin:0 0 0.65rem;font-size:0.84rem;line-height:1.5">
+      النقل الكامل يحافظ على نفس الفاتورة وكل الأصناف والإجمالي.
+      نقل أصناف محددة يتطلب كود مشرف ولا يشمل ما أُرسل للمطبخ.
+    </p>
+
+    <div style="display:flex;gap:0.4rem;margin-bottom:0.65rem">
+      <button type="button" class="btn" id="pos-xfer-mode-whole" style="flex:1;font-weight:700;background:#eff6ff;border-color:#93c5fd">طاولة كاملة</button>
+      <button type="button" class="btn" id="pos-xfer-mode-lines" style="flex:1;font-weight:700">أصناف محددة</button>
+    </div>
+
+    <form id="pos-xfer-whole-form" method="post" action="/pos/table/transfer-whole">
+      {% include "_csrf_field.html" %}
+      <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">الطاولة الهدف</label>
+      <select class="input" name="target_table_id" id="pos-xfer-whole-target" required
+        style="width:100%;padding:0.45rem 0.5rem;margin-bottom:0.65rem">
+        <option value="">— اختر طاولة —</option>
+      </select>
+      <div style="display:flex;gap:0.45rem;justify-content:flex-end">
+        <button type="button" class="btn" data-pos-xfer-close>إغلاق</button>
+        <button type="submit" class="btn btn-primary">نقل الطاولة بالكامل</button>
+      </div>
+    </form>
+
+    <form id="pos-xfer-lines-form" method="post" action="/pos/table/move-lines" hidden>
+      {% include "_csrf_field.html" %}
+      <input type="hidden" name="sale_id" id="pos-xfer-sale-id" value="" />
+      <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">الأصناف (غير المُرسلة للمطبخ)</label>
+      <div id="pos-xfer-lines-list" style="max-height:10rem;overflow:auto;border:1px solid #e5e7eb;border-radius:8px;padding:0.4rem;margin-bottom:0.55rem;background:#fafafa"></div>
+      <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">الطاولة الهدف</label>
+      <select class="input" name="target_table_id" id="pos-xfer-lines-target" required
+        style="width:100%;padding:0.45rem 0.5rem;margin-bottom:0.55rem">
+        <option value="">— اختر طاولة —</option>
+      </select>
+
+      <div style="margin-bottom:0.55rem;padding:0.55rem 0.65rem;border:1px solid #fcd34d;background:#fffbeb;border-radius:8px">
+        <p class="muted" style="margin:0 0 0.45rem;font-size:0.82rem;line-height:1.45">
+          <strong>مطلوب:</strong> كود المشرف أو رمز واتساب قبل نقل الأصناف.
+        </p>
+        <button type="button" class="btn" id="pos-xfer-otp-send" style="width:100%;margin-bottom:0.45rem;background:#059669;border-color:#047857;color:#fff;font-weight:700">إرسال رمز للمشرف</button>
+        <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">رمز واتساب (6 أرقام)</label>
+        <input class="input" type="text" name="transfer_otp" id="pos-xfer-otp" inputmode="numeric"
+          pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"
+          placeholder="••••••"
+          style="width:100%;padding:0.45rem 0.5rem;letter-spacing:0.2em;text-align:center;font-size:1.05rem;margin-bottom:0.45rem" />
+        <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">أو كود المشرف (4 أرقام)</label>
+        <input class="input" type="password" name="supervisor_pin" id="pos-xfer-pin"
+          inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off"
+          placeholder="••••"
+          style="width:100%;padding:0.45rem 0.5rem;letter-spacing:0.25em;text-align:center;font-size:1.1rem" />
+      </div>
+
+      <div style="display:flex;gap:0.45rem;justify-content:flex-end">
+        <button type="button" class="btn" data-pos-xfer-close>إغلاق</button>
+        <button type="submit" class="btn btn-primary">نقل الأصناف المحددة</button>
+      </div>
+    </form>
+  </div>
+</dialog>

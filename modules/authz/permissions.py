@@ -1,6 +1,7 @@
 """Permission codes — stable API for RBAC."""
 
 ADMIN_ROLE_NAME_AR = "مدير النظام"
+RESTAURANT_ADMIN_ROLE_NAME_AR = "مدير المطعم"
 TREASURY_CLERK_ROLE_NAME_AR = "أمين خزينة"
 SUPPORT_AGENT_ROLE_NAME_AR = "دعم فني"
 SALES_AGENT_ROLE_NAME_AR = "مبيعات"

@@ -202,6 +202,7 @@ def _active_sellable_products(db: Session) -> list[Product]:
             .where(
                 Product.is_active.is_(True),
                 Product.kind == ProductKind.FINAL_SELLABLE,
+                Product.pos_only.is_(False),
             )
             .order_by(Product.name_ar.asc())
         ).all()

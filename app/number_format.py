@@ -38,9 +38,7 @@ def format_qty_markup(value: Any) -> Markup:
     if "." not in body:
         return Markup(escape(sign + body))
     whole, frac = body.split(".", 1)
-    return Markup(
-        f'{escape(sign + whole)}<span class="num-frac">.{escape(frac)}</span>'
-    )
+    return _fraction_markup(sign, whole, frac)
 
 
 def format_money_plain(value: Any) -> str:
@@ -57,6 +55,30 @@ def format_money_markup(value: Any) -> Markup:
     sign = "-" if dec < 0 else ""
     raw = format(abs(dec), "f")
     whole, frac = raw.split(".")
+    return _fraction_markup(sign, whole, frac)
+
+
+def _fraction_markup(sign: str, whole: str, frac: str) -> Markup:
+    """غلاف LTR حتى لا ينعكس الجزء العشري في الفاتورة RTL، مع إبقاء القيمة كما هي."""
     return Markup(
-        f'{escape(sign + whole)}<span class="num-frac">.{escape(frac)}</span>'
+        f'<span class="money-num" dir="ltr">{escape(sign + whole)}'
+        f'<span class="num-frac">.{escape(frac)}</span></span>'
     )
+
+
+def format_money_display_markup(value: Any) -> Markup:
+    """نص مبلغ جاهز (مثل 56.000) مع جزء عشري أصغر دون تغيير القيمة."""
+    text = str(value if value is not None else "0").strip()
+    if not text:
+        text = "0"
+    sign = ""
+    body = text
+    if body[:1] in ("-", "−"):
+        sign = body[0]
+        body = body[1:]
+    if "." not in body:
+        return Markup(escape(sign + body))
+    whole, frac = body.split(".", 1)
+    if not frac:
+        return Markup(escape(sign + body))
+    return _fraction_markup(sign, whole, frac)

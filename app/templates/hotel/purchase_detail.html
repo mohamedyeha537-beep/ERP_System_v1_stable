@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}فاتورة شراء فندق #{{ purchase.id }}{% endblock %}
+{% block body %}
+<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap">
+  <h1 style="margin:0">فاتورة شراء فندق #{{ purchase.id }}</h1>
+  <div class="row" style="gap:0.5rem">
+    <a class="btn btn-primary" href="/admin/hotel/purchases/{{ purchase.id }}/edit">تعديل</a>
+    <a class="btn" href="/admin/hotel/purchases">رجوع للقائمة</a>
+    <a class="btn" href="/admin/hotel/supplies">مخزن الفندق</a>
+  </div>
+</div>
+
+{% if saved == 'edit' %}<div class="alert" style="background:#ecfdf5;margin-top:0.75rem">تم حفظ تعديل الفاتورة وتحديث مخزن الفندق ✓</div>{% endif %}
+{% if error %}<div class="alert" style="margin-top:0.75rem">{{ error }}</div>{% endif %}
+
+<div class="card" style="margin-top:1rem">
+  <h2 style="margin-top:0">بيانات الفاتورة</h2>
+  <p><strong>التاريخ:</strong> {{ pos_format_dt(purchase.created_at, '%Y-%m-%d %H:%M') }}</p>
+  <p><strong>المورّد:</strong> {{ purchase.supplier or '—' }}</p>
+  <p><strong>هاتف المورّد:</strong> {{ purchase.supplier_phone or '—' }}</p>
+  <p><strong>رقم فاتورة المورّد:</strong> {{ purchase.supplier_invoice_ref or '—' }}</p>
+  <p><strong>المخزن:</strong> {% if purchase.warehouse %}{{ purchase.warehouse.name_ar }}{% else %}مخزن الفندق{% endif %}</p>
+  <p><strong>طريقة السداد:</strong> {% if purchase.method %}{{ pos_wallet_label(purchase.method) }}{% else %}—{% endif %}</p>
+  <p><strong>المدفوع:</strong> <span style="color:#16a34a">{{ paid_total }} د.ل</span></p>
+  <p><strong>المتبقي:</strong>
+    <span style="font-weight:700;{% if outstanding > 0 %}color:#b91c1c{% else %}color:#15803d{% endif %}">{{ outstanding }} د.ل</span>
+  </p>
+  {% if purchase.invoice_image_filename %}
+  <p><strong>صورة الفاتورة:</strong>
+    <a href="/static/{{ purchase.invoice_image_filename }}" target="_blank" rel="noopener">فتح</a>
+  </p>
+  {% endif %}
+  {% if purchase.note %}<p><strong>ملاحظة:</strong> {{ purchase.note }}</p>{% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">البنود</h2>
+  <table>
+    <thead>
+      <tr><th>#</th><th>المستلزم</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr>
+    </thead>
+    <tbody>
+      {% for ln in purchase.lines %}
+      {% set p = products_by_id.get(ln.product_id) if ln.product_id else none %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td>{% if p %}{{ p.name_ar }}{% if p.unit %} ({{ p.unit }}){% endif %}{% else %}#{{ ln.product_id or '?' }}{% endif %}</td>
+        <td>{{ pos_qty(ln.quantity) }}</td>
+        <td>{{ pos_money(ln.unit_cost) }}</td>
+        <td>{{ pos_money(ln.line_total) }} د.ل</td>
+      </tr>
+      {% endfor %}
+      <tr style="background:#f8fafc;font-weight:700">
+        <td colspan="4" style="text-align:end">الإجمالي</td>
+        <td>{{ pos_money(purchase.amount) }} د.ل</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+{% if purchase.payments %}
+<div class="card">
+  <h2 style="margin-top:0">دفعات مسجّلة</h2>
+  <table>
+    <thead><tr><th>التاريخ</th><th>المحفظة</th><th>المبلغ</th></tr></thead>
+    <tbody>
+      {% for pp in purchase.payments %}
+      <tr>
+        <td>{{ pos_format_dt(pp.created_at, '%Y-%m-%d %H:%M') if pp.created_at else '—' }}</td>
+        <td>{% if pp.method %}{{ pos_wallet_label(pp.method) }}{% endif %}</td>
+        <td>{{ pp.amount }} د.ل</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{% if outstanding > 0 and pay_methods %}
+<div class="card">
+  <h2 style="margin-top:0">تسجيل دفعة للمورد</h2>
+  <form method="post" action="/admin/hotel/purchases/{{ purchase.id }}/pay" enctype="multipart/form-data" class="row" style="gap:0.5rem;flex-wrap:wrap;align-items:flex-end">
+    {% include "_csrf_field.html" %}
+    <div>
+      <label>المحفظة</label>
+      <select name="payment_method_id" required>
+        {% for m in pay_methods if pos_is_purchase_pay_wallet(m) %}
+        <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label>المبلغ — المتبقي {{ outstanding }}</label>
+      <input name="amount" type="number" step="0.001" min="0.001" max="{{ outstanding }}" value="{{ outstanding }}" required style="max-width:8rem" />
+    </div>
+    <button class="btn btn-primary" type="submit">تسجيل الدفعة</button>
+  </form>
+</div>
+{% endif %}
+
+<form method="post" action="/admin/hotel/purchases/{{ purchase.id }}/delete" class="hotel-purchase-delete-form" style="margin-top:1rem">
+  {% include "_csrf_field.html" %}
+  <p class="muted" style="font-size:0.85rem">الحذف يعكس الكميات من مخزن الفندق. إذا صُرف جزء من الكمية يُرفض الحذف حتى يتوفر الرصيد.</p>
+  <button class="btn btn-danger" type="submit">حذف الفاتورة</button>
+</form>
+<script>
+(function () {
+  var form = document.querySelector(".hotel-purchase-delete-form");
+  if (!form) return;
+  form.addEventListener("submit", function (e) {
+    if (!confirm("حذف الفاتورة وخصم كل بنودها من مخزن الفندق؟")) e.preventDefault();
+  });
+})();
+</script>
+{% endblock %}

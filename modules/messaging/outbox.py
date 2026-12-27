@@ -31,9 +31,10 @@ from modules.settings.service import get_bool, get_int, get_setting
 
 LOG = logging.getLogger("messaging.outbox")
 
-TEXTMEBOT_TIMEOUT = 20.0
+# قصير حتى لا يجمّد طلبات الواجهة عند انقطاع الإنترنت / DNS.
+TEXTMEBOT_TIMEOUT = 8.0
 
-# أولوية الطابور — الاختبار والدعائية قبل التلقائية
+# أولوية الطابور — الاختبار ثم رسائل نقاط الولاء ثم الحملات ثم باقي التلقائية
 _OUTBOX_PRIORITY = case(
     (
         MessageOutbox.event_type.in_((MESSAGING_TEST, MESSAGING_TEST_BUTTONS)),
@@ -41,11 +42,17 @@ _OUTBOX_PRIORITY = case(
     ),
     (
         MessageOutbox.event_type.in_(
-            ("campaign.manual", "campaign.broadcast", "campaign.external")
+            ("loyalty.points_earned", "loyalty.points_redeemed")
         ),
         1,
     ),
-    else_=2,
+    (
+        MessageOutbox.event_type.in_(
+            ("campaign.manual", "campaign.broadcast", "campaign.external")
+        ),
+        2,
+    ),
+    else_=3,
 )
 
 

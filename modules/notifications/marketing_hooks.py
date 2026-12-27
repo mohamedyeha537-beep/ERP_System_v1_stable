@@ -227,8 +227,21 @@ def emit_loyalty_account_created(db: Session, customer: Customer) -> None:
 
 def emit_order_cancelled(db: Session, sale: Sale, *, reason: str = "") -> None:
     from modules.customers.models import Customer
+    from modules.sales.cancel_whatsapp_notify import (
+        _context_label,
+        _lines_summary,
+        _load_sale_with_lines,
+    )
 
+    sale = _load_sale_with_lines(db, sale)
     cust = db.get(Customer, int(sale.customer_id)) if sale.customer_id else None
+    items = _lines_summary(sale, max_items=12)
+    where = _context_label(sale)
+    total = Decimal(str(sale.total or 0)).quantize(Decimal("0.001"))
+    reason_s = (reason or "").strip()
+    hub_detail = f"طلب #{sale.id} · {where} · {items} · {total} د.ل"
+    if reason_s:
+        hub_detail = f"{hub_detail} · {reason_s[:60]}"
     emit_event_safe(
         db,
         event_key=ORDER_CANCELLED,
@@ -239,7 +252,10 @@ def emit_order_cancelled(db: Session, sale: Sale, *, reason: str = "") -> None:
             customer_id=cust.id if cust else None,
             customer_name=(cust.name if cust else "") or "عميلنا",
             phone=(cust.phone if cust else "") or "",
-            reason=(reason or "").strip(),
+            reason=reason_s,
+            items_summary=items,
+            hub_detail=hub_detail[:500],
+            context_label=where,
         ),
     )
 

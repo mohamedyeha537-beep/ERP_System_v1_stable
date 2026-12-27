@@ -51,11 +51,13 @@ class ProductCategory(Base):
     show_in_pos: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     """إن كانت False لا تظهر الفئة ولا أصنافها في جلسة البيع (مثل الخضروات/البهارات)."""
     show_in_shop: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
-    """إن كانت False لا تظهر الفئة ولا أصنافها في المتجر الإلكتروني (طلبات التوصيل)."""
+    """إن كانت False لا تظهر الفئة ولا أصنافها في المتجر الإلكتروني (طلبات التوصيل / مع سلة)."""
+    show_in_browse_menu: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    """عرض الفئة في منيو التصفح العام /menu (بدون سلة)."""
     show_in_table_menu: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
-    """عرض الفئة في منيو طلبات الطاولات (QR)."""
+    """عرض الفئة في منيو طلبات الطاولات (QR / مع سلة)."""
     show_in_room_menu: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
-    """عرض الفئة في منيو طلبات الشقق / النزلاء (QR)."""
+    """عرض الفئة في منيو طلبات الشقق / النزلاء (QR / مع سلة)."""
     # توجيه طلبات القسم (يُطبَّق فعلياً على الفئة الجذر فقط)
     routing_mode: Mapped[CategoryRouting] = mapped_column(
         Enum(CategoryRouting), default=CategoryRouting.NONE
@@ -134,8 +136,10 @@ class Product(Base):
     show_in_pos: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     show_in_shop: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     """إن كانت False لا يظهر الصنف في المتجر الإلكتروني (مستقل عن جلسة البيع)."""
+    pos_only: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    """إن كانت True يظهر الصنف في جلسة البيع فقط ويُخفى عن الموقع وكتالوج الشقق والطاولات."""
     direct_purchase_enabled: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    """منتج نهائي قابل للشراء كصنف مباشر وإضافته للمخزون."""
+    """مهجور: الشراء للمخزون فقط. يُصفَّر للمنتجات النهائية عند الإقلاع."""
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     category_id: Mapped[int | None] = mapped_column(
         ForeignKey("product_categories.id", ondelete="SET NULL"), nullable=True, index=True

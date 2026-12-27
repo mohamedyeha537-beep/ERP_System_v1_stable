@@ -1,0 +1,28 @@
+{# يُستبدل بصف الإجراءات pos_table_action_row عند سياق الطاولة؛ يُبقى للاستخدام المنفرد إن لزم #}
+<button type="button" class="btn pos-table-xfer-btn pos-table-action-btn pos-table-action-btn--xfer" id="pos-table-xfer-open"
+  data-sale-id="{{ sale.id }}"
+  title="نقل إلى طاولة أخرى"
+  style="width:100%;margin-top:0.45rem">
+  نقل لطاولة أخرى
+</button>
+<div id="pos-xfer-line-data" hidden>
+  {% for line in cart_lines|default([]) %}
+  {% set sent_q = line.kitchen_sent_qty if line.kitchen_sent_qty is not none else 0 %}
+  {% if sent_q|float <= 0 %}
+  <span class="pos-xfer-line-opt"
+    data-id="{{ line.id }}"
+    data-name="{{ line.product.name_ar }}"
+    data-total="{{ '%.3f'|format(line.line_total|float) }}"></span>
+  {% endif %}
+  {% endfor %}
+</div>
+<div id="pos-xfer-table-data" hidden>
+  {% for cell in table_board|default([]) %}
+  {% if not cell.is_selected %}
+  <span class="pos-xfer-table-opt"
+    data-id="{{ cell.id }}"
+    data-label="{{ cell.label }}{% if cell.show_badge %} ({{ cell.item_count }} صنف){% endif %}"
+    data-busy="{{ 1 if cell.show_badge else 0 }}"></span>
+  {% endif %}
+  {% endfor %}
+</div>

@@ -580,6 +580,10 @@
       <div class="qicon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11H5a2 2 0 0 0-2 2v7h18v-7a2 2 0 0 0-2-2h-4"></path><path d="M9 7h6"></path><path d="M12 7v8"></path></svg></div>
       <div><div class="qtitle">فواتير الشراء</div><div class="qhint">{% if nav_hotel and not nav_sales %}مشتريات الفندق{% else %}بضاعة للمخزون{% endif %}</div></div>
     </a>
+    <a class="qlink" href="/admin/suppliers" style="--accent:#0d9488">
+      <div class="qicon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg></div>
+      <div><div class="qtitle">الموردون</div><div class="qhint">أسماء وديون الموردين</div></div>
+    </a>
     {% endif %}
     {% if perm('purchases:manage') and pos_ui_show(request, 'ui_expenses') %}
     <a class="qlink" href="/admin/expenses" style="--accent:#dc2626">

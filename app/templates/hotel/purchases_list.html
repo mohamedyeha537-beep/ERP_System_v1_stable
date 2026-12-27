@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}فواتير مشتريات الفندق{% endblock %}
+{% block body %}
+<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem">
+  <div>
+    <h1 style="margin:0">فواتير مشتريات الفندق</h1>
+    <p class="muted" style="margin:0.35rem 0 0">
+      إدخال فواتير مستلزمات <strong>{{ hotel_warehouse.name_ar }}</strong> مثل فواتير المطعم.
+      الحفظ يزيد الرصيد، والتعديل أو الحذف يعكس المخزون.
+    </p>
+  </div>
+  <div class="row" style="gap:0.5rem">
+    <a class="btn btn-primary" href="/admin/hotel/purchases/new">فاتورة شراء جديدة</a>
+    <a class="btn" href="/admin/hotel/issues">أذونات الصرف</a>
+    <a class="btn" href="/admin/hotel/supplies">مخزن الفندق</a>
+    {% if pos_perm(request)('catalog:write') %}
+    <a class="btn" href="/catalog/products">إدارة الأصناف</a>
+    <a class="btn" href="/catalog/units">وحدات القياس</a>
+    {% endif %}
+    <a class="btn" href="/admin/suppliers">الموردون</a>
+  </div>
+</div>
+
+{% if error %}<div class="alert" style="margin-top:0.75rem">{{ error }}</div>{% endif %}
+{% if saved == '1' %}
+<div class="alert" style="background:#ecfdf5;margin-top:0.75rem">تم تسجيل الفاتورة وإضافة البنود إلى مخزن الفندق ✓</div>
+{% elif saved == 'deleted' %}
+<div class="alert" style="background:#ecfdf5;margin-top:0.75rem">تم حذف الفاتورة وعكس كمياتها من مخزن الفندق ✓</div>
+{% endif %}
+
+<div class="card" style="margin-top:1rem">
+  <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem">
+    <div style="flex:1;min-width:10rem;padding:0.65rem 0.85rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px">
+      <div class="muted" style="font-size:0.82rem">إجمالي المشتريات</div>
+      <div style="font-size:1.2rem;font-weight:700;direction:ltr;text-align:right">{{ pos_money(summary.total_purchases) }} د.ل</div>
+    </div>
+    <div style="flex:1;min-width:10rem;padding:0.65rem 0.85rem;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px">
+      <div class="muted" style="font-size:0.82rem">المدفوع</div>
+      <div style="font-size:1.2rem;font-weight:700;color:#15803d;direction:ltr;text-align:right">{{ pos_money(summary.total_paid) }} د.ل</div>
+    </div>
+    <div style="flex:1;min-width:10rem;padding:0.65rem 0.85rem;background:#fef2f2;border:1px solid #fecaca;border-radius:10px">
+      <div class="muted" style="font-size:0.82rem">المتبقي للموردين</div>
+      <div style="font-size:1.2rem;font-weight:700;color:#b91c1c;direction:ltr;text-align:right">{{ pos_money(summary.total_outstanding) }} د.ل</div>
+    </div>
+    <div style="flex:1;min-width:8rem;padding:0.65rem 0.85rem;background:#fff;border:1px solid #e2e8f0;border-radius:10px">
+      <div class="muted" style="font-size:0.82rem">عدد الفواتير</div>
+      <div style="font-size:1.2rem;font-weight:700">{{ summary.invoice_count }}</div>
+    </div>
+  </div>
+
+  {% if rows %}
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>التاريخ</th>
+        <th>المورّد</th>
+        <th>الحالة</th>
+        <th>البنود</th>
+        <th>الإجمالي</th>
+        <th>المدفوع</th>
+        <th>المتبقي</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      {% set p = row.purchase %}
+      <tr>
+        <td>{{ p.id }}</td>
+        <td>{{ pos_format_dt(p.created_at, '%Y-%m-%d %H:%M') }}</td>
+        <td>{{ p.supplier or '—' }}</td>
+        <td>{{ pos_pay_status_badge(row.pay_status) }}</td>
+        <td>{{ p.lines|length }}</td>
+        <td style="direction:ltr;text-align:right">{{ pos_money(row.amount) }}</td>
+        <td style="direction:ltr;text-align:right;color:#15803d">{{ pos_money(row.paid) }}</td>
+        <td style="direction:ltr;text-align:right;{% if row.outstanding > 0 %}color:#b91c1c;font-weight:600{% endif %}">{{ pos_money(row.outstanding) }}</td>
+        <td>
+          <div class="row" style="gap:0.3rem;margin:0">
+            <a class="btn" href="/admin/hotel/purchases/{{ p.id }}" style="padding:0.2rem 0.5rem;font-size:0.85rem">عرض</a>
+            <a class="btn btn-primary" href="/admin/hotel/purchases/{{ p.id }}/edit" style="padding:0.2rem 0.5rem;font-size:0.85rem">تعديل</a>
+            <form method="post" action="/admin/hotel/purchases/{{ p.id }}/delete" class="hotel-purchase-delete-form" style="margin:0">
+              {% include "_csrf_field.html" %}
+              <button type="submit" class="btn btn-danger" style="padding:0.2rem 0.5rem;font-size:0.85rem">حذف</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا توجد فواتير مشتريات للفندق بعد. سجّل فاتورة لإدخال الكمية إلى مخزن الفندق.</p>
+  {% endif %}
+</div>
+<script>
+(function () {
+  document.querySelectorAll(".hotel-purchase-delete-form").forEach(function (form) {
+    form.addEventListener("submit", function (e) {
+      if (!confirm("حذف الفاتورة وخصم كل بنودها من مخزن الفندق؟")) e.preventDefault();
+    });
+  });
+})();
+</script>
+{% endblock %}

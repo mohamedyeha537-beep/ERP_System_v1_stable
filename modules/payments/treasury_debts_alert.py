@@ -42,9 +42,34 @@ def treasury_debts_alert(db: Session) -> dict:
         hotel_count = 0
         hotel_total = Decimal("0")
 
+    meal_guest = Decimal("0")
+    meal_breakfast = Decimal("0")
+    meal_all = Decimal("0")
+    meal_guest_n = 0
+    meal_breakfast_n = 0
+    try:
+        from modules.hotel.settle_index import load_meal_claim_summary
+
+        claim = load_meal_claim_summary(db)
+        meal_guest = claim.guest_total
+        meal_breakfast = claim.breakfast_total
+        meal_all = claim.all_total
+        meal_guest_n = int(claim.guest_count)
+        meal_breakfast_n = int(claim.breakfast_count)
+    except Exception:  # noqa: BLE001
+        pass
+
+    meal_pending = meal_all > Decimal("0.0005")
     data = {
         "hotel_count": hotel_count,
         "hotel_total": hotel_total,
+        "meal_guest_total": meal_guest,
+        "meal_breakfast_total": meal_breakfast,
+        "meal_all_total": meal_all,
+        "meal_guest_count": meal_guest_n,
+        "meal_breakfast_count": meal_breakfast_n,
+        "meal_has_pending": meal_pending,
+        # شارة ذمم الحجوزات فقط — وجبات الشقق لها بطاقة مستقلة في وضع المطعم
         "has_alert": hotel_count > 0 or hotel_total > Decimal("0.0005"),
         "badge": hotel_count,
     }

@@ -18,6 +18,9 @@
     <tr>
       <td>
         <div>{{ line.product.name_ar }}</div>
+        {% if product_is_staff_consumption(line.product) %}
+        <div class="muted" style="font-size:0.72rem">استهلاك موظفين — لا يُحصَّل</div>
+        {% endif %}
         {% if line.line_note %}
         <div class="pos-line-note-text">↳ {{ line.line_note }}</div>
         {% endif %}
@@ -33,7 +36,20 @@
       </td>
       <td>
         {% if sale %}
+        {% set at_sent_floor = sale_sent_kitchen and line_sent_qty|float > 0 and (line.quantity|float) <= (line_sent_qty|float) %}
         <div class="pos-qty-stepper" aria-label="الكمية">
+          {% if at_sent_floor %}
+          <button type="button" class="btn pos-qty-btn pos-void-line-btn"
+            title="تقليل المُرسَل — OTP أو كود مشرف"
+            aria-label="تقليل كمية مُرسلة"
+            data-line-id="{{ line.id }}"
+            data-product-name="{{ line.product.name_ar }}"
+            data-line-amount="{{ '%.3f'|format((line.unit_price|float)) }}"
+            data-void-qty="1"
+            data-void-qty-max="{{ pos_qty(line_sent_qty) }}"
+            data-unit-price="{{ '%.3f'|format(line.unit_price|float) }}"
+            data-allow-partial="1">−</button>
+          {% else %}
           <form
             method="post"
             hx-post="/pos/adjust-line/{{ line.id }}"
@@ -45,6 +61,7 @@
             <input type="hidden" name="delta" value="-1" />
             <button class="btn pos-qty-btn" type="submit" title="تقليل" aria-label="تقليل الكمية">−</button>
           </form>
+          {% endif %}
           <span class="pos-qty-value">{{ pos_qty(line.quantity) }}</span>
           <form
             method="post"
@@ -59,13 +76,15 @@
           </form>
         </div>
         {% if sale_sent_kitchen and line_sent_qty|float > 0 %}
-        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem">{{ pos_qty(line_sent_qty) }} مُرسَل</div>
+        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem;color:#b91c1c">{{ pos_qty(line_sent_qty) }} مُرسَل · إلغاء بـ OTP/مشرف</div>
+        {% elif sale_sent_kitchen %}
+        <div class="muted" style="font-size:0.72rem;margin-top:0.15rem;color:#b91c1c">مُرسَل للمطبخ</div>
         {% endif %}
         {% else %}
         {{ pos_qty(line.quantity) }}
         {% endif %}
       </td>
-      <td>{{ pos_money(line.unit_price) }}</td>
+      <td>{% if product_is_staff_consumption(line.product) %}{{ pos_money(0) }}{% else %}{{ pos_money(line.unit_price) }}{% endif %}</td>
       <td>{{ pos_money(line.line_total) }}</td>
       <td class="pos-cart-actions">
         {% if sale and line_deletable %}
@@ -87,14 +106,17 @@
             </svg>
           </button>
         </form>
-        {% elif sale and sale_sent_kitchen and line_sent_qty|float > 0 and can_void_after_kitchen %}
+        {% elif sale and sale_sent_kitchen and (line_sent_qty|float > 0 or sale_sent_kitchen) %}
         <button type="button" class="btn btn-danger pos-line-del pos-void-line-btn"
-          title="مسح صنف مُرسَل (يتطلب مشرف)"
-          aria-label="مسح صنف مُرسَل"
+          title="إلغاء/تعديل صنف مُرسَل — OTP أو كود مشرف"
+          aria-label="إلغاء صنف مُرسَل"
           data-line-id="{{ line.id }}"
           data-product-name="{{ line.product.name_ar }}"
-          data-line-amount="{{ '%.3f'|format((line.unit_price|float) * (line_sent_qty|float)) }}"
-          {% if not void_supervisor_configured %}disabled style="opacity:0.45"{% endif %}>
+          data-line-amount="{{ '%.3f'|format((line.unit_price|float) * ((line_sent_qty|float) if line_sent_qty|float > 0 else line.quantity|float)) }}"
+          data-void-qty-max="{{ pos_qty(line_sent_qty) if line_sent_qty|float > 0 else pos_qty(line.quantity) }}"
+          data-void-qty="{{ pos_qty(line_sent_qty) if line_sent_qty|float > 0 else pos_qty(line.quantity) }}"
+          data-unit-price="{{ '%.3f'|format(line.unit_price|float) }}"
+          data-allow-partial="1">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="3 6 5 6 21 6"></polyline>
             <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>

@@ -13,11 +13,12 @@
 from __future__ import annotations
 
 import enum
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -74,6 +75,18 @@ class Employee(Base):
     overtime_multiplier: Mapped[Decimal] = mapped_column(
         Numeric(4, 2), default=Decimal("1.50")
     )
+    #: خصم لكل ساعة تأخير (بعد فترة السماح)
+    late_deduction_per_hour: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), default=Decimal("0")
+    )
+    #: مكافأة/أجر لكل ساعة إضافي معتمدة
+    overtime_bonus_per_hour: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), default=Decimal("0")
+    )
+    #: دقائق السماح قبل احتساب التأخير (None = من الوردية/اليوم)
+    late_grace_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: دقائق بعد نهاية الدوام قبل بدء احتساب الإضافي
+    overtime_threshold_minutes: Mapped[int] = mapped_column(Integer, default=0)
 
     status: Mapped[EmployeeStatus] = mapped_column(
         Enum(EmployeeStatus), default=EmployeeStatus.ACTIVE, index=True
@@ -125,6 +138,10 @@ class Employee(Base):
         foreign_keys="Employee.department_id"
     )
     day_schedules: Mapped[list["EmployeeDaySchedule"]] = relationship(
+        back_populates="employee",
+        cascade="all, delete-orphan",
+    )
+    holidays: Mapped[list["EmployeeHoliday"]] = relationship(
         back_populates="employee",
         cascade="all, delete-orphan",
     )
@@ -301,6 +318,27 @@ class EmployeeDaySchedule(Base):
     employee: Mapped["Employee"] = relationship(back_populates="day_schedules")
 
 
+class EmployeeHoliday(Base):
+    """عطلة/إجازة بتاريخ محدد لموظف — تُعامل كيوم راحة في الحضور."""
+
+    __tablename__ = "hr_employee_holidays"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "holiday_date", name="uq_hr_emp_holiday"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(
+        ForeignKey("hr_employees.id", ondelete="CASCADE"), index=True
+    )
+    holiday_date: Mapped[date] = mapped_column(Date, index=True)
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    employee: Mapped["Employee"] = relationship(back_populates="holidays")
+
+
 # =====================================================================
 #                        سجل الحضور والانصراف
 # =====================================================================
@@ -370,7 +408,13 @@ class AttendanceRecord(Base):
         """ساعات العمل بين check_in و check_out (0 إن لم يخرج بعد)."""
         if self.check_out is None:
             return Decimal("0")
-        delta = self.check_out - self.check_in
+        cout = self.check_out if self.check_out.tzinfo else self.check_out.replace(tzinfo=timezone.utc)
+        cin = self.check_in if self.check_in.tzinfo else self.check_in.replace(tzinfo=timezone.utc)
+        if cout.tzinfo is not None:
+            cout = cout.astimezone(timezone.utc)
+        if cin.tzinfo is not None:
+            cin = cin.astimezone(timezone.utc)
+        delta = cout - cin
         if delta.total_seconds() <= 0:
             return Decimal("0")
         h = Decimal(str(delta.total_seconds() / 3600.0)).quantize(Decimal("0.01"))

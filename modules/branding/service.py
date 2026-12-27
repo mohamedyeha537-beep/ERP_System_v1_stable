@@ -246,8 +246,14 @@ def _logo_dir() -> Path:
 
 
 def _logo_url(filename: str) -> str:
-    filename = (filename or "").strip()
-    if not filename:
+    filename = (filename or "").strip().replace("\\", "/").split("/")[-1]
+    if not filename or filename in (".", ".."):
+        return ""
+    try:
+        logo_dir = Path(__file__).resolve().parents[2] / "app" / "static" / "uploads" / LOGO_DIR_NAME
+        if not (logo_dir / filename).is_file():
+            return ""
+    except OSError:
         return ""
     return f"/static/uploads/{LOGO_DIR_NAME}/{filename}"
 

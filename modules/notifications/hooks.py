@@ -21,7 +21,10 @@ from modules.notifications.events import (
     POS_ITEM_VOID_REQUESTED,
     POS_SHIFT_CLOSED,
 )
-from modules.notifications.service import emit_event_safe
+from modules.notifications.service import (
+    emit_event_background_safe,
+    emit_event_safe,
+)
 
 if TYPE_CHECKING:
     from modules.customers.models import Customer
@@ -164,6 +167,11 @@ def emit_loyalty_points_earned(
     sale_id: int | None,
     points: Decimal,
 ) -> None:
+    """يرسل إشعار كسب النقاط في خلفية بجلسة DB مستقلة.
+
+    مهم: لا يعتمد على جلسة الدفع الحالية حتى لا يُلغى الإشعار إذا فشل
+    إنشاء تذاكر المطبخ أو أي rollback لاحق بعد منح النقاط.
+    """
     if points <= 0:
         return
     from modules.customers.service import (
@@ -175,8 +183,8 @@ def emit_loyalty_points_earned(
     points_value = points_to_dinars(db, points)
     balance = Decimal(customer.points_balance or 0)
     balance_value = points_to_dinars(db, balance)
-    emit_event_safe(
-        db,
+    # خلفية + commit مستقل — النقاط تُحفظ قبل الإشعار وقد يُعمل rollback لاحقاً في نفس الطلب
+    emit_event_background_safe(
         event_key=LOYALTY_POINTS_EARNED,
         source_type="loyalty",
         source_id=sale_id,
@@ -219,8 +227,7 @@ def emit_loyalty_points_redeemed(
             f"بقيمة {format_money_plain(earned_value)} د.ل.\n\n"
         )
     balance = Decimal(customer.points_balance or 0)
-    emit_event_safe(
-        db,
+    emit_event_background_safe(
         event_key=LOYALTY_POINTS_REDEEMED,
         source_type="loyalty",
         source_id=sale_id,
@@ -242,16 +249,14 @@ def emit_loyalty_points_redeemed(
 
 
 def emit_customer_created(db: Session, customer: Customer) -> None:
+    from modules.notifications.restaurant_welcome import restaurant_welcome_payload
+
     emit_event_safe(
         db,
         event_key=CUSTOMER_CREATED,
         source_type="customer",
         source_id=customer.id,
-        payload={
-            "customer_id": customer.id,
-            "customer_name": customer.name or "",
-            "phone": customer.phone or "",
-        },
+        payload=restaurant_welcome_payload(db, customer),
     )
 
 

@@ -740,6 +740,9 @@ def set_laundry_order_status(
     prev = _normalize_laundry_status(getattr(svc, "laundry_status", None))
     svc.laundry_status = st
     db.flush()
+    from modules.hotel.supply_service import apply_laundry_status_stock
+
+    apply_laundry_status_stock(db, int(svc.id), previous=prev, current=st)
 
     # رسالة للنزيل عند كل تغيير فعلي للحالة (ذهابًا أو رجوعًا)
     if st != prev:
@@ -908,6 +911,9 @@ def void_laundry_invoice(
         raise LaundryError("أدخل سبب الحذف (3 أحرف على الأقل).")
 
     svc = _require_laundry_service(db, service_id)
+    from modules.hotel.supply_service import restore_laundry_order_materials
+
+    restore_laundry_order_materials(db, int(svc.id))
     booking_id = int(svc.booking_id)
     sale_id = getattr(svc, "sale_id", None)
     if not sale_id:

@@ -54,6 +54,7 @@ class PosOrderHubRow:
     can_refund: bool
     can_print: bool
     can_edit_invoice: bool
+    can_apply_invoice_discount: bool
     is_active: bool
     items_summary: str = ""
     room_charge_id: int | None = None
@@ -315,6 +316,12 @@ def list_pos_shift_orders_hub(
             s.status == SaleStatus.COMPLETED
             and user_has_permission(user, SALES_EDIT_INVOICE)
         )
+        from modules.sales.order_policy import user_can_apply_invoice_money_discount
+
+        can_apply_discount = (
+            s.status == SaleStatus.COMPLETED
+            and user_can_apply_invoice_money_discount(user, db)
+        )
         from modules.hotel.room_charge_admin import user_can_fix_room_invoice
 
         room_ch = get_open_room_charge(db, s.id)
@@ -365,6 +372,7 @@ def list_pos_shift_orders_hub(
                 can_refund=can_refund,
                 can_print=can_print,
                 can_edit_invoice=can_edit_invoice,
+                can_apply_invoice_discount=can_apply_discount,
                 is_active=current_sale_id is not None and s.id == current_sale_id,
                 items_summary=items_summary,
                 room_charge_id=room_charge_id,

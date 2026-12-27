@@ -143,8 +143,10 @@ def build_inventory_page(
     """يبني صفحة أرصدة المخزون مع بحث وترتيب وترقيم."""
     from modules.reporting import queries as report_queries
 
+    from modules.inventory.service import get_balance as _default_get_balance
+
     if get_balance_fn is None:
-        from modules.inventory.service import get_balance as get_balance_fn
+        get_balance_fn = _default_get_balance
 
     sort_key = sort if sort in VALID_SORTS else SORT_NAME
     filter_key = stock_filter if stock_filter in VALID_STOCK_FILTERS else FILTER_ALL
@@ -158,10 +160,24 @@ def build_inventory_page(
     product_ids = [p.id for p in all_products]
     sale_out_map, total_out_map = _outbound_stats(db, warehouse_id, product_ids)
 
+    balance_map: dict[int, Decimal] | None = None
+    if get_balance_fn is _default_get_balance:
+        from modules.inventory.service import (
+            _movement_sums_for_warehouse,
+            resolve_warehouse_id,
+        )
+
+        balance_map = _movement_sums_for_warehouse(
+            db, resolve_warehouse_id(db, warehouse_id)
+        )
+
     inventory_total = Decimal("0")
     candidates: list[InventoryPageRow] = []
     for p in all_products:
-        bal = get_balance_fn(db, p.id, warehouse_id)
+        if balance_map is not None:
+            bal = balance_map.get(p.id, Decimal("0"))
+        else:
+            bal = get_balance_fn(db, p.id, warehouse_id)
         unit_cost = avg_costs.get(p.id)
         line_val = (
             (bal * unit_cost).quantize(Decimal("0.001"))

@@ -42,6 +42,7 @@ from modules.hotel.models import HotelRoom, RoomCharge
 from modules.hotel.pricing import (
     accommodation_segment_for_room,
     accommodation_total,
+    nightly_rate_for_date,
     nightly_rate_for_stay,
     room_can_be_priced,
 )
@@ -72,6 +73,16 @@ PREPAYMENT_PERCENT_CHOICES = (0, 50, 80, 90, 95, 100)
 PREPAYMENT_SETTING_KEY = "hotel_booking_prepayment_percent"
 PREPAYMENT_MODE_KEY = "hotel_booking_prepayment_mode"
 PREPAYMENT_SHORTFALL_FIXED_KEY = "hotel_booking_prepayment_shortfall_fixed"
+# سياسة الدفع عند التسكين (منفصلة عن عربون الحجز)
+CHECKIN_PAYMENT_POLICY_KEY = "hotel_checkin_payment_policy"
+CHECKIN_PAYMENT_ALLOW_UNPAID = "allow_unpaid"
+CHECKIN_PAYMENT_FOLLOW_PREPAY = "follow_prepay"
+CHECKIN_PAYMENT_REQUIRE_FULL = "require_full"
+CHECKIN_PAYMENT_POLICY_CHOICES = (
+    (CHECKIN_PAYMENT_ALLOW_UNPAID, "السماح بالتسكين بدون دفع (بون مقابل)"),
+    (CHECKIN_PAYMENT_FOLLOW_PREPAY, "نفس سياسة العربون عند الحجز"),
+    (CHECKIN_PAYMENT_REQUIRE_FULL, "التسكين فقط بعد دفع كامل قيمة الإقامة"),
+)
 
 
 def get_booking_prepayment_mode(db: Session) -> str:
@@ -236,6 +247,61 @@ def assert_booking_prepayment_met(db: Session, booking: HotelBooking) -> None:
     paid = booking_paid_amount(booking)
     if paid + Decimal("0.001") < required:
         raise BookingError(prepayment_requirement_message(db, due=due, required=required))
+
+
+def parse_checkin_payment_policy(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    allowed = {
+        CHECKIN_PAYMENT_ALLOW_UNPAID,
+        CHECKIN_PAYMENT_FOLLOW_PREPAY,
+        CHECKIN_PAYMENT_REQUIRE_FULL,
+    }
+    if val in allowed:
+        return val
+    return CHECKIN_PAYMENT_FOLLOW_PREPAY
+
+
+def get_checkin_payment_policy(db: Session) -> str:
+    from modules.settings.service import get_setting
+
+    return parse_checkin_payment_policy(
+        get_setting(db, CHECKIN_PAYMENT_POLICY_KEY, CHECKIN_PAYMENT_FOLLOW_PREPAY)
+    )
+
+
+def checkin_payment_policy_choices() -> list[tuple[str, str]]:
+    return list(CHECKIN_PAYMENT_POLICY_CHOICES)
+
+
+def checkin_payment_policy_label(db: Session) -> str:
+    policy = get_checkin_payment_policy(db)
+    for code, label in CHECKIN_PAYMENT_POLICY_CHOICES:
+        if code == policy:
+            return label
+    return "نفس سياسة العربون عند الحجز"
+
+
+def assert_checkin_payment_met(db: Session, booking: HotelBooking) -> None:
+    """بوابة الدفع عند التسكين حسب إعداد الأدمن (منفصلة عن تأكيد الحجز)."""
+    if _booking_is_company_account(booking) and not _booking_payer_is_guest(booking):
+        return
+    policy = get_checkin_payment_policy(db)
+    if policy == CHECKIN_PAYMENT_ALLOW_UNPAID:
+        return
+    due = booking_amount_due_for_booking(booking)
+    paid = booking_paid_amount(booking)
+    if policy == CHECKIN_PAYMENT_REQUIRE_FULL:
+        if due <= 0:
+            return
+        if paid + Decimal("0.001") < due:
+            raise BookingError(
+                f"لا يمكن التسكين قبل دفع كامل قيمة الإقامة "
+                f"({due} د.ل). المدفوع حالياً: {paid} د.ل. "
+                f"سجّل الباقي ثم أعد التسكين، أو غيّر السياسة من إعدادات الحجز."
+            )
+        return
+    # follow_prepay — نفس عربون الحجز
+    assert_booking_prepayment_met(db, booking)
 
 
 def booking_amount_due(
@@ -550,15 +616,28 @@ def apply_wallet_to_cover_booking_dues(
     from modules.hotel.folio import folio_party_wallet_due
 
     ids: list[int] = []
+    alias_ids: set[int] = set()
     if booking_ids:
         ids = [int(i) for i in booking_ids]
     elif customer_id:
         from modules.customers.account_balance import _customer_booking_match_clauses
+        from modules.customers.service import (
+            active_same_name_company_ids,
+            is_company_customer,
+        )
         from sqlalchemy import or_
 
         cust = db.get(Customer, int(customer_id))
         if cust is None:
             return Decimal("0")
+        match_clauses = list(_customer_booking_match_clauses(cust))
+        if is_company_customer(cust):
+            alias_ids = set(active_same_name_company_ids(db, cust))
+            for sid in alias_ids:
+                if sid == int(cust.id):
+                    continue
+                match_clauses.append(HotelBooking.customer_id == sid)
+                match_clauses.append(HotelBooking.company_customer_id == sid)
         rows = db.scalars(
             select(HotelBooking.id)
             .where(
@@ -571,7 +650,7 @@ def apply_wallet_to_cover_booking_dues(
                         BookingStatus.CHECKED_OUT,
                     ]
                 ),
-                or_(*_customer_booking_match_clauses(cust)),
+                or_(*match_clauses),
             )
             .order_by(HotelBooking.id.asc())
         ).all()
@@ -580,6 +659,15 @@ def apply_wallet_to_cover_booking_dues(
         return Decimal("0")
 
     only_cid = int(customer_id) if customer_id else None
+    if only_cid and not alias_ids:
+        from modules.customers.service import (
+            active_same_name_company_ids,
+            is_company_customer,
+        )
+
+        only_cust = db.get(Customer, only_cid)
+        if only_cust is not None and is_company_customer(only_cust):
+            alias_ids = set(active_same_name_company_ids(db, only_cust))
     total_applied = Decimal("0")
 
     def _cover_party(
@@ -625,20 +713,32 @@ def apply_wallet_to_cover_booking_dues(
         company_cid = int(getattr(booking, "company_customer_id", None) or 0) or None
         guest_cid = int(getattr(booking, "customer_id", None) or 0) or None
 
-        # تغطية حساب الشركة من محفظة الشركة
-        if company_cid and (only_cid is None or only_cid == company_cid):
+        # تغطية حساب الشركة من محفظة الشركة، أو من حساب مكرر بنفس الاسم
+        company_wallet_cid = None
+        if company_cid:
+            if only_cid is None or only_cid == company_cid:
+                company_wallet_cid = company_cid
+            elif only_cid in alias_ids and company_cid in alias_ids:
+                company_wallet_cid = only_cid
+        if company_wallet_cid:
             total_applied += _cover_party(
-                booking, wallet_cid=company_cid, party="COMPANY"
+                booking, wallet_cid=company_wallet_cid, party="COMPANY"
             )
 
         # تغطية حساب النزيل من محفظة النزيل (إن اختلف عن الشركة)
-        if guest_cid and (only_cid is None or only_cid == guest_cid):
+        guest_wallet_cid = None
+        if guest_cid:
+            if only_cid is None or only_cid == guest_cid:
+                guest_wallet_cid = guest_cid
+            elif only_cid in alias_ids and guest_cid in alias_ids:
+                guest_wallet_cid = only_cid
+        if guest_wallet_cid:
             if company_cid and guest_cid == company_cid:
                 # نفس المعرّف = شركة فقط — غُطّي أعلاه
                 pass
             else:
                 total_applied += _cover_party(
-                    booking, wallet_cid=guest_cid, party="GUEST"
+                    booking, wallet_cid=guest_wallet_cid, party="GUEST"
                 )
 
     return total_applied.quantize(Decimal("0.001"))
@@ -662,6 +762,9 @@ def auto_cover_booking_wallets(
 
     applied = Decimal("0")
     covered_cids: set[int] = set()
+    from modules.customers.models import Customer
+    from modules.customers.service import active_same_name_company_ids
+
     for cid in (company_cid, guest_cid):
         if not cid or cid in covered_cids:
             continue
@@ -671,6 +774,18 @@ def auto_cover_booking_wallets(
             customer_id=int(cid),
             user_id=user_id,
         )
+        party = db.get(Customer, int(cid))
+        if party is None:
+            continue
+        for sibling_id in active_same_name_company_ids(db, party):
+            if sibling_id in covered_cids:
+                continue
+            covered_cids.add(sibling_id)
+            applied += apply_wallet_to_cover_booking_dues(
+                db,
+                customer_id=int(sibling_id),
+                user_id=user_id,
+            )
 
     # حجز بلا ربط عميل/شركة: غطِّ هذا الحجز فقط إن وُجدت محفظة عبر مسار آخر
     if not covered_cids:
@@ -1855,13 +1970,14 @@ def adjust_stay_dates(
     charge_hold_fee: bool = False,
     user_id: int | None = None,
 ) -> HotelBooking:
-    """إعادة جدولة موعد الحجز قبل التسكين (تأجيل/تقديم الوصول والمغادرة).
+    """إعادة جدولة موعد الحجز قبل التسكين، أو تصحيح التواريخ بعد تسكين بتاريخ خاطئ.
 
     حالات الاستخدام:
     - الزبون حجز لغدٍ ثم طلب يوماً لاحقاً
     - وصول اليوم بدل الموعد القديم
     - إقامة يومية قصيرة بساعات (نفس اليوم) لتمكين إعادة تأجير الشقة لاحقاً
     - تأجيل بعد عدم حضور مع احتساب رسوم المدة المحجوزة (charge_hold_fee)
+    - نزيل مسكّن بتاريخ قديم بالخطأ: تصحيح الوصول والمغادرة مع إعادة التسعير
     """
     from modules.hotel.availability import normalize_stay_hhmm, stay_interval
 
@@ -1877,16 +1993,13 @@ def adjust_stay_dates(
         BookingStatus.LATE_CANCELLATION,
     ):
         raise BookingError("لا يمكن تعديل تواريخ هذا الحجز.")
-    if booking.booking_status == BookingStatus.CHECKED_IN:
-        raise BookingError(
-            "النزيل مسكّن — للتمديد استخدم «تمديد الإقامة»، "
-            "وللمغادرة المبكرة استخدم «تغير موعد المغادرة» أو تسجيل المغادرة."
-        )
+    checked_in = booking.booking_status == BookingStatus.CHECKED_IN
     if booking.booking_status not in (
         BookingStatus.PENDING,
         BookingStatus.CONFIRMED,
+        BookingStatus.CHECKED_IN,
     ):
-        raise BookingError("تعديل الموعد متاح قبل التسكين فقط.")
+        raise BookingError("لا يمكن تعديل تواريخ هذا الحجز.")
 
     if (
         new_check_in is None
@@ -1903,6 +2016,18 @@ def adjust_stay_dates(
             "تاريخ المغادرة لا يمكن أن يكون قبل الوصول. "
             "للإقامة اليومية اجعلهما في نفس اليوم."
         )
+
+    if checked_in:
+        from app.datetime_local import now_local
+
+        today = now_local().date()
+        if co < today:
+            raise BookingError(
+                "النزيل ما زال مقيماً — لا يمكن جعل المغادرة قبل اليوم. "
+                "سجّل المغادرة إن غادر فعلاً."
+            )
+        # رسوم المدة المحجوزة تخص عدم الحضور قبل التسكين فقط
+        charge_hold_fee = False
 
     if new_check_in_time is None:
         cin_t = normalize_stay_hhmm(getattr(booking, "check_in_time", None))
@@ -1984,11 +2109,18 @@ def adjust_stay_dates(
     if getattr(booking, "planned_check_in", None) is not None:
         booking.planned_check_in = ci
     _apply_stay_pricing(db, booking)
+    from modules.hotel.stay_rate_slices import rewrite_slices_to_priced_calendar
+
+    rewrite_slices_to_priced_calendar(booking)
 
     def _fmt(d: date, t: str | None) -> str:
         return f"{d} {t}" if t else str(d)
 
-    reason = "تغيير موعد الحجز قبل التسكين"
+    reason = (
+        "تصحيح تواريخ الإقامة بعد التسكين"
+        if checked_in
+        else "تغيير موعد الحجز قبل التسكين"
+    )
     if hold_charge > Decimal("0.0005"):
         reason = f"{reason} · مع {hold_label}"
         add_booking_service(
@@ -2088,46 +2220,129 @@ def recompute_accommodation_through(
     return total.quantize(Decimal("0.001"))
 
 
+_Q = Decimal("0.001")
+
+
+def _stay_night_dates(booking: HotelBooking) -> list[date]:
+    """ليالي الإقامة حسب التواريخ، دون إضافة ليلة عند النقل."""
+    start = getattr(booking, "first_chargeable_night", None) or booking.check_in
+    end = booking.check_out
+    if start is None:
+        return []
+    if end is None or end <= start:
+        return [start]
+    nights: list[date] = []
+    cursor = start
+    while cursor < end:
+        nights.append(cursor)
+        cursor += timedelta(days=1)
+    return nights
+
+
+def _room_manual_nightly(room: HotelRoom | None) -> Decimal | None:
+    if room is None or room.nightly_price is None:
+        return None
+    rate = Decimal(str(room.nightly_price)).quantize(_Q)
+    return rate if rate > 0 else None
+
+
+def _room_night_rate(
+    db: Session,
+    *,
+    room: HotelRoom | None,
+    room_type_id: int | None,
+    night: date,
+) -> Decimal:
+    rt_id = (room.room_type_id if room is not None and room.room_type_id else None) or room_type_id
+    manual = _room_manual_nightly(room)
+    if rt_id:
+        return nightly_rate_for_date(
+            db,
+            room_type_id=int(rt_id),
+            night=night,
+            room_nightly=manual,
+        ).quantize(_Q)
+    return (manual or Decimal("0")).quantize(_Q)
+
+
+def _rooms_same_stay_price(
+    db: Session,
+    *,
+    old_room: HotelRoom | None,
+    new_room: HotelRoom,
+    old_rt: int | None,
+    new_rt: int | None,
+    nights: list[date],
+) -> bool:
+    if old_room is None or not nights:
+        return False
+    for night in nights:
+        old_rate = _room_night_rate(db, room=old_room, room_type_id=old_rt, night=night)
+        new_rate = _room_night_rate(db, room=new_room, room_type_id=new_rt, night=night)
+        if old_rate != new_rate:
+            return False
+    return True
+
+
+def _booked_night_rates(booking: HotelBooking, night_count: int) -> list[Decimal]:
+    from modules.hotel.stay_rate_slices import ensure_uniform_slice, expand_slices_to_night_rates
+
+    parts = ensure_uniform_slice(booking)
+    rates = [
+        Decimal(str(rate)).quantize(_Q)
+        for rate in expand_slices_to_night_rates(parts, night_count)
+    ]
+    if any(rate > 0 for rate in rates):
+        return rates
+    fallback = Decimal(str(booking.nightly_rate or 0)).quantize(_Q)
+    return [fallback] * max(0, int(night_count))
+
+
 def _room_change_pricing(
     db: Session,
     booking: HotelBooking,
     *,
     new_room: HotelRoom,
     transfer_date: date | None = None,
-) -> tuple[Decimal, Decimal, Decimal]:
-    """(إجمالي الإقامة الجديد، فرق السعر، متوسط السعر الليلي)."""
-    old_total = Decimal(str(booking.accommodation_total or 0))
+) -> tuple[Decimal, Decimal, Decimal, bool, list[Decimal] | None]:
+    """(إجمالي الإقامة، فرق السعر، سعر الليلة المعروض، تثبيت السعر، شرائح الليالي)."""
+    old_total = Decimal(str(booking.accommodation_total or 0)).quantize(_Q)
+    old_rate = Decimal(str(booking.nightly_rate or 0)).quantize(_Q)
     old_rt = booking.room_type_id
     new_rt = new_room.room_type_id or old_rt
     old_room = db.get(HotelRoom, booking.room_id) if booking.room_id else None
+    nights = _stay_night_dates(booking)
+
+    if _rooms_same_stay_price(
+        db,
+        old_room=old_room,
+        new_room=new_room,
+        old_rt=old_rt,
+        new_rt=new_rt,
+        nights=nights,
+    ):
+        return old_total, Decimal("0.000"), old_rate, True, None
 
     if booking.booking_status == BookingStatus.CHECKED_IN:
         eff = transfer_date or date.today()
         eff = max(booking.check_in, min(eff, booking.check_out))
-        consumed = accommodation_segment_for_room(
-            db, room=old_room, room_type_id=old_rt, seg_in=booking.check_in, seg_out=eff
-        )
-        remaining = accommodation_segment_for_room(
-            db,
-            room=new_room,
-            room_type_id=new_rt,
-            seg_in=eff,
-            seg_out=booking.check_out,
-        )
-        new_total = (consumed + remaining).quantize(Decimal("0.001"))
+        booked = _booked_night_rates(booking, len(nights))
+        night_rates = [
+            booked[idx] if night < eff else _room_night_rate(
+                db, room=new_room, room_type_id=new_rt, night=night
+            )
+            for idx, night in enumerate(nights)
+        ]
     else:
-        new_total = accommodation_segment_for_room(
-            db,
-            room=new_room,
-            room_type_id=new_rt,
-            seg_in=booking.check_in,
-            seg_out=booking.check_out,
-        )
+        night_rates = [
+            _room_night_rate(db, room=new_room, room_type_id=new_rt, night=night)
+            for night in nights
+        ]
 
-    delta = (new_total - old_total).quantize(Decimal("0.001"))
-    nights = max(1, booking.nights)
-    avg_rate = (new_total / Decimal(nights)).quantize(Decimal("0.001"))
-    return new_total, delta, avg_rate
+    new_total = sum(night_rates, Decimal("0")).quantize(_Q)
+    delta = (new_total - old_total).quantize(_Q)
+    display_rate = night_rates[-1] if night_rates else old_rate
+    return new_total, delta, display_rate, False, night_rates
 
 
 def _migrate_unsettled_room_charges(
@@ -2532,6 +2747,17 @@ def create_booking(
             emit_hotel_booking_created(db, booking)
         except Exception:  # noqa: BLE001
             pass
+    if not is_quotation:
+        try:
+            from modules.hotel.sibling_folio import rebalance_party_open_folios
+
+            rebalance_party_open_folios(db, booking, user_id=user_id)
+        except Exception:  # noqa: BLE001
+            import logging
+
+            logging.getLogger("hotel.booking").exception(
+                "sibling folio rebalance failed booking=%s", getattr(booking, "id", None)
+            )
     return booking
 
 
@@ -2658,7 +2884,15 @@ def convert_quotation_to_booking(
     require_payment: bool = True,
     payment_amount: Decimal | None = None,
     payment_method_id: int | None = None,
-) -> HotelBooking:
+    check_in: date | None = None,
+    check_out: date | None = None,
+    check_in_time: str | None = None,
+    check_out_time: str | None = None,
+) -> tuple[HotelBooking, list[HotelBooking]]:
+    """يحوّل العرض إلى حجز. إن وُجدت عدة شقق في ملاحظات العرض يُنشأ حجز لكل شقة.
+
+    يُرجع (الحجز الأساسي, الحجوزات الشقيقة الإضافية).
+    """
     booking = db.get(HotelBooking, booking_id)
     if booking is None:
         raise BookingError("السجل غير موجود.")
@@ -2673,7 +2907,88 @@ def convert_quotation_to_booking(
     if booking.quotation_valid_until and booking.quotation_valid_until < date.today():
         raise BookingError("انتهت صلاحية عرض السعر — أنشئ عرضاً جديداً.")
 
-    if booking.room_id:
+    from modules.hotel.availability import normalize_stay_hhmm, stay_interval
+    from modules.hotel.quotation_rooms import (
+        allocate_rooms_for_offer_lines,
+        offer_room_units_needed,
+        parse_quotation_offer_lines,
+        quotation_group_tag,
+    )
+
+    new_ci = check_in if check_in is not None else booking.check_in
+    new_co = check_out if check_out is not None else booking.check_out
+    if new_co < new_ci:
+        raise BookingError(
+            "تاريخ المغادرة لا يمكن أن يكون قبل الوصول. "
+            "للإقامة اليومية اجعلهما في نفس اليوم."
+        )
+    if check_in_time is None:
+        new_cin_t = normalize_stay_hhmm(getattr(booking, "check_in_time", None))
+    else:
+        new_cin_t = normalize_stay_hhmm(check_in_time)
+    if check_out_time is None:
+        new_cout_t = normalize_stay_hhmm(getattr(booking, "check_out_time", None))
+    else:
+        new_cout_t = normalize_stay_hhmm(check_out_time)
+    if (new_cin_t or new_cout_t) and not (new_cin_t and new_cout_t):
+        raise BookingError("حدّد ساعة الوصول وساعة المغادرة معاً، أو اتركهما فارغتين.")
+    if new_cin_t and new_cout_t:
+        start_dt, end_dt = stay_interval(new_ci, new_co, new_cin_t, new_cout_t)
+        if end_dt <= start_dt:
+            raise BookingError(
+                "وقت المغادرة يجب أن يكون بعد وقت الوصول "
+                "(مثال: وصول 14:00 ومغادرة 12:00 في اليوم التالي)."
+            )
+
+    dates_changed = (
+        new_ci != booking.check_in
+        or new_co != booking.check_out
+        or new_cin_t != normalize_stay_hhmm(getattr(booking, "check_in_time", None))
+        or new_cout_t != normalize_stay_hhmm(getattr(booking, "check_out_time", None))
+    )
+    offer_lines = parse_quotation_offer_lines(booking)
+    multi_units = offer_room_units_needed(offer_lines) > 1
+    if dates_changed:
+        booking.check_in = new_ci
+        booking.check_out = new_co
+        booking.check_in_time = new_cin_t
+        booking.check_out_time = new_cout_t
+        booking.scheduled_check_out = new_co
+        booking.first_chargeable_night = new_ci
+        if getattr(booking, "planned_check_in", None) is not None:
+            booking.planned_check_in = new_ci
+        # لا تُعد تسعير شقة واحدة هنا إن كان العرض متعدد الشقق — يُسعَّر بعد التخصيص
+        if not multi_units:
+            _apply_stay_pricing(db, booking)
+        log_audit(
+            db,
+            entity_type="booking",
+            entity_id=booking.id,
+            action="convert_set_dates",
+            field_name="stay_dates",
+            new_value=f"{new_ci} {new_cin_t or ''}→{new_co} {new_cout_t or ''}".strip(),
+            user_id=user_id,
+            reason="تواريخ عند تحويل العرض إلى حجز",
+        )
+        db.flush()
+
+    siblings: list[HotelBooking] = []
+    allocated: list[dict] = []
+    if offer_lines:
+        try:
+            allocated = allocate_rooms_for_offer_lines(
+                db,
+                offer_lines,
+                check_in=booking.check_in,
+                check_out=booking.check_out,
+                check_in_time=getattr(booking, "check_in_time", None),
+                check_out_time=getattr(booking, "check_out_time", None),
+                preferred_first_room_id=booking.room_id,
+                exclude_booking_ids={int(booking.id)},
+            )
+        except ValueError as exc:
+            raise BookingError(str(exc)) from exc
+    elif booking.room_id:
         room = db.get(HotelRoom, booking.room_id)
         if room is None or not room.is_active:
             raise BookingError("الشقة المحددة غير متاحة.")
@@ -2689,6 +3004,13 @@ def convert_quotation_to_booking(
             check_out_time=getattr(booking, "check_out_time", None),
         ):
             raise BookingError("الشقة لم تعد متاحة في هذه الفترة — اختر شقة أخرى أو عدّل التواريخ.")
+        allocated = [
+            {
+                "room": room,
+                "rate": Decimal(str(booking.nightly_rate or 0)),
+                "label": room.number or "",
+            }
+        ]
     elif not available_rooms_for_type(
         db,
         room_type_id=booking.room_type_id or 0,
@@ -2700,6 +3022,28 @@ def convert_quotation_to_booking(
     ):
         raise BookingError("لا توجد شقق متاحة من هذا النوع في التواريخ المحددة.")
 
+    if allocated:
+        first = allocated[0]
+        first_room: HotelRoom = first["room"]
+        booking.room_id = int(first_room.id)
+        booking.room_type_id = int(first_room.room_type_id or booking.room_type_id or 0)
+        nights = max(1, int(booking.nights or 1))
+        unit_rate = Decimal(str(first.get("rate") or 0)).quantize(Decimal("0.001"))
+        if unit_rate <= 0:
+            _apply_stay_pricing(db, booking)
+        else:
+            booking.nightly_rate = unit_rate
+            booking.accommodation_total = (unit_rate * Decimal(nights)).quantize(
+                Decimal("0.001")
+            )
+            _recalc_payment_status(db, booking)
+
+    group_tag = quotation_group_tag(booking.reference)
+    if len(allocated) > 1:
+        note = (booking.internal_notes or "").strip()
+        if group_tag not in note:
+            booking.internal_notes = (note + "\n" + group_tag).strip() if note else group_tag
+
     booking.record_kind = RecordKind.BOOKING
     booking.quotation_status = QuotationStatus.CONVERTED
     log_audit(
@@ -2708,11 +3052,73 @@ def convert_quotation_to_booking(
         entity_id=booking.id,
         action="convert_quotation",
         user_id=user_id,
+        reason=(
+            f"تحويل عرض — {len(allocated)} شقة"
+            if len(allocated) > 1
+            else None
+        ),
     )
     db.flush()
 
+    # حجوزات شقيقة لباقي شقق العرض (بعد تحويل الأساسي ليُستثنى من التعارض)
+    for item in allocated[1:]:
+        room = item["room"]
+        unit_rate = Decimal(str(item.get("rate") or 0)).quantize(Decimal("0.001"))
+        sibling = create_booking(
+            db,
+            guest_name=booking.guest_name,
+            guest_phone=booking.guest_phone,
+            guest_email=booking.guest_email,
+            guest_type=booking.guest_type,
+            record_kind=RecordKind.BOOKING,
+            company_name=booking.company_name,
+            company_tax_id=booking.company_tax_id,
+            company_address=booking.company_address,
+            company_contact_name=booking.company_contact_name,
+            company_contact_phone=booking.company_contact_phone,
+            company_contact_email=booking.company_contact_email,
+            check_in=booking.check_in,
+            check_out=booking.check_out,
+            check_in_time=getattr(booking, "check_in_time", None),
+            check_out_time=getattr(booking, "check_out_time", None),
+            room_type_id=int(room.room_type_id or booking.room_type_id or 0),
+            room_id=int(room.id),
+            adults=int(booking.adults or 1),
+            children=int(booking.children or 0),
+            nightly_rate=unit_rate if unit_rate > 0 else None,
+            discount_amount=Decimal("0"),
+            internal_notes=group_tag + f" ← من {booking.reference}",
+            user_id=user_id,
+            auto_confirm=False,
+            customer_id=booking.customer_id,
+            company_customer_id=booking.company_customer_id,
+            company_agreement_id=booking.company_agreement_id,
+            booking_payer=booking.booking_payer,
+            stay_payer=booking.stay_payer,
+            extras_payer=booking.extras_payer,
+            notify_to=booking.notify_to,
+            staying_guests=[],
+            notify_created=False,
+            company_covered_codes=getattr(booking, "company_covered_codes", None),
+        )
+        sibling.quotation_status = QuotationStatus.CONVERTED
+        sibling.quotation_notes = (
+            f"من عرض {booking.reference} — {item.get('label') or room.number}"
+        )
+        db.flush()
+        siblings.append(sibling)
+
     had_payment = False
     if require_payment:
+        # الدفع يُحتسب على إجمالي العرض (أساسي + شقيقات) عبر nightly_rate المخزَّن سابقاً
+        # أو مجموع الإقامات بعد التخصيص
+        due_rate = Decimal(str(booking.nightly_rate or 0))
+        if siblings:
+            due_total = Decimal(str(booking.accommodation_total or 0))
+            for sib in siblings:
+                due_total += Decimal(str(sib.accommodation_total or 0))
+            nights = max(1, int(booking.nights or 1))
+            due_rate = (due_total / Decimal(nights)).quantize(Decimal("0.001"))
         validate_booking_prepayment(
             db,
             amount=payment_amount or 0,
@@ -2721,7 +3127,9 @@ def convert_quotation_to_booking(
             check_in=booking.check_in,
             check_out=booking.check_out,
             discount_amount=booking.discount_amount,
-            nightly_rate=booking.nightly_rate,
+            nightly_rate=due_rate,
+            check_in_time=getattr(booking, "check_in_time", None),
+            check_out_time=getattr(booking, "check_out_time", None),
         )
         amt = Decimal(str(payment_amount or 0)).quantize(Decimal("0.001"))
         if amt > 0:
@@ -2737,11 +3145,15 @@ def convert_quotation_to_booking(
             had_payment = True
 
     if auto_confirm:
-        # إن وُجدت رسالة سداد فلا نكرر برسالة تأكيد في نفس العملية
         confirm_booking(db, booking.id, user_id=user_id, notify=not had_payment)
         db.refresh(booking)
+        for sib in siblings:
+            try:
+                confirm_booking(db, sib.id, user_id=user_id, notify=False)
+            except BookingError:
+                # شقيق بلا دفع مسبق — يبقى معلّقاً إن فشلت سياسة الدفع
+                pass
 
-    # رسالة واحدة: سداد أو تأكيد أو إنشاء — لا الثلاثة معاً
     if not had_payment and booking.booking_status != BookingStatus.CONFIRMED:
         try:
             from modules.notifications.hotel_hooks import emit_hotel_booking_created
@@ -2750,7 +3162,151 @@ def convert_quotation_to_booking(
         except Exception:  # noqa: BLE001
             pass
     db.flush()
-    return booking
+    return booking, siblings
+
+
+def expand_converted_quotation_rooms(
+    db: Session,
+    booking_id: int,
+    *,
+    user_id: int | None = None,
+) -> list[HotelBooking]:
+    """لحجز حُوّل من عرض وبقيت شقق العرض غير منشأة — يُنشئ الحجوزات الناقصة."""
+    from modules.hotel.quotation_rooms import (
+        allocate_rooms_for_offer_lines,
+        normalize_offer_lines_for_allocation,
+        offer_room_units_needed,
+        parse_quotation_offer_lines,
+        quotation_group_tag,
+    )
+
+    booking = db.get(HotelBooking, booking_id)
+    if booking is None:
+        raise BookingError("الحجز غير موجود.")
+    if booking.record_kind == RecordKind.QUOTATION:
+        raise BookingError("حوّل العرض إلى حجز أولاً.")
+    if booking.quotation_status != QuotationStatus.CONVERTED:
+        raise BookingError("هذا الحجز ليس ناتجاً عن تحويل عرض سعر.")
+    lines = normalize_offer_lines_for_allocation(parse_quotation_offer_lines(booking))
+    if not lines:
+        raise BookingError("لا توجد أسطر شقق في ملاحظات العرض.")
+    needed = offer_room_units_needed(lines)
+    if needed <= 1:
+        raise BookingError("العرض لشقة واحدة فقط — لا يوجد ما يُوسَّع.")
+
+    group_tag = quotation_group_tag(booking.reference)
+    existing = list(
+        db.scalars(
+            select(HotelBooking).where(
+                HotelBooking.record_kind == RecordKind.BOOKING,
+                HotelBooking.booking_status.notin_(
+                    (
+                        BookingStatus.CANCELLED,
+                        BookingStatus.NO_SHOW,
+                        BookingStatus.LATE_CANCELLATION,
+                    )
+                ),
+                or_(
+                    HotelBooking.id == int(booking.id),
+                    HotelBooking.internal_notes.contains(group_tag),
+                    HotelBooking.quotation_notes.contains(f"من عرض {booking.reference}"),
+                ),
+            )
+        ).all()
+    )
+    already_rooms = {
+        int(b.room_id) for b in existing if getattr(b, "room_id", None)
+    }
+    if len(already_rooms) >= needed:
+        raise BookingError("كل شقق العرض مُنشأة بالفعل.")
+
+    try:
+        allocated = allocate_rooms_for_offer_lines(
+            db,
+            lines,
+            check_in=booking.check_in,
+            check_out=booking.check_out,
+            check_in_time=getattr(booking, "check_in_time", None),
+            check_out_time=getattr(booking, "check_out_time", None),
+            preferred_first_room_id=booking.room_id,
+            exclude_booking_ids={int(b.id) for b in existing},
+            already_assigned_room_ids=already_rooms,
+        )
+    except ValueError as exc:
+        raise BookingError(str(exc)) from exc
+
+    # تجاهل الشقق الموجودة؛ أنشئ الباقي فقط
+    to_create = [a for a in allocated if int(a["room"].id) not in already_rooms]
+    if not to_create:
+        raise BookingError("لا توجد شقق إضافية متاحة للإنشاء من العرض.")
+
+    if group_tag not in (booking.internal_notes or ""):
+        note = (booking.internal_notes or "").strip()
+        booking.internal_notes = (note + "\n" + group_tag).strip() if note else group_tag
+
+    created: list[HotelBooking] = []
+    for item in to_create:
+        room = item["room"]
+        unit_rate = Decimal(str(item.get("rate") or 0)).quantize(Decimal("0.001"))
+        sibling = create_booking(
+            db,
+            guest_name=booking.guest_name,
+            guest_phone=booking.guest_phone,
+            guest_email=booking.guest_email,
+            guest_type=booking.guest_type,
+            record_kind=RecordKind.BOOKING,
+            company_name=booking.company_name,
+            company_tax_id=booking.company_tax_id,
+            company_address=booking.company_address,
+            company_contact_name=booking.company_contact_name,
+            company_contact_phone=booking.company_contact_phone,
+            company_contact_email=booking.company_contact_email,
+            check_in=booking.check_in,
+            check_out=booking.check_out,
+            check_in_time=getattr(booking, "check_in_time", None),
+            check_out_time=getattr(booking, "check_out_time", None),
+            room_type_id=int(room.room_type_id or booking.room_type_id or 0),
+            room_id=int(room.id),
+            adults=int(booking.adults or 1),
+            children=int(booking.children or 0),
+            nightly_rate=unit_rate if unit_rate > 0 else None,
+            discount_amount=Decimal("0"),
+            internal_notes=group_tag + f" ← من {booking.reference}",
+            user_id=user_id,
+            auto_confirm=False,
+            customer_id=booking.customer_id,
+            company_customer_id=booking.company_customer_id,
+            company_agreement_id=booking.company_agreement_id,
+            booking_payer=booking.booking_payer,
+            stay_payer=booking.stay_payer,
+            extras_payer=booking.extras_payer,
+            notify_to=booking.notify_to,
+            staying_guests=[],
+            notify_created=False,
+            company_covered_codes=getattr(booking, "company_covered_codes", None),
+        )
+        sibling.quotation_status = QuotationStatus.CONVERTED
+        sibling.quotation_notes = (
+            f"من عرض {booking.reference} — {item.get('label') or room.number}"
+        )
+        db.flush()
+        if booking.booking_status == BookingStatus.CONFIRMED:
+            try:
+                confirm_booking(db, sibling.id, user_id=user_id, notify=False)
+            except BookingError:
+                pass
+        created.append(sibling)
+
+    log_audit(
+        db,
+        entity_type="booking",
+        entity_id=booking.id,
+        action="expand_quotation_rooms",
+        user_id=user_id,
+        reason=f"إنشاء {len(created)} حجز إضافي من شقق العرض",
+    )
+    db.flush()
+    return created
 
 
 def check_in_booking(
@@ -2775,7 +3331,7 @@ def check_in_booking(
         raise BookingError("الحجز غير موجود.")
     if booking.record_kind == RecordKind.QUOTATION:
         raise BookingError("عرض السعر ليس حجزاً فعلياً — حوّله أولاً.")
-    assert_booking_prepayment_met(db, booking)
+    assert_checkin_payment_met(db, booking)
     if booking.booking_status == BookingStatus.CANCELLED:
         raise BookingError("لا يمكن Check-in لحجز ملغى.")
     if booking.booking_status not in (BookingStatus.CONFIRMED, BookingStatus.PENDING):
@@ -3193,104 +3749,156 @@ def check_out_booking(
         # يُسمح بمغادرة نفس يوم الوصول (بعد ساعات قليلة مثلاً)
         if actual_departure < booking.check_in:
             raise BookingError("تاريخ المغادرة الفعلي لا يمكن أن يكون قبل تاريخ الوصول.")
-        old_out = booking.check_out
-        old_acc = Decimal(str(booking.accommodation_total or 0)).quantize(Decimal("0.001"))
-        if booking.scheduled_check_out is None:
-            booking.scheduled_check_out = old_out
-        try:
-            settlement_snapshot = preview_departure_settlement(
-                db,
-                booking,
-                actual_departure=actual_departure,
-                never_stayed=never_stayed,
-            )
-        except BookingError:
-            settlement_snapshot = None
-        # تاريخ المغادرة الفعلي يُحفظ كما هو (تحرير الشقة)،
-        # أما التسعير: نفس يوم الوصول = ليلة واحدة مستهلكة على الأقل
-        # (ما لم يُفعَّل «لم يسكن — استرداد كامل»).
-        booking.check_out = actual_departure
-        # تخفيض نسبي من الإقامة المسجّلة — لا إعادة تسعير من سعر الغرفة (يمنع رصيداً وهمياً)
-        from modules.hotel.departure_settlement import accommodation_after_early_departure
-
-        new_total = accommodation_after_early_departure(
-            booking,
-            actual_departure=actual_departure,
-            old_check_out=old_out,
-            never_stayed=never_stayed,
+        from app.datetime_local import now_local
+        from modules.hotel.departure_settlement import (
+            accommodation_after_early_departure,
+            billable_departure_date,
         )
-        booking.accommodation_total = new_total
-        if never_stayed and Decimal(str(booking.discount_amount or 0)) > Decimal("0.0005"):
-            booking.discount_amount = Decimal("0")
-        nights_left = max(0, (actual_departure - booking.check_in).days)
-        if actual_departure == booking.check_in and not never_stayed:
-            nights_left = 1
-        if never_stayed:
-            nights_left = 0
-        if (
-            nights_left > 0
-            and new_total > 0
-            and not (getattr(booking, "stay_rate_slices", None) or "").strip()
-        ):
-            booking.nightly_rate = (new_total / Decimal(nights_left)).quantize(
-                Decimal("0.001")
-            )
-        _recalc_payment_status(db, booking)
-        from modules.hotel.folio import clear_folio_cache
 
-        clear_folio_cache(db)
-        log_audit(
-            db,
-            entity_type="booking",
-            entity_id=booking.id,
-            action="early_departure",
-            field_name="check_out",
-            old_value=str(old_out),
-            new_value=str(actual_departure),
-            user_id=user_id,
-            reason=(
-                never_stayed_note
-                if never_stayed
-                else (
-                    "مغادرة بنفس يوم الوصول — تُحسب ليلة واحدة (استهلاك الشقة)"
-                    if actual_departure == booking.check_in
-                    else None
+        depart_when = now_local()
+        # بعد السماح (15:00): ليلة يوم المغادرة تُحسب — لا تُلغى بعد التمديد التلقائي
+        billable_out = (
+            actual_departure
+            if never_stayed
+            else billable_departure_date(db, actual_departure, when=depart_when)
+        )
+        if not never_stayed and billable_out >= booking.check_out:
+            try:
+                settlement_snapshot = preview_departure_settlement(
+                    db,
+                    booking,
+                    actual_departure=actual_departure,
+                    never_stayed=False,
+                    departure_at=depart_when,
                 )
-            ),
-        )
-        new_acc = Decimal(str(booking.accommodation_total or 0)).quantize(Decimal("0.001"))
-        saved_acc = (
-            settlement_snapshot.accommodation_saved
-            if settlement_snapshot is not None
-            else (old_acc - new_acc).quantize(Decimal("0.001"))
-        )
-        if saved_acc > Decimal("0.0005"):
-            cancelled_n = (
-                settlement_snapshot.cancelled_nights if settlement_snapshot else None
-            )
+            except BookingError:
+                settlement_snapshot = None
             log_audit(
                 db,
                 entity_type="booking",
                 entity_id=booking.id,
-                action="charge_reduction",
-                field_name="accommodation_total",
-                old_value=str(
-                    settlement_snapshot.accommodation_booked
-                    if settlement_snapshot is not None
-                    else old_acc
-                ),
-                new_value=str(new_acc),
+                action="departure_after_grace_night_kept",
+                field_name="check_out",
+                old_value=str(booking.check_out),
+                new_value=str(booking.check_out),
+                user_id=user_id,
                 reason=(
-                    f"لم يسكن — استرداد كامل للإقامة ({never_stayed_note})"
+                    "مغادرة بعد نهاية السماح — الليلة محتسبة ولا تُلغى "
+                    f"(فوترة حتى {billable_out})"
+                ),
+            )
+        else:
+            old_out = booking.check_out
+            old_acc = Decimal(str(booking.accommodation_total or 0)).quantize(
+                Decimal("0.001")
+            )
+            if booking.scheduled_check_out is None:
+                booking.scheduled_check_out = old_out
+            try:
+                settlement_snapshot = preview_departure_settlement(
+                    db,
+                    booking,
+                    actual_departure=actual_departure,
+                    never_stayed=never_stayed,
+                    departure_at=depart_when,
+                )
+            except BookingError:
+                settlement_snapshot = None
+            # نهاية الفوترة = billable_out (قد تكون اليوم+1 بعد السماح)
+            # never_stayed: حرّر بتاريخ المغادرة الفعلي وصفّر الإقامة
+            target_out = actual_departure if never_stayed else billable_out
+            booking.check_out = target_out
+            new_total = accommodation_after_early_departure(
+                booking,
+                actual_departure=actual_departure,
+                old_check_out=old_out,
+                never_stayed=never_stayed,
+                db=db,
+                departure_at=depart_when,
+            )
+            booking.accommodation_total = new_total
+            if never_stayed and Decimal(str(booking.discount_amount or 0)) > Decimal(
+                "0.0005"
+            ):
+                booking.discount_amount = Decimal("0")
+            nights_left = max(0, (target_out - booking.check_in).days)
+            if target_out == booking.check_in and not never_stayed:
+                nights_left = 1
+            if never_stayed:
+                nights_left = 0
+            if (
+                nights_left > 0
+                and new_total > 0
+                and not (getattr(booking, "stay_rate_slices", None) or "").strip()
+            ):
+                booking.nightly_rate = (new_total / Decimal(nights_left)).quantize(
+                    Decimal("0.001")
+                )
+            _recalc_payment_status(db, booking)
+            from modules.hotel.folio import clear_folio_cache
+
+            clear_folio_cache(db)
+            log_audit(
+                db,
+                entity_type="booking",
+                entity_id=booking.id,
+                action="early_departure",
+                field_name="check_out",
+                old_value=str(old_out),
+                new_value=str(target_out),
+                user_id=user_id,
+                reason=(
+                    never_stayed_note
                     if never_stayed
                     else (
-                        f"تخفيض ليالي ملغاة ({cancelled_n} ليلة)"
-                        if cancelled_n is not None
-                        else "تخفيض مستحقات الإقامة بعد مغادرة مبكرة"
+                        "مغادرة بنفس يوم الوصول — تُحسب ليلة واحدة (استهلاك الشقة)"
+                        if target_out == booking.check_in
+                        else (
+                            f"مغادرة بعد السماح — احتساب ليلة {actual_departure} "
+                            f"(فوترة حتى {target_out})"
+                            if target_out > actual_departure
+                            else None
+                        )
                     )
                 ),
-                user_id=user_id,
             )
+            new_acc = Decimal(str(booking.accommodation_total or 0)).quantize(
+                Decimal("0.001")
+            )
+            saved_acc = (
+                settlement_snapshot.accommodation_saved
+                if settlement_snapshot is not None
+                else (old_acc - new_acc).quantize(Decimal("0.001"))
+            )
+            if saved_acc > Decimal("0.0005"):
+                cancelled_n = (
+                    settlement_snapshot.cancelled_nights
+                    if settlement_snapshot
+                    else None
+                )
+                log_audit(
+                    db,
+                    entity_type="booking",
+                    entity_id=booking.id,
+                    action="charge_reduction",
+                    field_name="accommodation_total",
+                    old_value=str(
+                        settlement_snapshot.accommodation_booked
+                        if settlement_snapshot is not None
+                        else old_acc
+                    ),
+                    new_value=str(new_acc),
+                    reason=(
+                        f"لم يسكن — استرداد كامل للإقامة ({never_stayed_note})"
+                        if never_stayed
+                        else (
+                            f"تخفيض ليالي ملغاة ({cancelled_n} ليلة)"
+                            if cancelled_n is not None
+                            else "تخفيض مستحقات الإقامة بعد مغادرة مبكرة"
+                        )
+                    ),
+                    user_id=user_id,
+                )
     elif actual_departure and actual_departure > booking.check_out:
         # مغادرة بعد الموعد (Overstay) — لا تُرفض؛ الإقامة المسجّلة تبقى
         try:
@@ -3895,6 +4503,210 @@ def undo_check_in_booking(
     return booking
 
 
+def reactivate_no_show_as_confirmed(
+    db: Session,
+    booking_id: int,
+    *,
+    user_id: int | None = None,
+    reason: str | None = None,
+    new_check_in: date | None = None,
+    new_check_out: date | None = None,
+    new_check_in_time: str | None = None,
+    new_check_out_time: str | None = None,
+) -> HotelBooking:
+    """تصحيح: حجز تحوّل إلى «لم يحضر» بينما الوصول ما زال مستقبلياً — يعيده إلى مؤكد."""
+    from modules.hotel.availability import normalize_stay_hhmm, stay_interval
+    from modules.hotel.folio import clear_folio_cache
+
+    booking = get_booking(db, booking_id)
+    if booking is None:
+        raise BookingError("الحجز غير موجود.")
+    if booking.booking_status != BookingStatus.NO_SHOW:
+        raise BookingError("هذه العملية لحجوزات «لم يحضر» فقط.")
+
+    note = (reason or "").strip() or "تصحيح: إعادة تأكيد بعد No Show — الوصول مؤجّل"
+    ci = new_check_in if new_check_in is not None else booking.check_in
+    co = new_check_out if new_check_out is not None else booking.check_out
+    if co < ci:
+        raise BookingError("تاريخ المغادرة لا يمكن أن يكون قبل الوصول.")
+
+    if new_check_in_time is None:
+        cin_t = normalize_stay_hhmm(getattr(booking, "check_in_time", None))
+    else:
+        cin_t = normalize_stay_hhmm(new_check_in_time)
+    if new_check_out_time is None:
+        cout_t = normalize_stay_hhmm(getattr(booking, "check_out_time", None))
+    else:
+        cout_t = normalize_stay_hhmm(new_check_out_time)
+    if cin_t and cout_t:
+        start_dt, end_dt = stay_interval(ci, co, cin_t, cout_t)
+        if end_dt <= start_dt:
+            raise BookingError("وقت المغادرة يجب أن يكون بعد وقت الوصول.")
+
+    if booking.room_id and has_room_conflict(
+        db,
+        room_id=int(booking.room_id),
+        check_in=ci,
+        check_out=co,
+        exclude_booking_id=int(booking.id),
+        check_in_time=cin_t,
+        check_out_time=cout_t,
+    ):
+        raise BookingError(
+            "الشقة محجوزة لفترة أخرى — غيّر الشقة أو التواريخ قبل إعادة التأكيد."
+        )
+
+    booking.check_in = ci
+    booking.check_out = co
+    booking.check_in_time = cin_t
+    booking.check_out_time = cout_t
+    booking.scheduled_check_out = co
+    booking.first_chargeable_night = ci
+    if getattr(booking, "planned_check_in", None) is not None:
+        booking.planned_check_in = ci
+    _apply_stay_pricing(db, booking)
+
+    old = booking.booking_status
+    booking.booking_status = BookingStatus.CONFIRMED
+    booking.checked_in_at = None
+    booking.checked_in_by_id = None
+    _log_status(
+        db,
+        booking,
+        BookingStatus.CONFIRMED,
+        user_id,
+        note=note,
+        from_status=old,
+    )
+    log_audit(
+        db,
+        entity_type="booking",
+        entity_id=booking.id,
+        action="reactivate_no_show_confirmed",
+        field_name="booking_status",
+        old_value=BookingStatus.NO_SHOW.value,
+        new_value=BookingStatus.CONFIRMED.value,
+        reason=note,
+        user_id=user_id,
+    )
+    try:
+        clear_folio_cache(db)
+    except Exception:  # noqa: BLE001
+        pass
+    db.flush()
+    return booking
+
+
+def reschedule_quotation_group(
+    db: Session,
+    booking_id: int,
+    *,
+    new_check_in: date,
+    new_check_out: date,
+    new_check_in_time: str | None = None,
+    new_check_out_time: str | None = None,
+    user_id: int | None = None,
+    reason: str | None = None,
+) -> list[HotelBooking]:
+    """ضبط تواريخ الوصول/المغادرة لكل حجوزات مجموعة العرض + توحيد الحالة إلى مؤكد.
+
+    - مقيم → تراجع تسكين ثم تغيير الموعد
+    - لم يحضر → إعادة تأكيد مع الموعد الجديد
+    - معلّق → تأكيد ثم تغيير الموعد
+    - مؤكد → تغيير الموعد مباشرة
+    """
+    from modules.hotel.quotation_rooms import list_quotation_group_bookings
+
+    root = get_booking(db, booking_id)
+    if root is None:
+        raise BookingError("الحجز غير موجود.")
+    members = list_quotation_group_bookings(db, root)
+    if not members:
+        raise BookingError("لا توجد حجوزات في مجموعة العرض.")
+
+    note = (reason or "").strip() or "ضبط موعد مجموعة العرض"
+    updated: list[HotelBooking] = []
+    for member in members:
+        mid = int(member.id)
+        st = member.booking_status
+        if st == BookingStatus.CHECKED_IN:
+            undo_check_in_booking(
+                db,
+                mid,
+                user_id=user_id,
+                reason=note + " — تراجع تسكين لتعديل الموعد",
+            )
+            db.refresh(member)
+        elif st == BookingStatus.NO_SHOW:
+            reactivate_no_show_as_confirmed(
+                db,
+                mid,
+                user_id=user_id,
+                reason=note,
+                new_check_in=new_check_in,
+                new_check_out=new_check_out,
+                new_check_in_time=new_check_in_time,
+                new_check_out_time=new_check_out_time,
+            )
+            updated.append(get_booking(db, mid))
+            continue
+        elif st == BookingStatus.PENDING:
+            try:
+                confirm_booking(db, mid, user_id=user_id, notify=False)
+            except BookingError:
+                # إن فشل التأكيد (دفع) نغيّر الموعد وهو معلّق عبر مسار خاص
+                pass
+            db.refresh(member)
+        elif st in (
+            BookingStatus.CANCELLED,
+            BookingStatus.CHECKED_OUT,
+            BookingStatus.LATE_CANCELLATION,
+        ):
+            continue
+
+        # بعد التوحيد: PENDING أو CONFIRMED
+        member = get_booking(db, mid)
+        if member.booking_status not in (
+            BookingStatus.PENDING,
+            BookingStatus.CONFIRMED,
+        ):
+            continue
+        if member.booking_status == BookingStatus.PENDING:
+            # adjust_stay يدعم PENDING
+            pass
+        try:
+            out = adjust_stay_dates(
+                db,
+                mid,
+                new_check_in=new_check_in,
+                new_check_out=new_check_out,
+                new_check_in_time=new_check_in_time,
+                new_check_out_time=new_check_out_time,
+                charge_hold_fee=False,
+                user_id=user_id,
+            )
+        except BookingError as exc:
+            # إن كانت المواعيد مطابقة بعد إعادة التأكيد نتخطّى
+            if "مطابقة" in str(exc):
+                updated.append(get_booking(db, mid))
+                continue
+            raise
+        updated.append(out)
+
+    log_audit(
+        db,
+        entity_type="booking",
+        entity_id=int(root.id),
+        action="reschedule_quotation_group",
+        field_name="stay_dates",
+        new_value=f"{new_check_in}→{new_check_out} ×{len(updated)}",
+        reason=note,
+        user_id=user_id,
+    )
+    db.flush()
+    return updated
+
+
 def reclassify_no_show_as_cancelled(
     db: Session,
     booking_id: int,
@@ -4121,7 +4933,9 @@ def extend_stay(
     old_acc = Decimal(str(booking.accommodation_total or 0)).quantize(Decimal("0.001"))
     from modules.hotel.stay_rate_slices import (
         append_rate_slice,
+        billed_nights,
         ensure_uniform_slice,
+        trim_slices_to_nights,
         write_stay_rate_slices,
     )
 
@@ -4130,6 +4944,12 @@ def extend_stay(
     old_nights = max(0, (old_out - stay_start).days)
     if old_nights <= 0 and old_acc > 0:
         old_nights = 1
+
+    billed_before = billed_nights(booking)
+    if old_nights > 0 and billed_before > old_nights:
+        trim_slices_to_nights(booking, old_nights)
+        old_acc = Decimal(str(booking.accommodation_total or 0)).quantize(Decimal("0.001"))
+        prior_slices = ensure_uniform_slice(booking)
 
     booking.check_out = new_check_out
     booking.scheduled_check_out = new_check_out
@@ -4155,6 +4975,17 @@ def extend_stay(
             _recalc_payment_status(db, booking)
         else:
             _apply_stay_pricing(db, booking)
+
+    # ضمان: لا يبقى تاريخ المغادرة أطول من الليالي المفوترة بلا مبلغ
+    try:
+        from modules.hotel.stay_rate_slices import align_slices_to_calendar_nights
+
+        align_slices_to_calendar_nights(
+            booking, nightly_rate=_current_room_nightly_rate(db, booking)
+        )
+        _recalc_payment_status(db, booking)
+    except Exception:  # noqa: BLE001
+        pass
 
     log_audit(
         db,
@@ -4261,13 +5092,31 @@ def change_departure_date(
         return f"{d} {t}" if t else str(d)
 
     # تخفيض نسبي فقط عند تقصير التاريخ (لا عند تقديم الساعة وحدها)
+    # بعد السماح (15:00): ليلة يوم المغادرة تُحسب في التخفيض
     if new_check_out < old_out and old_acc > Decimal("0.0005"):
+        from app.datetime_local import store_timezone
         from modules.hotel.departure_settlement import accommodation_after_early_departure
 
+        depart_when = None
+        if cout_t:
+            try:
+                hh, mm = [int(x) for x in (cout_t.split(":") + ["0", "0"])[:2]]
+                depart_when = datetime(
+                    new_check_out.year,
+                    new_check_out.month,
+                    new_check_out.day,
+                    hh,
+                    mm,
+                    tzinfo=store_timezone(),
+                )
+            except (TypeError, ValueError):
+                depart_when = None
         new_total = accommodation_after_early_departure(
             booking,
             actual_departure=new_check_out,
             old_check_out=old_out,
+            db=db,
+            departure_at=depart_when,
         )
         booking.accommodation_total = new_total
         new_nights = max(0, int(booking.nights or 0))
@@ -4320,6 +5169,16 @@ def change_departure_date(
     )
 
     db.flush()
+    try:
+        from modules.hotel.sibling_folio import rebalance_party_open_folios
+
+        rebalance_party_open_folios(db, booking, user_id=user_id)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("hotel.booking").exception(
+            "sibling folio rebalance failed booking=%s", booking.id
+        )
     return booking, cancelled
 
 
@@ -4377,7 +5236,7 @@ def change_room(
         action="نقل النزيل إليها",
     )
 
-    new_total, price_delta, avg_rate = _room_change_pricing(
+    new_total, price_delta, display_rate, keep_booked_price, night_rates = _room_change_pricing(
         db, booking, new_room=new_room, transfer_date=eff_date
     )
 
@@ -4406,8 +5265,14 @@ def change_room(
     booking.room_id = new_room_id
     if new_room.room_type_id:
         booking.room_type_id = new_room.room_type_id
-    booking.accommodation_total = new_total
-    booking.nightly_rate = avg_rate
+    if not keep_booked_price:
+        if night_rates:
+            from modules.hotel.stay_rate_slices import collapse_night_rates, write_stay_rate_slices
+
+            write_stay_rate_slices(booking, collapse_night_rates(night_rates))
+        else:
+            booking.accommodation_total = new_total
+            booking.nightly_rate = display_rate
     _recalc_payment_status(db, booking)
     _migrate_unsettled_room_charges(db, booking.id, new_room_id)
 
@@ -4899,6 +5764,16 @@ def record_payment(
         auto_cover_booking_wallets(db, booking, user_id=user_id)
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from modules.hotel.sibling_folio import rebalance_party_open_folios
+
+        rebalance_party_open_folios(db, booking, user_id=user_id)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger("hotel.booking").exception(
+            "sibling folio rebalance failed booking=%s", booking.id
+        )
     return pay
 
 

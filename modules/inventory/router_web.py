@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -53,10 +54,8 @@ router = APIRouter(prefix="/inventory", tags=["inventory"])
 
 
 def _has_direct_stock(product: Product) -> bool:
-    return product.kind == ProductKind.STOCK_ONLY or (
-        product.kind == ProductKind.FINAL_SELLABLE
-        and bool(product.direct_purchase_enabled)
-    )
+    """رصيد مخزني مباشر = مكوّنات المخزون فقط (لا منتجات نهائية للبيع)."""
+    return product.kind == ProductKind.STOCK_ONLY
 
 
 def _parse_warehouse_id(db, raw: str | None) -> int:
@@ -214,14 +213,30 @@ def inventory_home(
     sales_deduction_warehouses = list_sales_deduction_warehouses(db)
     warehouse_id = _parse_warehouse_id(db, w)
     current_wh = next((x for x in warehouses if x.id == warehouse_id), get_main_warehouse(db))
-    reconcile_all_stock_balances(db)
+    # لا تُعدّل الأرصدة في كل فتح للصفحة — reconcile عند الطلب فقط (?reconcile=1)
+    if (request.query_params.get("reconcile") or "").strip() in ("1", "true", "yes"):
+        reconcile_all_stock_balances(db)
     all_products = list_stockable_products(db)
-    balances = {p.id: get_balance(db, p.id, warehouse_id) for p in all_products}
+    from modules.inventory.service import _movement_sums_for_warehouse
+
+    sums = _movement_sums_for_warehouse(db, warehouse_id)
+    balances = {p.id: sums.get(p.id, Decimal("0")) for p in all_products}
     low = low_stock_products(db, warehouse_id)
     stockable_ids = {p.id for p in all_products}
     low = [(p, qty) for (p, qty) in low if p.id in stockable_ids]
     low.sort(key=lambda row: Decimal(str(row[1] or 0)))
     low_all = low_stock_by_warehouse(db)
+    from modules.inventory.buildable import (
+        affected_finals_by_component,
+        final_shortage_reports,
+    )
+
+    # نواقص المنتجات النهائية عند وجود نفاد فقط (تجنّب مسح كل الوصفات دائماً)
+    final_shortages = []
+    affected_finals: dict = {}
+    if low:
+        final_shortages = final_shortage_reports(db, warehouse_id=warehouse_id)
+        affected_finals = affected_finals_by_component(final_shortages)
     from modules.reporting import queries as report_queries
 
     avg_costs = report_queries.avg_unit_cost_per_product(db)
@@ -234,7 +249,7 @@ def inventory_home(
         page=page,
         page_size=page_size,
         avg_costs=avg_costs,
-        get_balance_fn=get_balance,
+        get_balance_fn=None,
     )
     from app.datetime_local import format_local_dt, local_period_bounds, now_local
 
@@ -252,6 +267,8 @@ def inventory_home(
             "inventory_total": inv_page.inventory_total,
             "low_stock": low,
             "low_stock_all": low_all,
+            "final_shortages": final_shortages,
+            "affected_finals": affected_finals,
             "warehouses": warehouses,
             "sales_deduction_warehouses": sales_deduction_warehouses,
             "current_warehouse": current_wh,
@@ -312,13 +329,7 @@ def inventory_products_sales_warehouse_bulk(
         db.scalars(
             select(Product).where(
                 Product.id.in_(product_ids),
-                (
-                    (Product.kind == ProductKind.STOCK_ONLY)
-                    | (
-                        (Product.kind == ProductKind.FINAL_SELLABLE)
-                        & Product.direct_purchase_enabled.is_(True)
-                    )
-                ),
+                Product.kind == ProductKind.STOCK_ONLY,
             )
         ).all()
     )
@@ -404,6 +415,8 @@ def inventory_movement(
         return RedirectResponse("/inventory?err=type", status_code=302)
     if mt == StockMovementType.SALE:
         return RedirectResponse("/inventory?err=sale_via_pos", status_code=302)
+    if mt == StockMovementType.CONSUMPTION:
+        return RedirectResponse("/inventory?err=type", status_code=302)
     # شراء/مزامنة فقط عبر فاتورة المشتريات الرسمية — يمنع تضخيم المخزون بلا مستند
     if mt in (StockMovementType.PURCHASE, StockMovementType.ONLINE_SYNC):
         return RedirectResponse(
@@ -501,6 +514,7 @@ def product_ledger_page(
         "inventory_lots": [],
         "current_balance": Decimal("0"),
         "sales_history": [],
+        "buildable_report": None,
     }
     if _has_direct_stock(product):
         from modules.reporting import queries as report_queries
@@ -516,7 +530,17 @@ def product_ledger_page(
         ctx["current_balance"] = bal
         ctx["unit_cost"] = unit_cost
         ctx["inventory_value"] = inventory_value
-        ctx["bom_usage"] = bom_usage_for_component(db, product_id)
+        usage = bom_usage_for_component(db, product_id)
+        bal = ctx["current_balance"]
+        usage_with_buildable = []
+        for parent, qty_per in usage:
+            qp = Decimal(str(qty_per or 0))
+            if qp > 0:
+                can = Decimal(int(bal / qp)) if bal > 0 else Decimal("0")
+            else:
+                can = Decimal("0")
+            usage_with_buildable.append((parent, qty_per, can))
+        ctx["bom_usage"] = usage_with_buildable
         ctx["ledger_rows"] = build_product_ledger(
             db, product_id, warehouse_id=warehouse_id
         )
@@ -527,6 +551,11 @@ def product_ledger_page(
         )
     if product.kind == ProductKind.FINAL_SELLABLE:
         ctx["sales_history"] = _sales_history_for_product(db, product_id)
+        from modules.inventory.buildable import analyze_final_buildable
+
+        ctx["buildable_report"] = analyze_final_buildable(
+            db, product_id, warehouse_id=warehouse_id
+        )
     return templates.TemplateResponse("inventory_product_ledger.html", ctx)
 
 
@@ -626,3 +655,192 @@ def product_waste(
         db.rollback()
         return _ledger_redirect(product_id, warehouse_id, err="waste")
     return _ledger_redirect(product_id, warehouse_id, saved="1")
+
+
+def _parse_iso_date(raw: str | None, fallback: date) -> date:
+    from datetime import date as date_cls
+
+    s = (raw or "").strip()
+    if not s:
+        return fallback
+    try:
+        return date_cls.fromisoformat(s[:10])
+    except ValueError:
+        return fallback
+
+
+@router.get("/waste", response_class=HTMLResponse)
+def inventory_waste_hub(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(require_permission(INVENTORY_ADJUST)),
+    w: str | None = Query(None),
+    tab: str = Query("record"),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    reason: str = Query(""),
+):
+    from datetime import date as date_cls
+
+    from modules.authz.service import user_has_permission
+    from modules.inventory.integrity import (
+        DEFAULT_WASTE_QTY,
+        WASTE_SUPERVISOR_QTY_KEY,
+        _qty_setting,
+    )
+    from modules.inventory.waste_report import waste_movements_report
+
+    warehouse_id = _parse_warehouse_id(db, w)
+    today = date_cls.today()
+    d_from = _parse_iso_date(date_from, today)
+    d_to = _parse_iso_date(date_to, today)
+    active_tab = (tab or "record").strip().lower()
+    if active_tab not in ("record", "report"):
+        active_tab = "record"
+    products = [
+        p
+        for p in list_stockable_products(db)
+        if _has_direct_stock(p)
+    ]
+    report = None
+    if active_tab == "report":
+        report = waste_movements_report(
+            db,
+            date_from=d_from,
+            date_to=d_to,
+            warehouse_id=warehouse_id,
+            reason_label=(reason or "").strip() or None,
+        )
+    return templates.TemplateResponse(
+        "inventory_waste_hub.html",
+        {
+            "request": request,
+            "warehouses": list_warehouses(db),
+            "warehouse_id": warehouse_id,
+            "products": products,
+            "loss_reasons": get_loss_reasons(db),
+            "active_tab": active_tab,
+            "date_from": d_from.isoformat(),
+            "date_to": d_to.isoformat(),
+            "reason_filter": (reason or "").strip(),
+            "report": report,
+            "waste_supervisor_qty": _qty_setting(
+                db, WASTE_SUPERVISOR_QTY_KEY, DEFAULT_WASTE_QTY
+            ),
+            "can_view": user_has_permission(user, INVENTORY_VIEW),
+            "saved": request.query_params.get("saved") == "1",
+            "saved_n": request.query_params.get("n") or "",
+            "error": request.query_params.get("err") or "",
+        },
+    )
+
+
+@router.post("/waste", response_class=HTMLResponse)
+def inventory_waste_hub_save(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(require_permission(INVENTORY_ADJUST)),
+    warehouse_id: int = Form(...),
+    supervisor_pin: str = Form(""),
+    product_id: list[str] = Form([]),
+    quantity: list[str] = Form([]),
+    reason: list[str] = Form([]),
+    note: list[str] = Form([]),
+):
+    from urllib.parse import quote
+
+    from modules.inventory.integrity import (
+        InventoryIntegrityError,
+        require_inventory_supervisor_pin,
+        waste_requires_supervisor,
+    )
+    from modules.inventory.product_ledger import LedgerError
+    from modules.inventory.waste_report import apply_waste_lines
+
+    allowed = set(get_loss_reasons(db))
+    lines: list[dict] = []
+    max_qty = Decimal("0")
+    # FastAPI may pass single values as str when one row — normalize to lists
+    pids = product_id if isinstance(product_id, list) else [product_id]
+    qtys = quantity if isinstance(quantity, list) else [quantity]
+    reasons = reason if isinstance(reason, list) else [reason]
+    notes = note if isinstance(note, list) else [note]
+    n = max(len(pids), len(qtys), len(reasons), len(notes))
+    for i in range(n):
+        pid_raw = (pids[i] if i < len(pids) else "").strip()
+        qty_raw = (qtys[i] if i < len(qtys) else "").strip()
+        reason_raw = (reasons[i] if i < len(reasons) else "").strip()
+        note_raw = (notes[i] if i < len(notes) else "").strip()
+        if not pid_raw and not qty_raw:
+            continue
+        if not pid_raw.isdigit():
+            return RedirectResponse(
+                f"/inventory/waste?w={warehouse_id}&err=" + quote("صنف غير صالح."),
+                status_code=302,
+            )
+        try:
+            qty = Decimal(qty_raw)
+        except Exception:
+            return RedirectResponse(
+                f"/inventory/waste?w={warehouse_id}&err=" + quote("كمية غير صالحة."),
+                status_code=302,
+            )
+        if reason_raw not in allowed:
+            return RedirectResponse(
+                f"/inventory/waste?w={warehouse_id}&err=" + quote("سبب الهدر غير صالح."),
+                status_code=302,
+            )
+        prod = db.get(Product, int(pid_raw))
+        if prod is None or not _has_direct_stock(prod):
+            return RedirectResponse(
+                f"/inventory/waste?w={warehouse_id}&err=" + quote("الصنف غير قابل للهالك المباشر."),
+                status_code=302,
+            )
+        max_qty = max(max_qty, qty)
+        lines.append(
+            {
+                "product_id": int(pid_raw),
+                "quantity": qty,
+                "reason": reason_raw,
+                "note": note_raw,
+            }
+        )
+    if not lines:
+        return RedirectResponse(
+            f"/inventory/waste?w={warehouse_id}&err=" + quote("أضف سطراً واحداً على الأقل."),
+            status_code=302,
+        )
+    try:
+        actor_id = user.id
+        if waste_requires_supervisor(db, max_qty):
+            pin_user = require_inventory_supervisor_pin(db, supervisor_pin)
+            actor_id = pin_user or user.id
+        apply_waste_lines(
+            db,
+            lines=lines,
+            user_id=actor_id,
+            warehouse_id=warehouse_id,
+        )
+        db.commit()
+    except InventoryIntegrityError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/inventory/waste?w={warehouse_id}&err=" + quote(str(e)),
+            status_code=302,
+        )
+    except LedgerError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/inventory/waste?w={warehouse_id}&err=" + quote(str(e)),
+            status_code=302,
+        )
+    except Exception:
+        db.rollback()
+        return RedirectResponse(
+            f"/inventory/waste?w={warehouse_id}&err=" + quote("تعذّر تسجيل الهالك."),
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/inventory/waste?w={warehouse_id}&saved=1&n={len(lines)}",
+        status_code=302,
+    )

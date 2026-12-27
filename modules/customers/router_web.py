@@ -725,7 +725,10 @@ def company_consolidated_invoice_print(
     from datetime import date as date_cls
 
     from modules.branding.service import get_hotel_branding, hotel_display_name
-    from modules.hotel.company_invoice import build_party_consolidated_invoice
+    from modules.hotel.company_invoice import (
+        build_party_consolidated_invoice,
+        normalize_charges_scope,
+    )
 
     c = get_customer(db, cid)
     if c is None:
@@ -753,12 +756,32 @@ def company_consolidated_invoice_print(
             ids.append(n)
     ids = sorted(set(ids))
 
+    from modules.hotel.stay_night_invoice import parse_stay_night
+
+    stay_night = parse_stay_night(request.query_params.get("night"))
+
     mode = (filter_mode or request.query_params.get("filter_mode") or "").strip().lower()
-    if mode not in ("date", "booking"):
-        if date_from or date_to:
+    if mode not in ("date", "booking", "day", "night"):
+        if stay_night is not None:
+            mode = "night"
+        elif date_from and date_to and date_from.strip()[:10] == date_to.strip()[:10]:
+            mode = "day"
+        elif date_from or date_to:
             mode = "date"
         else:
             mode = "booking"
+    if mode == "night" and stay_night is None:
+        # يوم واحد كليلة إقامة: night أو date_from كبديل
+        stay_night = _parse_d(date_from) or _parse_d(date_to)
+
+    charges_raw = (
+        request.query_params.get("charges_scope")
+        or request.query_params.get("charges")
+        or ""
+    )
+    if request.query_params.get("accommodation_only") in ("1", "true", "yes", "on"):
+        charges_raw = "accommodation"
+    charges_scope = normalize_charges_scope(charges_raw)
 
     kind = getattr(c.customer_type, "value", "INDIVIDUAL")
     display_name = (
@@ -776,6 +799,8 @@ def company_consolidated_invoice_print(
         date_to=_parse_d(date_to),
         booking_ids=ids or None,
         filter_mode=mode,
+        charges_scope=charges_scope,
+        stay_night=stay_night,
     )
     return templates.TemplateResponse(
         "hotel/company_consolidated_invoice.html",
@@ -1109,7 +1134,11 @@ def customer_adjust_wallet(
                     db, customer_id=cid, user_id=user.id
                 )
             except Exception:  # noqa: BLE001
-                pass
+                import logging
+
+                logging.getLogger(__name__).exception(
+                    "wallet adjust auto-settle failed customer_id=%s", cid
+                )
         db.commit()
     except CustomersError as e:
         db.rollback()

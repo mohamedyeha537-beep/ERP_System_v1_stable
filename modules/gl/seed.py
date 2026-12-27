@@ -351,6 +351,8 @@ def _ensure_wallet_maps(db: Session) -> None:
 
 def ensure_hotel_wallet_gl_maps(db: Session) -> None:
     """ينشئ حسابات GL لخزن الفندق ويربطها بالمحافظ الفندقية."""
+    if db.info.get("_hotel_wallet_gl_maps_ensured"):
+        return
     code_to_acc = {row.code: row for row in db.scalars(select(GlAccount)).all()}
     parent_cash = code_to_acc.get("1100")
     parent_bank = code_to_acc.get("1100")
@@ -374,14 +376,24 @@ def ensure_hotel_wallet_gl_maps(db: Session) -> None:
             db.flush()
             code_to_acc[code] = acc
         else:
-            acc.account_type = acc_type
-            acc.is_active = True
-            acc.show_on_dashboard = True
-            acc.business_domain = account_domain_for_code(code)
-            if acc.parent_id is None and (parent_cash or parent_bank):
-                acc.parent_id = (
+            wanted_parent = acc.parent_id
+            if wanted_parent is None and (parent_cash or parent_bank):
+                wanted_parent = (
                     parent_cash.id if code.startswith("111") else parent_bank.id
                 )
+            dirty = (
+                acc.account_type != acc_type
+                or acc.is_active is not True
+                or acc.show_on_dashboard is not True
+                or acc.business_domain != account_domain_for_code(code)
+                or acc.parent_id != wanted_parent
+            )
+            if dirty:
+                acc.account_type = acc_type
+                acc.is_active = True
+                acc.show_on_dashboard = True
+                acc.business_domain = account_domain_for_code(code)
+                acc.parent_id = wanted_parent
 
         pm = db.scalar(select(PaymentMethod).where(PaymentMethod.name_ar == pm_name))
         if pm is None:
@@ -398,9 +410,11 @@ def ensure_hotel_wallet_gl_maps(db: Session) -> None:
                     gl_account_id=acc.id,
                 )
             )
-        else:
+        elif existing.gl_account_id != acc.id:
             existing.gl_account_id = acc.id
-    db.flush()
+    if db.new or db.dirty or db.deleted:
+        db.flush()
+    db.info["_hotel_wallet_gl_maps_ensured"] = True
 
 
 _OWNER_GL_LEGACY_NAMES = frozenset(

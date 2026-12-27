@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% from "_reports_macros.html" import reports_nav, period_filter, pdf_export_button with context %}
+{% block title %}استهلاك وجبات ومشروبات الموظفين{% endblock %}
+{% block body %}
+<h1>استهلاك وجبات ومشروبات الموظفين</h1>
+{{ reports_nav('staff_consumption') }}
+{{ period_filter('/reports/staff-consumption', period, period_labels, start, end, start_str, end_str) }}
+
+<div class="card">
+  <p class="muted" style="margin-top:0;line-height:1.6">
+    التكلفة هنا يحددها الأدمن من كرت الصنف. تُخصم الكميات من المخزون، ولا تدخل هذه القيمة في إيراد الكاشير ولا في المبلغ المطلوب منه.
+  </p>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="label">فواتير الاستهلاك</div><div class="value">{{ report.invoice_count }}</div></div>
+    <div class="stat-card"><div class="label">وجبة الموظفين</div><div class="value">{{ pos_qty(report.meal_qty) }}</div><div class="muted">{{ pos_money(report.meal_cost) }} د.ل</div></div>
+    <div class="stat-card"><div class="label">قهوة الموظفين</div><div class="value">{{ pos_qty(report.coffee_qty) }}</div><div class="muted">{{ pos_money(report.coffee_cost) }} د.ل</div></div>
+    <div class="stat-card warn"><div class="label">إجمالي التكلفة</div><div class="value">{{ pos_money(report.total_cost) }} د.ل</div></div>
+  </div>
+</div>
+
+<div class="export-bar no-print">
+  <span class="label">PDF:</span>
+  {{ pdf_export_button() }}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">تفاصيل الاستهلاك</h2>
+  {% if report.rows %}
+  <table>
+    <thead>
+      <tr>
+        <th>الفاتورة</th>
+        <th>الصنف</th>
+        <th>الكمية</th>
+        <th>تكلفة الوحدة</th>
+        <th>تكلفة البند</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in report.rows %}
+      <tr>
+        <td>#{{ row.sale_id }}</td>
+        <td>{{ row.product_name }}</td>
+        <td>{{ pos_qty(row.quantity) }}</td>
+        <td>{{ pos_money(row.unit_cost) }} د.ل</td>
+        <td>{{ pos_money(row.line_cost) }} د.ل</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا يوجد استهلاك لوجبات أو مشروبات الموظفين في هذه الفترة.</p>
+  {% endif %}
+</div>
+{% endblock %}

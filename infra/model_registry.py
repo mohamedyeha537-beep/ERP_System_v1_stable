@@ -13,6 +13,7 @@ def import_all_models() -> None:
     import modules.hotel.booking_models  # noqa: F401
     import modules.hotel.company_agreement_models  # noqa: F401
     import modules.hotel.laundry_models  # noqa: F401
+    import modules.hotel.supply_models  # noqa: F401
     import modules.hotel.models  # noqa: F401
     import modules.hotel.shift_models  # noqa: F401
     import modules.hotel.store_models  # noqa: F401

@@ -365,6 +365,11 @@ def hotel_wallet_credits_page(
 
     rows, total, count = wallet_credits_summary(db)
     methods = list_hotel_reception_collection_methods(db, only_active=True, user=user)
+    recent_payouts = []
+    if _is_admin(user):
+        from modules.customers.wallet_payout_cancel import list_recent_wallet_payouts
+
+        recent_payouts = list_recent_wallet_payouts(db, limit=25)
     return templates.TemplateResponse(
         "hotel/wallet_credits.html",
         {
@@ -375,6 +380,8 @@ def hotel_wallet_credits_page(
             "methods": methods,
             "can_payout": _can_topup(user),
             "can_write_off": _is_admin(user),
+            "can_cancel_wallet_payout": _is_admin(user),
+            "recent_wallet_payouts": recent_payouts,
             "focus_customer_id": customer_id,
             "error": error,
             "saved": saved,
@@ -521,5 +528,50 @@ async def hotel_wallet_credit_write_off(
         )
     return RedirectResponse(
         "/admin/hotel/wallet-credits?saved=write_off",
+        status_code=302,
+    )
+
+
+def _safe_wallet_payout_next(raw: str) -> str:
+    nxt = (raw or "").strip() or "/admin/hotel/wallet-credits"
+    if nxt.startswith("/admin/") and "://" not in nxt and "\\" not in nxt:
+        return nxt
+    return "/admin/hotel/wallet-credits"
+
+
+@router.post("/admin/hotel/wallet-payouts/{purchase_id}/cancel", response_class=HTMLResponse)
+async def hotel_wallet_payout_cancel(
+    request: Request,
+    purchase_id: int,
+    db: DBSession,
+    user: User = Depends(_desk),
+):
+    """إلغاء صرف استرداد محفظة بالخطأ — مدير النظام فقط."""
+    if not _is_admin(user):
+        raise HTTPException(
+            status_code=403,
+            detail="إلغاء صرف المحفظة متاح لمدير النظام فقط.",
+        )
+    from modules.customers.wallet_payout_cancel import cancel_wallet_payout
+
+    form = await request.form()
+    nxt = _safe_wallet_payout_next(_form_str(form, "next"))
+    sep = "&" if "?" in nxt else "?"
+    try:
+        cancel_wallet_payout(
+            db,
+            purchase_id=int(purchase_id),
+            reason=_form_str(form, "reason"),
+            user_id=user.id,
+        )
+        db.commit()
+    except (CustomersError, InvalidOperation, ValueError) as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"{nxt}{sep}error={quote(str(exc)[:200])}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"{nxt}{sep}saved=payout_cancelled",
         status_code=302,
     )

@@ -185,6 +185,41 @@ def record_lot_consumptions(
     return rows
 
 
+def restore_lots_for_stock_movement(
+    db: Session,
+    *,
+    stock_movement_id: int,
+    quantity: Decimal | None = None,
+) -> Decimal:
+    """إعادة كمية مستهلكة إلى دفعاتها الأصلية حسب سجل الاستهلاك."""
+    remaining = None if quantity is None else Decimal(str(quantity))
+    restored = Decimal("0")
+    consumptions = list(
+        db.scalars(
+            select(InventoryLotConsumption)
+            .where(InventoryLotConsumption.stock_movement_id == int(stock_movement_id))
+            .order_by(InventoryLotConsumption.id.desc())
+        ).all()
+    )
+    for cons in consumptions:
+        if remaining is not None and remaining <= 0:
+            break
+        lot = db.get(InventoryLot, cons.inventory_lot_id)
+        if lot is None:
+            continue
+        take = Decimal(str(cons.quantity or 0))
+        if remaining is not None:
+            take = min(remaining, take)
+        if take <= 0:
+            continue
+        lot.qty_remaining = (lot.qty_remaining + take).quantize(Decimal("0.0001"))
+        restored += take
+        if remaining is not None:
+            remaining -= take
+    db.flush()
+    return restored.quantize(Decimal("0.0001"))
+
+
 def restore_lots_for_sale_return(
     db: Session,
     *,

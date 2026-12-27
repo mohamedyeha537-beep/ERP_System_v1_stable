@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.deps import DBSession, require_permission
+from app.deps import DBSession, require_any_permission, require_permission
 from app.jinja_env import templates
 from infra.schema_bootstrap import ensure_schema_patched, reset_schema_patch_flag
 from modules.authz.models import User
@@ -24,7 +24,18 @@ from modules.catalog.service import (
     bulk_fill_reference_costs_from_purchase,
     bulk_product_deletable,
     delete_product,
+    ensure_named_unit,
+    rename_product_unit,
+    unit_name_is_numeric,
     validate_bom_line,
+)
+from modules.catalog.staff_consumption import product_is_staff_consumption
+from modules.catalog.hotel_catalog import (
+    attach_hotel_catalog_product,
+    hotel_catalog_allows_product,
+    hotel_catalog_only,
+    hotel_catalog_product_ids,
+    hotel_unit_used_outside_hotel,
 )
 from modules.catalog.expiry import apply_product_expiry_form
 from modules.catalog.bom_pricing import (
@@ -52,6 +63,13 @@ from modules.sales.line_notes import (
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 _perm = require_permission(CATALOG_WRITE)
 _admin_perm = require_permission(ADMIN_ROLES)
+_units_perm = require_any_permission(CATALOG_WRITE, ADMIN_ROLES)
+
+
+def _hotel_product_redirect(db, user: User, product_id: int):
+    if hotel_catalog_allows_product(db, user, product_id):
+        return None
+    return RedirectResponse("/catalog/products", status_code=302)
 
 CATALOG_PRODUCTS_PAGE_SIZE_DEFAULT = 50
 CATALOG_PRODUCTS_PAGE_SIZE_OPTIONS = (25, 50, 100, 200)
@@ -105,13 +123,65 @@ def _form_ctx(db, product=None, error=None, modifier_saved=False):
         "global_modifier_presets": global_presets,
         "product_modifier_presets": selected,
         "modifier_saved": modifier_saved,
+        "staff_consumption": bool(
+            product is not None and product_is_staff_consumption(product)
+        ),
     }
 
 
 def _unit_rows(db):
-    return list(
-        db.scalars(select(ProductUnit).order_by(ProductUnit.sort_order, ProductUnit.id)).all()
-    )
+    return [
+        unit
+        for unit in db.scalars(
+            select(ProductUnit).order_by(ProductUnit.sort_order, ProductUnit.id)
+        ).all()
+        if not unit_name_is_numeric(unit.name_ar or "")
+    ]
+
+
+def _products_with_invalid_units(db, user: User) -> list[Product]:
+    stmt = select(Product).where(Product.is_active.is_(True)).order_by(Product.name_ar, Product.id)
+    if hotel_catalog_only(user):
+        ids = hotel_catalog_product_ids(db)
+        if not ids:
+            return []
+        stmt = stmt.where(Product.id.in_(ids))
+    invalid: list[Product] = []
+    for product in db.scalars(stmt).all():
+        unit = (product.unit or "").strip()
+        if not unit or unit_name_is_numeric(unit):
+            invalid.append(product)
+    return invalid
+
+
+def _units_page_ctx(
+    request: Request,
+    db,
+    user: User,
+    error_message: str | None = None,
+) -> dict:
+    return {
+        "request": request,
+        "units": _unit_rows(db),
+        "invalid_unit_products": _products_with_invalid_units(db, user),
+        "error_message": error_message,
+    }
+
+
+def _accept_product_unit(db, user: User, unit_name: str) -> str | None:
+    name = (unit_name or "").strip()
+    if not name or unit_name_is_numeric(name):
+        return None
+    valid_units = {u.name_ar for u in _unit_rows(db)}
+    if name in valid_units:
+        return name
+    if hotel_catalog_only(user):
+        try:
+            ensure_named_unit(db, name)
+        except CatalogError:
+            return None
+        return name
+    return None
 
 
 def _apply_products_list_filters(
@@ -159,7 +229,7 @@ def _apply_products_list_filters(
 def list_products(
     request: Request,
     db: DBSession,
-    _: User = Depends(_perm),
+    user: User = Depends(_perm),
     kind: str | None = None,
     category: str | None = None,
     pos: str | None = None,
@@ -177,16 +247,18 @@ def list_products(
     count_stmt, kind_filter, category_filter, pos_filter, search_q = _apply_products_list_filters(
         count_stmt, kind=kind, category=category, pos=pos, q=q
     )
-    total_count = int(db.scalar(count_stmt) or 0)
-    total_pages = max(1, (total_count + page_size - 1) // page_size)
-    if page > total_pages:
-        page = total_pages
-
     stmt = select(Product).options(selectinload(Product.category))
     stmt, _, _, _, _ = _apply_products_list_filters(
         stmt, kind=kind, category=category, pos=pos, q=q
     )
     all_rows = list(db.scalars(stmt).all())
+    if hotel_catalog_only(user):
+        allowed_ids = hotel_catalog_product_ids(db)
+        all_rows = [p for p in all_rows if int(p.id) in allowed_ids]
+    total_count = len(all_rows) if hotel_catalog_only(user) else int(db.scalar(count_stmt) or 0)
+    total_pages = max(1, (total_count + page_size - 1) // page_size)
+    if page > total_pages:
+        page = total_pages
     pricing_map = build_catalog_product_pricing_map(db, all_rows)
     all_rows = sort_products_pricing_errors_first(all_rows, pricing_map)
     pricing_error_count = sum(1 for pr in pricing_map.values() if pr.pricing_error)
@@ -346,6 +418,110 @@ async def products_bulk_action(
     )
 
 
+def _parse_product_ids_form(form) -> list[int]:
+    raw_ids = form.getlist("product_ids") if hasattr(form, "getlist") else []
+    ids: list[int] = []
+    for raw in raw_ids:
+        if str(raw).isdigit():
+            ids.append(int(raw))
+    return list(dict.fromkeys(ids))
+
+
+@router.post("/products/merge", response_class=HTMLResponse)
+async def products_merge_preview(
+    request: Request,
+    db: DBSession,
+    _: User = Depends(_perm),
+):
+    """شاشة تأكيد الدمج: اختيار الصنف المُبقى والاسم."""
+    from modules.catalog.product_merge import preview_merge_totals
+
+    form = await request.form()
+    ids = _parse_product_ids_form(form)
+    back = "/catalog/products"
+    if len(ids) < 2:
+        return RedirectResponse(
+            back + "?err=" + quote("اختر صنفين على الأقل ثم اضغط «دمج المحدّد»."),
+            status_code=302,
+        )
+    try:
+        products, balances, grand = preview_merge_totals(db, ids)
+    except CatalogError as e:
+        return RedirectResponse(back + "?err=" + quote(str(e)), status_code=302)
+    return templates.TemplateResponse(
+        "catalog_products_merge.html",
+        {
+            "request": request,
+            "products": products,
+            "balances": balances,
+            "grand_total": grand,
+            "default_keep_id": products[0].id,
+        },
+    )
+
+
+@router.post("/products/merge/confirm", response_class=HTMLResponse)
+async def products_merge_confirm(
+    request: Request,
+    db: DBSession,
+    _: User = Depends(_perm),
+    keep_product_id: int = Form(...),
+    name_mode: str = Form("keep"),
+    custom_name: str = Form(""),
+):
+    from modules.catalog.product_merge import merge_products
+
+    form = await request.form()
+    ids = _parse_product_ids_form(form)
+    back = "/catalog/products"
+    if len(ids) < 2:
+        return RedirectResponse(
+            back + "?err=" + quote("اختر صنفين على الأقل للدمج."),
+            status_code=302,
+        )
+    mode = (name_mode or "keep").strip().lower()
+    new_name: str | None = None
+    if mode == "custom":
+        new_name = (custom_name or "").strip()
+        if not new_name:
+            return RedirectResponse(
+                back + "?err=" + quote("أدخل اسم الصنف المدمج."),
+                status_code=302,
+            )
+    elif mode.startswith("name:"):
+        try:
+            nid = int(mode.split(":", 1)[1])
+        except ValueError:
+            nid = keep_product_id
+        p = db.get(Product, nid)
+        new_name = (p.name_ar if p else None)
+    else:
+        # keep = اسم الصنف المُبقى
+        new_name = None
+    try:
+        keep = merge_products(
+            db,
+            product_ids=ids,
+            keep_product_id=int(keep_product_id),
+            new_name=new_name,
+        )
+        db.commit()
+    except CatalogError as e:
+        db.rollback()
+        return RedirectResponse(back + "?err=" + quote(str(e)), status_code=302)
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            back + "?err=" + quote(f"تعذّر الدمج: {e}"),
+            status_code=302,
+        )
+    msg = (
+        f"دُمجت {len(ids)} أصناف في «{keep.name_ar}» (#{keep.id}) "
+        f"— نُقلت المراجع وحُذفت المكررات."
+    )
+    return RedirectResponse(back + "?msg=" + quote(msg), status_code=302)
+
+
 @router.post("/products/fill-reference-costs", response_class=HTMLResponse)
 def products_fill_reference_costs(
     db: DBSession,
@@ -368,7 +544,7 @@ def products_fill_reference_costs(
 def product_delete(
     product_id: int,
     db: DBSession,
-    _: User = Depends(_perm),
+    user: User = Depends(_perm),
     kind: str = Form("all"),
     category: str = Form("all"),
     pos: str = Form("all"),
@@ -376,6 +552,9 @@ def product_delete(
     page: str = Form("1"),
     page_size: str = Form(""),
 ):
+    blocked = _hotel_product_redirect(db, user, product_id)
+    if blocked is not None:
+        return blocked
     p = db.get(Product, product_id)
     pg, ps = _parse_products_paging(page, page_size)
     back = _products_list_url(
@@ -508,7 +687,7 @@ def new_product_form(
 async def new_product_submit(
     request: Request,
     db: DBSession,
-    _: User = Depends(_perm),
+    user: User = Depends(_perm),
     name_ar: str = Form(...),
     sku: str = Form(""),
     barcode: str = Form(""),
@@ -524,6 +703,7 @@ async def new_product_submit(
     expiry_warn_days: str = Form("7"),
     show_in_pos: str = Form("on"),
     show_in_shop: str = Form("on"),
+    pos_only: str = Form(""),
     direct_purchase_enabled: str = Form("on"),
     is_hotel_breakfast: str = Form(""),
     image: UploadFile | None = File(None),
@@ -540,7 +720,8 @@ async def new_product_submit(
     sp = None
     if sell_price.strip():
         sp = Decimal(sell_price.strip())
-    if k == ProductKind.FINAL_SELLABLE and sp is None:
+    only_pos = k == ProductKind.FINAL_SELLABLE and pos_only == "on"
+    if k == ProductKind.FINAL_SELLABLE and sp is None and not only_pos:
         ctx = _form_ctx(
             db,
             error="سعر البيع مطلوب عند اختيار «منتج نهائي». للمكوّنات (بقدونس، توابل…) اختر «مخزني فقط».",
@@ -555,9 +736,8 @@ async def new_product_submit(
         ctx = _form_ctx(db, error=str(e))
         ctx["request"] = request
         return templates.TemplateResponse("catalog_product_form.html", ctx, status_code=400)
-    unit_name = unit.strip()
-    valid_units = {u.name_ar for u in _unit_rows(db)}
-    if not unit_name or unit_name not in valid_units:
+    unit_name = _accept_product_unit(db, user, unit)
+    if not unit_name:
         ctx = _form_ctx(db, error="اختر وحدة صالحة من قائمة الوحدات.")
         ctx["request"] = request
         return templates.TemplateResponse("catalog_product_form.html", ctx, status_code=400)
@@ -585,10 +765,10 @@ async def new_product_submit(
         category_id=cat_id,
         prep_minutes=prep_val,
         show_in_pos=k == ProductKind.FINAL_SELLABLE and show_in_pos == "on",
-        show_in_shop=k == ProductKind.FINAL_SELLABLE and show_in_shop == "on",
-        direct_purchase_enabled=(
-            k == ProductKind.FINAL_SELLABLE and direct_purchase_enabled == "on"
-        ),
+        show_in_shop=k == ProductKind.FINAL_SELLABLE and show_in_shop == "on" and not only_pos,
+        pos_only=only_pos,
+        # الشراء للمخزون فقط — المنتجات النهائية لا تُفعَّل للشراء المباشر
+        direct_purchase_enabled=False,
         is_hotel_breakfast=is_hotel_breakfast == "on",
     )
     db.add(p)
@@ -616,8 +796,10 @@ async def new_product_submit(
         ctx = _form_ctx(db, error=str(e))
         ctx["request"] = request
         return templates.TemplateResponse("catalog_product_form.html", ctx, status_code=400)
+    if hotel_catalog_only(user):
+        attach_hotel_catalog_product(db, p)
     db.commit()
-    if k == ProductKind.FINAL_SELLABLE:
+    if k == ProductKind.FINAL_SELLABLE and not hotel_catalog_only(user):
         return RedirectResponse(f"/catalog/products/{p.id}/bom", status_code=302)
     return RedirectResponse("/catalog/products", status_code=302)
 
@@ -627,8 +809,11 @@ def edit_product_form(
     request: Request,
     product_id: int,
     db: DBSession,
-    _: User = Depends(_perm),
+    user: User = Depends(_perm),
 ):
+    blocked = _hotel_product_redirect(db, user, product_id)
+    if blocked is not None:
+        return blocked
     p = db.get(Product, product_id)
     if p is None:
         return RedirectResponse("/catalog/products", status_code=302)
@@ -645,7 +830,7 @@ async def edit_product_submit(
     request: Request,
     product_id: int,
     db: DBSession,
-    _: User = Depends(_perm),
+    user: User = Depends(_perm),
     name_ar: str = Form(...),
     sku: str = Form(""),
     barcode: str = Form(""),
@@ -660,15 +845,21 @@ async def edit_product_submit(
     is_active: str = Form(""),
     show_in_pos: str = Form(""),
     show_in_shop: str = Form(""),
+    pos_only: str = Form(""),
     direct_purchase_enabled: str = Form(""),
     is_hotel_breakfast: str = Form(""),
     expiry_tracked: str = Form(""),
     expiry_warn_days: str = Form("7"),
     image: UploadFile | None = File(None),
 ):
+    blocked = _hotel_product_redirect(db, user, product_id)
+    if blocked is not None:
+        return blocked
     p = db.get(Product, product_id)
     if p is None:
         return RedirectResponse("/catalog/products", status_code=302)
+    staff_locked = product_is_staff_consumption(p)
+    staff_sku = (p.sku or "").strip()
     try:
         k = ProductKind(kind)
     except ValueError:
@@ -678,7 +869,8 @@ async def edit_product_submit(
     sp = None
     if sell_price.strip():
         sp = Decimal(sell_price.strip())
-    if k == ProductKind.FINAL_SELLABLE and sp is None:
+    only_pos = k == ProductKind.FINAL_SELLABLE and pos_only == "on"
+    if k == ProductKind.FINAL_SELLABLE and sp is None and not only_pos:
         ctx = _form_ctx(
             db,
             product=p,
@@ -694,9 +886,8 @@ async def edit_product_submit(
         ctx = _form_ctx(db, product=p, error=str(e))
         ctx["request"] = request
         return templates.TemplateResponse("catalog_product_form.html", ctx, status_code=400)
-    unit_name = unit.strip()
-    valid_units = {u.name_ar for u in _unit_rows(db)}
-    if not unit_name or unit_name not in valid_units:
+    unit_name = _accept_product_unit(db, user, unit)
+    if not unit_name:
         ctx = _form_ctx(db, product=p, error="اختر وحدة صالحة من قائمة الوحدات.")
         ctx["request"] = request
         return templates.TemplateResponse("catalog_product_form.html", ctx, status_code=400)
@@ -730,11 +921,20 @@ async def edit_product_submit(
     if k == ProductKind.STOCK_ONLY:
         p.show_in_pos = False
         p.show_in_shop = False
+        p.pos_only = False
         p.direct_purchase_enabled = False
     else:
+        p.pos_only = only_pos
         p.show_in_pos = show_in_pos == "on"
-        p.show_in_shop = show_in_shop == "on"
-        p.direct_purchase_enabled = direct_purchase_enabled == "on"
+        p.show_in_shop = show_in_shop == "on" and not only_pos
+        p.direct_purchase_enabled = False
+    if staff_locked:
+        p.sku = staff_sku
+        from modules.catalog.staff_consumption import lock_staff_consumption_catalog_fields
+
+        lock_staff_consumption_catalog_fields(p)
+    # تجاهل قيمة النموذج إن وُجدت — لا شراء مباشر للمنتجات النهائية
+    _ = direct_purchase_enabled
     if image and image.filename:
         try:
             p.image_filename = save_product_image(image, STATIC_ROOT)
@@ -752,6 +952,8 @@ async def edit_product_submit(
         ctx = _form_ctx(db, product=p, error=str(e))
         ctx["request"] = request
         return templates.TemplateResponse("catalog_product_form.html", ctx, status_code=400)
+    if hotel_catalog_only(user):
+        attach_hotel_catalog_product(db, p)
     db.commit()
     return RedirectResponse("/catalog/products", status_code=302)
 
@@ -877,6 +1079,18 @@ def _bom_page_context(db: DBSession, parent: Product, *, error: str | None = Non
             .order_by(Product.name_ar)
         ).all()
     )
+    buildable_report = None
+    try:
+        from modules.inventory.buildable import analyze_final_buildable
+        from modules.inventory.service import default_inventory_warehouse_id
+
+        wid = default_inventory_warehouse_id(db)
+        buildable_report = analyze_final_buildable(
+            db, int(parent.id), warehouse_id=wid
+        )
+    except Exception:  # noqa: BLE001
+        buildable_report = None
+
     return {
         "parent": parent,
         "is_final_sellable": parent.kind == ProductKind.FINAL_SELLABLE,
@@ -893,6 +1107,7 @@ def _bom_page_context(db: DBSession, parent: Product, *, error: str | None = Non
         "pricing_saved": pricing_saved,
         "cost_saved": cost_saved,
         "lines_saved": lines_saved,
+        "buildable_report": buildable_report,
     }
 
 
@@ -1073,11 +1288,11 @@ async def bom_save_lines(
 def units_page(
     request: Request,
     db: DBSession,
-    _: User = Depends(_admin_perm),
+    user: User = Depends(_units_perm),
 ):
     return templates.TemplateResponse(
         "catalog_units.html",
-        {"request": request, "units": _unit_rows(db), "error_message": None},
+        _units_page_ctx(request, db, user),
     )
 
 
@@ -1085,7 +1300,7 @@ def units_page(
 def units_add(
     request: Request,
     db: DBSession,
-    _: User = Depends(_admin_perm),
+    user: User = Depends(_units_perm),
     name_ar: str = Form(...),
     sort_order: str = Form("0"),
 ):
@@ -1093,18 +1308,116 @@ def units_add(
     if not name:
         return templates.TemplateResponse(
             "catalog_units.html",
-            {"request": request, "units": _unit_rows(db), "error_message": "اسم الوحدة مطلوب."},
+            _units_page_ctx(request, db, user, "اسم الوحدة مطلوب."),
+            status_code=400,
+        )
+    if unit_name_is_numeric(name):
+        return templates.TemplateResponse(
+            "catalog_units.html",
+            _units_page_ctx(
+                request,
+                db,
+                user,
+                "وحدة القياس يجب أن تكون اسماً مثل قطعة أو لتر، وليست رقماً.",
+            ),
+            status_code=400,
+        )
+    if len(name) > 32:
+        return templates.TemplateResponse(
+            "catalog_units.html",
+            _units_page_ctx(request, db, user, "اسم الوحدة طويل جداً."),
             status_code=400,
         )
     exists = db.execute(select(ProductUnit).where(ProductUnit.name_ar == name)).scalar_one_or_none()
     if exists is not None:
         return templates.TemplateResponse(
             "catalog_units.html",
-            {"request": request, "units": _unit_rows(db), "error_message": "الوحدة موجودة مسبقاً."},
+            _units_page_ctx(request, db, user, "الوحدة موجودة مسبقاً."),
             status_code=400,
         )
-    db.add(ProductUnit(name_ar=name, sort_order=int(sort_order.strip() or "0")))
+    try:
+        order = int((sort_order or "0").strip() or "0")
+    except ValueError:
+        return templates.TemplateResponse(
+            "catalog_units.html",
+            _units_page_ctx(request, db, user, "ترتيب الوحدة يجب أن يكون رقماً."),
+            status_code=400,
+        )
+    db.add(ProductUnit(name_ar=name, sort_order=order))
     db.commit()
+    return RedirectResponse("/catalog/units", status_code=302)
+
+
+@router.post("/units/products/{product_id}/unit", response_class=HTMLResponse)
+def units_fix_product_unit(
+    request: Request,
+    product_id: int,
+    db: DBSession,
+    user: User = Depends(_units_perm),
+    unit: str = Form(""),
+):
+    if not hotel_catalog_allows_product(db, user, product_id):
+        return RedirectResponse("/catalog/units", status_code=302)
+    product = db.get(Product, int(product_id))
+    if product is None:
+        return RedirectResponse("/catalog/units", status_code=302)
+    current = (product.unit or "").strip()
+    if current and not unit_name_is_numeric(current):
+        return RedirectResponse("/catalog/units", status_code=302)
+    name = (unit or "").strip()
+    if not name:
+        error_message = "اختر وحدة قياس صحيحة."
+    elif unit_name_is_numeric(name):
+        error_message = "وحدة القياس يجب أن تكون اسماً مثل قطعة أو لتر، وليست رقماً."
+    elif len(name) > 32:
+        error_message = "اسم الوحدة طويل جداً."
+    else:
+        error_message = "الوحدة غير موجودة في قائمة وحدات القياس."
+    accepted = _accept_product_unit(db, user, unit)
+    if accepted is None:
+        return templates.TemplateResponse(
+            "catalog_units.html",
+            _units_page_ctx(request, db, user, error_message),
+            status_code=400,
+        )
+    product.unit = accepted
+    db.commit()
+    return RedirectResponse("/catalog/units", status_code=302)
+
+
+@router.post("/units/{unit_id}/edit", response_class=HTMLResponse)
+def units_edit(
+    request: Request,
+    unit_id: int,
+    db: DBSession,
+    user: User = Depends(_units_perm),
+    name_ar: str = Form(...),
+    sort_order: str = Form("0"),
+):
+    try:
+        unit = db.get(ProductUnit, unit_id)
+        if (
+            hotel_catalog_only(user)
+            and unit is not None
+            and hotel_unit_used_outside_hotel(db, unit.name_ar)
+        ):
+            raise CatalogError(
+                "لا يمكن تعديل وحدة مستخدمة في أصناف المطعم. عدّل وحدة مستلزم الفندق فقط."
+            )
+        rename_product_unit(
+            db,
+            unit_id,
+            name_ar=name_ar,
+            sort_order=int((sort_order or "0").strip() or "0"),
+        )
+        db.commit()
+    except (CatalogError, ValueError) as exc:
+        db.rollback()
+        return templates.TemplateResponse(
+            "catalog_units.html",
+            _units_page_ctx(request, db, user, str(exc)),
+            status_code=400,
+        )
     return RedirectResponse("/catalog/units", status_code=302)
 
 
@@ -1113,7 +1426,7 @@ def units_delete(
     request: Request,
     unit_id: int,
     db: DBSession,
-    _: User = Depends(_admin_perm),
+    user: User = Depends(_units_perm),
 ):
     unit = db.get(ProductUnit, unit_id)
     if unit is None:
@@ -1123,7 +1436,7 @@ def units_delete(
     except CatalogError as e:
         return templates.TemplateResponse(
             "catalog_units.html",
-            {"request": request, "units": _unit_rows(db), "error_message": str(e)},
+            _units_page_ctx(request, db, user, str(e)),
             status_code=400,
         )
     db.delete(unit)

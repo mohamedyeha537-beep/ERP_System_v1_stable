@@ -1670,7 +1670,11 @@ def pos_treasury_page(
     selected_pm_id = pm
     if selected_pm_id is not None:
         acc = db.get(PaymentMethod, selected_pm_id)
-        if acc is None or not acc.show_on_dashboard:
+        from modules.payments.shift_handoff_service import (
+            payment_method_visible_on_treasury,
+        )
+
+        if not payment_method_visible_on_treasury(acc):
             selected_pm_id = None
     if selected_pm_id is None:
         from modules.payments.service import ensure_hotel_reception_payment_methods
@@ -1837,7 +1841,11 @@ def _resolve_treasury_export_context(
     selected_pm_id = pm
     if selected_pm_id is not None:
         acc = db.get(PaymentMethod, selected_pm_id)
-        if acc is None or not acc.show_on_dashboard:
+        from modules.payments.shift_handoff_service import (
+            payment_method_visible_on_treasury,
+        )
+
+        if not payment_method_visible_on_treasury(acc):
             selected_pm_id = None
     if selected_pm_id is None:
         domain = resolve_finance_domain(user, request.session)

@@ -19,7 +19,6 @@ from modules.authz.permissions import (
     SALES_CREATE,
     SALES_EDIT_INVOICE,
     SALES_PRINT_RECEIPT,
-    SALES_VOID_AFTER_KITCHEN,
 )
 from modules.authz.service import user_has_permission
 from modules.catalog.models import DiningTable, Product, ProductCategory, ProductKind
@@ -71,6 +70,9 @@ from modules.sales.service import (
     send_draft_to_kitchen,
     send_kitchen_supplement,
     table_assignment_required,
+    table_guest_count_required,
+    parse_guest_count,
+    set_sale_guest_count,
 )
 
 router = APIRouter(prefix="/pos", tags=["pos"])
@@ -598,6 +600,18 @@ def _open_orders_panel_ctx(
     }
 
 
+def _split_web_chat_pending(rows: list) -> tuple[list, list]:
+    delivery: list = []
+    pickup: list = []
+    for order in rows:
+        fulfillment = (getattr(order, "fulfillment", None) or "PICKUP").upper()
+        if fulfillment == "DELIVERY":
+            delivery.append(order)
+        elif fulfillment in ("", "PICKUP"):
+            pickup.append(order)
+    return delivery, pickup
+
+
 def _pos_orders_hub_ctx(
     db: DBSession,
     user: User,
@@ -628,6 +642,11 @@ def _pos_orders_hub_ctx(
         if online_guest_orders_on_pos(db):
             web_chat_pending = list_pending_chat_orders(db)
     except Exception:
+        import logging
+
+        logging.getLogger("pos.web_chat").exception(
+            "failed to load pending website orders for POS orders hub"
+        )
         web_chat_pending = []
 
     psid = shift_id if shift_id is not None else _session_pos_shift_id(request)
@@ -646,18 +665,13 @@ def _pos_orders_hub_ctx(
     pos_otp_required = otp_purpose_required(db, PURPOSE_POS_REFUND)
     from modules.hotel.room_charge_admin import user_can_fix_room_invoice
     from modules.hotel.service import list_occupied_rooms_for_pos
+    from modules.sales.order_policy import user_can_apply_invoice_money_discount
 
     return {
         "orders_hub_rows": orders_hub,
         "web_chat_pending_orders": web_chat_pending,
-        "web_chat_delivery_pending": [
-            o for o in web_chat_pending if (o.fulfillment or "").upper() == "DELIVERY"
-        ],
-        "web_chat_pickup_pending": [
-            o
-            for o in web_chat_pending
-            if (o.fulfillment or "PICKUP").upper() != "DELIVERY"
-        ],
+        "web_chat_delivery_pending": _split_web_chat_pending(web_chat_pending)[0],
+        "web_chat_pickup_pending": _split_web_chat_pending(web_chat_pending)[1],
         "orders_hub_shift_options": list_pos_hub_shift_options(
             db, current_shift_id=_session_pos_shift_id(request)
         ),
@@ -668,6 +682,7 @@ def _pos_orders_hub_ctx(
             else True
         ),
         "pos_refund_otp_required": pos_otp_required,
+        "can_apply_invoice_discount": user_can_apply_invoice_money_discount(user, db),
         "treasury_pay_methods": treasury_pay_methods,
         "can_fix_room_invoice": user_can_fix_room_invoice(user),
         "occupied_rooms_for_transfer": list_occupied_rooms_for_pos(db),
@@ -738,9 +753,14 @@ def _pos_sidebar_ctx(
         handoff = get_handoff(db, sale.id)
         pipeline = build_pipeline_view(db, sale, kitchen_agg=agg, handoff=handoff)
 
-    from modules.authz.permissions import HOTEL_CHARGE, SALES_VOID_AFTER_KITCHEN
-    from modules.sales.void_service import void_supervisor_configured
+    from modules.authz.permissions import HOTEL_CHARGE
+    from modules.sales.void_service import void_auth_ready
+    from modules.sales.order_policy import (
+        user_can_apply_invoice_money_discount,
+        user_can_see_invoice_money_discount,
+    )
     from modules.security.supervisor_otp import (
+        PURPOSE_POS_DISCOUNT,
         PURPOSE_POS_VOID,
         otp_purpose_required,
         void_otp_min_amount,
@@ -754,6 +774,11 @@ def _pos_sidebar_ctx(
         if online_guest_orders_on_pos(db):
             web_chat_pending = list_pending_chat_orders(db)
     except Exception:
+        import logging
+
+        logging.getLogger("pos.web_chat").exception(
+            "failed to load pending website orders for POS live sidebar"
+        )
         web_chat_pending = []
 
     return {
@@ -767,10 +792,14 @@ def _pos_sidebar_ctx(
         "can_charge_room": charge_block is None,
         "charge_block_reason": charge_block,
         "can_hotel_charge": user_has_permission(user, HOTEL_CHARGE),
-        "can_void_after_kitchen": user_has_permission(user, SALES_VOID_AFTER_KITCHEN),
-        "void_supervisor_configured": void_supervisor_configured(db),
+        # يظهر زر الإلغاء لأي كاشير (sales:create) — التنفيذ بـ OTP أو PIN مشرف
+        "can_void_after_kitchen": user_has_permission(user, SALES_CREATE),
+        "void_supervisor_configured": void_auth_ready(db),
         "pos_void_otp_required": otp_purpose_required(db, PURPOSE_POS_VOID),
         "void_otp_min_amount": str(void_otp_min_amount(db)),
+        "can_apply_invoice_discount": user_can_apply_invoice_money_discount(user, db),
+        "show_invoice_discount": user_can_see_invoice_money_discount(user, db),
+        "pos_discount_otp_required": otp_purpose_required(db, PURPOSE_POS_DISCOUNT),
         "order_status_rows": (
             list_order_status_rows(
                 db,
@@ -806,14 +835,8 @@ def _pos_sidebar_ctx(
             else []
         ),
         "web_chat_pending_orders": web_chat_pending,
-        "web_chat_delivery_pending": [
-            o for o in web_chat_pending if (o.fulfillment or "").upper() == "DELIVERY"
-        ],
-        "web_chat_pickup_pending": [
-            o
-            for o in web_chat_pending
-            if (o.fulfillment or "PICKUP").upper() != "DELIVERY"
-        ],
+        "web_chat_delivery_pending": _split_web_chat_pending(web_chat_pending)[0],
+        "web_chat_pickup_pending": _split_web_chat_pending(web_chat_pending)[1],
         **pos_whatsapp_sidebar_ctx(db, sale),
     }
 
@@ -981,6 +1004,45 @@ def _ensure_draft_or_create(request: Request, db, user: User) -> Sale:
     request.session["draft_sale_id"] = sale.id
     db.flush()
     return sale
+
+
+_GUEST_COUNT_REQUIRED_MSG = "أدخل عدد الجالسين على الطاولة قبل إضافة أي صنف."
+
+
+def _guest_count_block_response(
+    request: Request,
+    db,
+    user: User,
+    sale: Sale,
+    open_shift,
+    *,
+    hx_only: bool = False,
+):
+    loaded = load_sale_with_lines(db, sale.id) or sale
+    if hx_only or request.headers.get("hx-request"):
+        return templates.TemplateResponse(
+            "pos_sidebar_response.html",
+            {
+                "request": request,
+                "sale": loaded,
+                "feedback": _GUEST_COUNT_REQUIRED_MSG,
+                **_pos_sidebar_ctx(db, user, request, loaded),
+            },
+        )
+    panel = _build_pos_panel(db, request)
+    return templates.TemplateResponse(
+        "pos.html",
+        {
+            "request": request,
+            "sale": loaded,
+            "error": _GUEST_COUNT_REQUIRED_MSG,
+            "feedback": None,
+            **panel,
+            **_pos_sidebar_ctx(db, user, request, loaded),
+            **_shift_template_kwargs(open_shift, db),
+        },
+        status_code=400,
+    )
 
 
 def _parse_int(v: str | None, default: int | None = None) -> int | None:
@@ -1476,15 +1538,13 @@ def pos_web_chat_rails(
         if online_guest_orders_on_pos(db):
             web_chat_pending = list_pending_chat_orders(db, limit=30)
     except Exception:
-        web_chat_pending = []
-    delivery = [
-        o for o in web_chat_pending if (o.fulfillment or "").upper() == "DELIVERY"
-    ]
-    pickup = [
-        o
-        for o in web_chat_pending
-        if (o.fulfillment or "PICKUP").upper() != "DELIVERY"
-    ]
+        import logging
+
+        logging.getLogger("pos.web_chat").exception(
+            "failed to load pending website orders for POS chat rails"
+        )
+        return HTMLResponse("", status_code=503)
+    delivery, pickup = _split_web_chat_pending(web_chat_pending)
     return templates.TemplateResponse(
         "pos_web_chat_rails_fragment.html",
         {
@@ -1692,6 +1752,8 @@ def pos_select_table(
         cur = None
     sale = cur if cur is not None else create_draft_sale(db, user.id, pos_shift_id=psid)
     sale.context_type = SaleContext.TABLE
+    if sale.table_id != tid:
+        sale.guest_count = None
     sale.table_id = tid
     sale.customer_id = None
     sale.external_order_type = ExternalOrderType.PICKUP
@@ -1703,6 +1765,64 @@ def pos_select_table(
     request.session.pop("draft_room_guest", None)
     request.session.pop("draft_room_phone", None)
     db.commit()
+    return RedirectResponse("/pos", status_code=302)
+
+
+@router.post("/set-guest-count", response_class=HTMLResponse)
+async def pos_set_guest_count(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(require_permission(SALES_CREATE)),
+):
+    """حفظ أو تعديل عدد الجالسين على طلب الطاولة الحالي."""
+    gr = _active_pos_shift_or_redirect(request, db, user)
+    if isinstance(gr, RedirectResponse):
+        return gr
+    sale = _get_current_draft(request, db, user)
+    if sale is None or sale.context_type != SaleContext.TABLE or sale.table_id is None:
+        msg = "اختر الطاولة أولاً ثم أدخل عدد الجالسين."
+        if request.headers.get("hx-request"):
+            loaded = sale
+            return templates.TemplateResponse(
+                "pos_sidebar_response.html",
+                {
+                    "request": request,
+                    "sale": loaded,
+                    "feedback": msg,
+                    **_pos_sidebar_ctx(db, user, request, loaded),
+                },
+            )
+        return RedirectResponse("/pos?ctx_err=" + quote(msg), status_code=302)
+    form = await request.form()
+    try:
+        count = parse_guest_count(form.get("guest_count"))
+        set_sale_guest_count(db, sale, count)
+        db.commit()
+    except SalesError as exc:
+        db.rollback()
+        if request.headers.get("hx-request"):
+            loaded = load_sale_with_lines(db, sale.id) or sale
+            return templates.TemplateResponse(
+                "pos_sidebar_response.html",
+                {
+                    "request": request,
+                    "sale": loaded,
+                    "feedback": str(exc),
+                    **_pos_sidebar_ctx(db, user, request, loaded),
+                },
+            )
+        return RedirectResponse("/pos?ctx_err=" + quote(str(exc)), status_code=302)
+    loaded = load_sale_with_lines(db, sale.id) or sale
+    if request.headers.get("hx-request"):
+        return templates.TemplateResponse(
+            "pos_sidebar_response.html",
+            {
+                "request": request,
+                "sale": loaded,
+                "feedback": None,
+                **_pos_sidebar_ctx(db, user, request, loaded),
+            },
+        )
     return RedirectResponse("/pos", status_code=302)
 
 
@@ -1953,6 +2073,12 @@ async def pos_add_line(
             status_code=400,
         )
 
+    # تعديل ملاحظة بند قائم لا يُعد إضافة صنف.
+    if table_guest_count_required(sale) and not (line_id or "").strip():
+        return _guest_count_block_response(
+            request, db, user, sale, open_shift
+        )
+
     # حماية: في سياق ROOM يجب اختيار شقة قبل أي إضافة.
     if (
         sale.context_type == SaleContext.ROOM
@@ -2132,6 +2258,11 @@ def pos_barcode_scan(
             },
         )
 
+    if table_guest_count_required(sale):
+        return _guest_count_block_response(
+            request, db, user, sale, gr, hx_only=True
+        )
+
     # حماية: في سياق ROOM يجب اختيار شقة قبل أي إضافة.
     if (
         sale.context_type == SaleContext.ROOM
@@ -2208,8 +2339,19 @@ def pos_adjust_line(
         return gr
     sale = _ensure_draft_or_create(request, db, user)
     feedback = None
+    parse_failed = False
     try:
         d = Decimal((delta or "0").strip())
+    except (InvalidOperation, ValueError):
+        d = Decimal("0")
+        parse_failed = True
+    if not parse_failed and d > 0 and table_guest_count_required(sale):
+        return _guest_count_block_response(
+            request, db, user, sale, gr, hx_only=True
+        )
+    try:
+        if parse_failed:
+            raise SalesError("الكمية غير صالحة.")
         adjust_line_quantity(db, sale.id, line_id, d)
         if d > 0:
             sup_msg = _maybe_send_kitchen_supplement(db, sale, user)
@@ -2272,10 +2414,11 @@ def pos_void_sent_line(
     request: Request,
     line_id: int,
     db: DBSession,
-    user: User = Depends(require_permission(SALES_VOID_AFTER_KITCHEN)),
+    user: User = Depends(require_permission(SALES_CREATE)),
     void_reason: str = Form(""),
     supervisor_pin: str = Form(""),
     void_otp: str = Form(""),
+    void_qty: str = Form(""),
 ):
     gr = _active_pos_shift_or_redirect(request, db, user)
     if isinstance(gr, RedirectResponse):
@@ -2288,56 +2431,64 @@ def pos_void_sent_line(
         )
     from modules.sales.void_service import (
         VoidError,
-        authenticate_void_supervisor,
+        authorize_void_approver,
         void_pin_failure_can_request_supervisor,
         void_sent_line,
+        void_sent_line_qty,
     )
 
     feedback = None
     sale_cancelled = False
     try:
-        supervisor = authenticate_void_supervisor(db, supervisor_pin)
         loaded_pre = load_sale_with_lines(db, sale.id)
-        line_amt = Decimal("0")
+        sent_q = Decimal("0")
+        unit_price = Decimal("0")
         if loaded_pre is not None:
             for ln in loaded_pre.lines or []:
                 if int(ln.id) == int(line_id):
                     from modules.sales.service import line_kitchen_sent_qty
 
                     sent_q = line_kitchen_sent_qty(ln)
-                    line_amt = (Decimal(str(ln.unit_price or 0)) * sent_q).quantize(
-                        Decimal("0.001")
-                    )
+                    unit_price = Decimal(str(ln.unit_price or 0))
                     break
-        from modules.platform.business_domain import BusinessDomain
-        from modules.security.supervisor_otp import (
-            PURPOSE_POS_VOID,
-            SupervisorOtpError,
-            require_otp_or_skip,
-            void_otp_required_for,
-        )
-
-        if void_otp_required_for(db, is_full_sale=False, amount=line_amt):
+        qty_raw = (void_qty or "").strip()
+        partial_qty: Decimal | None = None
+        if qty_raw:
             try:
-                require_otp_or_skip(
-                    db,
-                    purpose=PURPOSE_POS_VOID,
-                    domain=BusinessDomain.RESTAURANT,
-                    ref_type="sale",
-                    ref_id=int(sale.id),
-                    code=void_otp,
-                    sale_id=int(sale.id),
+                partial_qty = Decimal(qty_raw.replace(",", "."))
+            except Exception as exc:  # noqa: BLE001
+                raise VoidError("كمية الإلغاء غير صالحة.") from exc
+            if partial_qty <= 0:
+                raise VoidError("كمية الإلغاء يجب أن تكون أكبر من صفر.")
+            if sent_q > 0 and partial_qty > sent_q:
+                raise VoidError(
+                    f"لا يمكن إلغاء أكثر من الكمية المُرسلة للمطبخ ({sent_q})."
                 )
-            except SupervisorOtpError as exc:
-                raise VoidError(str(exc)) from exc
-        void_sent_line(
+        supervisor = authorize_void_approver(
             db,
-            sale_id=sale.id,
-            line_id=line_id,
-            reason=void_reason,
-            supervisor=supervisor,
-            user_id=user.id,
+            sale_id=int(sale.id),
+            supervisor_pin=supervisor_pin,
+            void_otp=void_otp,
         )
+        if partial_qty is not None:
+            void_sent_line_qty(
+                db,
+                sale_id=sale.id,
+                line_id=line_id,
+                void_qty=partial_qty,
+                reason=void_reason,
+                supervisor=supervisor,
+                user_id=user.id,
+            )
+        else:
+            void_sent_line(
+                db,
+                sale_id=sale.id,
+                line_id=line_id,
+                reason=void_reason,
+                supervisor=supervisor,
+                user_id=user.id,
+            )
         loaded = load_sale_with_lines(db, sale.id)
         if loaded is None or loaded.status == SaleStatus.CANCELLED:
             sale_cancelled = True
@@ -2395,7 +2546,7 @@ def pos_void_sent_line(
 def pos_void_sent_sale(
     request: Request,
     db: DBSession,
-    user: User = Depends(require_permission(SALES_VOID_AFTER_KITCHEN)),
+    user: User = Depends(require_permission(SALES_CREATE)),
     void_reason: str = Form(""),
     supervisor_pin: str = Form(""),
     void_otp: str = Form(""),
@@ -2411,7 +2562,7 @@ def pos_void_sent_sale(
         )
     from modules.sales.void_service import (
         VoidError,
-        authenticate_void_supervisor,
+        authorize_void_approver,
         void_pin_failure_can_request_supervisor,
         void_sent_sale,
     )
@@ -2419,30 +2570,12 @@ def pos_void_sent_sale(
     feedback = None
     table_id = sale.table_id
     try:
-        supervisor = authenticate_void_supervisor(db, supervisor_pin)
-        from modules.platform.business_domain import BusinessDomain
-        from modules.security.supervisor_otp import (
-            PURPOSE_POS_VOID,
-            SupervisorOtpError,
-            require_otp_or_skip,
-            void_otp_required_for,
+        supervisor = authorize_void_approver(
+            db,
+            sale_id=int(sale.id),
+            supervisor_pin=supervisor_pin,
+            void_otp=void_otp,
         )
-
-        if void_otp_required_for(
-            db, is_full_sale=True, amount=Decimal(str(sale.total or 0))
-        ):
-            try:
-                require_otp_or_skip(
-                    db,
-                    purpose=PURPOSE_POS_VOID,
-                    domain=BusinessDomain.RESTAURANT,
-                    ref_type="sale",
-                    ref_id=int(sale.id),
-                    code=void_otp,
-                    sale_id=int(sale.id),
-                )
-            except SupervisorOtpError as exc:
-                raise VoidError(str(exc)) from exc
         void_sent_sale(
             db,
             sale_id=sale.id,
@@ -2800,7 +2933,7 @@ def pos_order_change_payment(
 def pos_void_otp_request(
     request: Request,
     db: DBSession,
-    user: User = Depends(require_permission(SALES_VOID_AFTER_KITCHEN)),
+    user: User = Depends(require_permission(SALES_CREATE)),
     sale_id: str = Form(""),
 ):
     from fastapi.responses import JSONResponse
@@ -3666,6 +3799,7 @@ def print_receipt(
         resolve_sale_doc_kind,
         restaurant_sale_doc_title,
     )
+    from modules.sales.order_policy import user_can_apply_invoice_money_discount
     from modules.settings.service import (
         PAPER_ORIENTATIONS,
         get_receipt_orientation,
@@ -3790,6 +3924,9 @@ def print_receipt(
             "show_paid_stamp": True,
             "silent_print_url": f"/pos/receipt/{sale.id}/silent-print",
             "can_edit_invoice": user_has_permission(user, SALES_EDIT_INVOICE),
+            "can_apply_invoice_discount": user_can_apply_invoice_money_discount(
+                user, db
+            ),
             "back_href": back_href,
             "back_label": back_label,
             **delivery_ctx,
@@ -3872,6 +4009,7 @@ def pos_set_table(
     if isinstance(gr, RedirectResponse):
         return gr
     sale = _ensure_draft_or_create(request, db, user)
+    old_tid = sale.table_id
     raw = (table_id or "").strip()
     if not raw:
         sale.table_id = None
@@ -3888,6 +4026,8 @@ def pos_set_table(
                 sale.table_id = None
         else:
             sale.table_id = None
+    if sale.table_id != old_tid:
+        sale.guest_count = None
     db.commit()
     return RedirectResponse("/pos", status_code=302)
 
@@ -4084,9 +4224,13 @@ def pos_set_context(
             tid = None
         if tid is not None:
             t = db.get(DiningTable, tid)
-            sale.table_id = tid if (t is not None and t.is_active) else None
+            new_tid = tid if (t is not None and t.is_active) else None
+            if sale.table_id != new_tid:
+                sale.guest_count = None
+            sale.table_id = new_tid
         else:
             sale.table_id = None
+            sale.guest_count = None
     db.commit()
     return RedirectResponse("/pos", status_code=302)
 
@@ -4405,6 +4549,268 @@ def pos_cancel_open_order(
         db.rollback()
         return RedirectResponse("/pos?ctx_err=" + quote(str(e)), status_code=302)
     return RedirectResponse("/pos", status_code=302)
+
+
+def _parse_discount_amount(raw: str | None) -> Decimal | None:
+    try:
+        amount = Decimal(str(raw or "").strip().replace(",", "."))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if amount <= 0:
+        return None
+    return amount.quantize(Decimal("0.001"))
+
+
+@router.post("/discount-otp/request")
+async def pos_discount_otp_request(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(require_permission(SALES_CREATE)),
+):
+    """إرسال رمز واتساب لمشرف المطعم قبل خصم فاتورة من جلسة البيع."""
+    from modules.platform.business_domain import BusinessDomain
+    from modules.sales.order_policy import user_can_apply_invoice_money_discount
+    from modules.security.supervisor_otp import (
+        PURPOSE_POS_DISCOUNT,
+        SupervisorOtpError,
+        request_refund_otp,
+        stash_pos_discount_pending,
+    )
+
+    gr = _active_pos_shift_or_redirect(request, db, user)
+    if isinstance(gr, RedirectResponse):
+        return JSONResponse({"ok": False, "error": "لا توجد وردية نشطة."}, status_code=401)
+    if not user_can_apply_invoice_money_discount(user, db):
+        return JSONResponse(
+            {"ok": False, "error": "خصم الفاتورة غير مفعّل أو ليست لديك صلاحية طلبه."},
+            status_code=403,
+        )
+    form = await request.form()
+    try:
+        sid = int(str(form.get("sale_id") or "").strip())
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "رقم الطلب غير صالح."}, status_code=400)
+    amount = _parse_discount_amount(str(form.get("discount_amount") or ""))
+    if amount is None:
+        return JSONResponse(
+            {"ok": False, "error": "أدخل مبلغ خصم صالحاً قبل طلب الرمز."},
+            status_code=400,
+        )
+    sale = load_sale_with_lines(db, sid)
+    if sale is None:
+        return JSONResponse({"ok": False, "error": "الطلب غير موجود."}, status_code=400)
+    if sale.status == SaleStatus.DRAFT:
+        draft = _get_current_draft(request, db, user)
+        if draft is None or int(draft.id) != sid:
+            return JSONResponse(
+                {"ok": False, "error": "الفاتورة ليست النشطة في جلستك."},
+                status_code=400,
+            )
+    elif sale.status != SaleStatus.COMPLETED:
+        return JSONResponse(
+            {"ok": False, "error": "لا يمكن خصم هذه الفاتورة."},
+            status_code=400,
+        )
+    stash_pos_discount_pending(
+        request.session,
+        sale_id=sid,
+        discount_amount=str(amount),
+    )
+    try:
+        result = request_refund_otp(
+            db,
+            purpose=PURPOSE_POS_DISCOUNT,
+            domain=BusinessDomain.RESTAURANT,
+            ref_type="sale",
+            ref_id=sid,
+            ref_label=f"خصم فاتورة مطعم #{sid} بمبلغ {amount} د.ل",
+            requested_by_user_id=getattr(user, "id", None),
+        )
+    except SupervisorOtpError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse(
+        {
+            "ok": True,
+            "sent_to": result.get("sent_to") or 1,
+            "expires_in": result.get("expires_in"),
+        }
+    )
+
+
+@router.post("/apply-discount", response_class=HTMLResponse)
+async def pos_apply_discount(
+    request: Request,
+    db: DBSession,
+    user: User = Depends(require_permission(SALES_CREATE)),
+):
+    """خصم مبلغ ثابت على الطلب المفتوح — يظهر للكاشير ويُنفَّذ برمز/كود التفويض."""
+    from modules.sales.invoice_discount_auth import (
+        InvoiceDiscountAuthError,
+        authorize_invoice_money_discount,
+        consume_invoice_money_discount_otp,
+    )
+    from modules.sales.invoice_edit import (
+        InvoiceEditError,
+        apply_open_sale_money_discount,
+    )
+    from modules.sales.order_policy import user_can_apply_invoice_money_discount
+
+    gr = _active_pos_shift_or_redirect(request, db, user)
+    if isinstance(gr, RedirectResponse):
+        return gr
+    if not user_can_apply_invoice_money_discount(user, db):
+        return RedirectResponse(
+            "/pos?ctx_err="
+            + quote("خصم الفاتورة غير مفعّل أو ليس لديك صلاحية تطبيقه."),
+            status_code=302,
+        )
+    form = await request.form()
+    raw_sid = str(form.get("sale_id") or "").strip()
+    sale = None
+    if raw_sid.isdigit():
+        sale = get_draft_sale(db, int(raw_sid))
+        if sale is not None:
+            request.session["draft_sale_id"] = int(sale.id)
+    if sale is None:
+        sale = _get_current_draft(request, db, user)
+    if sale is None:
+        return RedirectResponse(
+            "/pos?ctx_err=" + quote("افتح الطلب أولاً ثم طبّق الخصم."),
+            status_code=302,
+        )
+    psid = _session_pos_shift_id(request)
+    if (
+        sale.pos_shift_id is not None
+        and psid is not None
+        and int(sale.pos_shift_id) != int(psid)
+    ):
+        return RedirectResponse(
+            "/pos?ctx_err=" + quote("هذا الطلب ليس ضمن جلسة البيع الحالية."),
+            status_code=302,
+        )
+    amount = _parse_discount_amount(str(form.get("discount_amount") or ""))
+    reason = str(form.get("discount_reason") or "").strip() or None
+    otp = "".join(ch for ch in str(form.get("discount_otp") or "") if ch.isdigit())
+    pin = "".join(ch for ch in str(form.get("supervisor_pin") or "") if ch.isdigit())
+    if amount is None:
+        return RedirectResponse(
+            "/pos?ctx_err=" + quote("أدخل مبلغ خصم صالحاً أكبر من صفر."),
+            status_code=302,
+        )
+    try:
+        supervisor = authorize_invoice_money_discount(
+            db,
+            sale_id=int(sale.id),
+            discount_amount=amount,
+            supervisor_pin=pin,
+            discount_otp=otp,
+            session=request.session,
+        )
+        apply_open_sale_money_discount(
+            db,
+            sale_id=int(sale.id),
+            discount_amount=amount,
+            user_id=user.id,
+            reason=reason,
+        )
+        if supervisor is None:
+            consume_invoice_money_discount_otp(
+                db,
+                sale_id=int(sale.id),
+                discount_otp=otp,
+                session=request.session,
+            )
+        db.commit()
+    except (InvoiceDiscountAuthError, InvoiceEditError) as exc:
+        db.rollback()
+        return RedirectResponse(
+            "/pos?ctx_err=" + quote(str(exc)),
+            status_code=302,
+        )
+    return RedirectResponse(
+        "/pos?ctx_ok=" + quote("تم تطبيق الخصم على الطلب."),
+        status_code=302,
+    )
+
+
+@router.post("/invoices/{sale_id}/apply-discount", response_class=HTMLResponse)
+async def pos_apply_completed_invoice_discount(
+    request: Request,
+    sale_id: int,
+    db: DBSession,
+    user: User = Depends(require_permission(SALES_CREATE)),
+):
+    """خصم فاتورة مكتملة من جلسة الكاشير — يظهر للكاشير ويُنفَّذ برمز/كود التفويض."""
+    from modules.sales.invoice_discount_auth import (
+        InvoiceDiscountAuthError,
+        authorize_invoice_money_discount,
+        consume_invoice_money_discount_otp,
+    )
+    from modules.sales.invoice_edit import (
+        InvoiceEditError,
+        apply_invoice_money_discount,
+    )
+    from modules.sales.order_policy import user_can_apply_invoice_money_discount
+
+    gr = _active_pos_shift_or_redirect(request, db, user)
+    if isinstance(gr, RedirectResponse):
+        return gr
+    if not user_can_apply_invoice_money_discount(user, db):
+        return RedirectResponse(
+            "/pos?orders=1&ctx_err="
+            + quote("خصم الفاتورة غير مفعّل أو ليس لديك صلاحية تطبيقه."),
+            status_code=302,
+        )
+    form = await request.form()
+    amount = _parse_discount_amount(str(form.get("discount_amount") or ""))
+    reason = str(form.get("discount_reason") or "").strip() or None
+    otp = "".join(ch for ch in str(form.get("discount_otp") or "") if ch.isdigit())
+    pin = "".join(ch for ch in str(form.get("supervisor_pin") or "") if ch.isdigit())
+    if amount is None:
+        return RedirectResponse(
+            "/pos?orders=1&ctx_err=" + quote("أدخل مبلغ خصم صالحاً أكبر من صفر."),
+            status_code=302,
+        )
+    try:
+        supervisor = authorize_invoice_money_discount(
+            db,
+            sale_id=int(sale_id),
+            discount_amount=amount,
+            supervisor_pin=pin,
+            discount_otp=otp,
+            session=request.session,
+        )
+        apply_invoice_money_discount(
+            db,
+            sale_id=int(sale_id),
+            discount_amount=amount,
+            user_id=user.id,
+            reason=reason,
+        )
+        if supervisor is None:
+            consume_invoice_money_discount_otp(
+                db,
+                sale_id=int(sale_id),
+                discount_otp=otp,
+                session=request.session,
+            )
+        db.commit()
+    except InsufficientStock as exc:
+        db.rollback()
+        return RedirectResponse(
+            "/pos?orders=1&ctx_err=" + quote(str(exc)),
+            status_code=302,
+        )
+    except (InvoiceDiscountAuthError, InvoiceEditError) as exc:
+        db.rollback()
+        return RedirectResponse(
+            "/pos?orders=1&ctx_err=" + quote(str(exc)),
+            status_code=302,
+        )
+    return RedirectResponse(
+        "/pos?orders=1&ctx_ok=" + quote("تم تطبيق الخصم على الفاتورة."),
+        status_code=302,
+    )
 
 
 @router.post("/cancel-draft", response_class=HTMLResponse)

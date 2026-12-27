@@ -142,7 +142,10 @@ def warehouses_transfer_page(
     main = get_main_warehouse(db)
     branches = list_branch_warehouses(db)
     products = list_stockable_products(db)
-    balances = {p.id: get_balance(db, p.id, main.id) for p in products}
+    from modules.inventory.service import _movement_sums_for_warehouse
+
+    sums = _movement_sums_for_warehouse(db, main.id)
+    balances = {p.id: sums.get(p.id, Decimal("0")) for p in products}
     return templates.TemplateResponse(
         "admin_warehouse_transfer.html",
         {

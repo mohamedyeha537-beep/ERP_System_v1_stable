@@ -5,11 +5,12 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.datetime_local import format_local_dt, local_day_start_utc, now_local, to_local
 from modules.hr.models import AttendanceRecord, AttendanceSource, Employee, EmployeeStatus, ZkProcessedPunch
 from modules.hr import service as hr
 from modules.hr.zkbio_config import (
@@ -61,12 +62,21 @@ def _normalize_punch_state(punch_state) -> str:
     return str(punch_state).strip()
 
 
+def punch_local_date(punch_time: datetime) -> date:
+    """يوم البصمة حسب تقويم المتجر، لا يوم خادم ZKBioTime."""
+    local = to_local(_ensure_aware(punch_time))
+    if isinstance(local, datetime):
+        return local.date()
+    return _ensure_aware(punch_time).date()
+
+
 def _day_punch_index(
     cfg: ZkBioDbConfig, emp_code: str, tx_id: int, punch_time: datetime
 ) -> int:
-    """ترتيب البصمة في اليوم (1=أول بصمة → دخول، 2=خروج، …)."""
-    when = punch_time if punch_time.tzinfo else punch_time.replace(tzinfo=timezone.utc)
-    punch_day = when.date()
+    """ترتيب البصمة في اليوم المحلي (1=أول بصمة → دخول، 2=خروج، …)."""
+    punch_day = punch_local_date(punch_time)
+    day_start = local_day_start_utc(punch_day)
+    day_end = day_start + timedelta(days=1)
     conn = _connect(cfg)
     try:
         with conn.cursor() as cur:
@@ -76,9 +86,10 @@ def _day_punch_index(
                 FROM iclock_transaction
                 WHERE TRIM(COALESCE(emp_code, '')) = %s
                   AND id <= %s
-                  AND punch_time::date = %s::date
+                  AND punch_time >= %s
+                  AND punch_time < %s
                 """,
-                (emp_code, tx_id, punch_day),
+                (emp_code, tx_id, day_start, day_end),
             )
             return int(cur.fetchone()[0] or 0)
     finally:
@@ -476,6 +487,91 @@ def _sync_zkbio_punches_locked(
     return result
 
 
+def _empty_device_snapshot() -> dict:
+    return {
+        "last_punch_at": "",
+        "last_punch_emp_code": "",
+        "device_alias": "",
+        "device_ip": "",
+        "device_last_activity": "",
+        "device_online": False,
+        "device_warning": "",
+    }
+
+
+def _zk_device_snapshot(cfg: ZkBioDbConfig) -> dict:
+    snap = _empty_device_snapshot()
+    conn = _connect(cfg)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT punch_time, emp_code
+                FROM iclock_transaction
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            )
+            punch = cur.fetchone()
+            cur.execute(
+                """
+                SELECT alias, ip_address, last_activity, sn
+                FROM iclock_terminal
+                ORDER BY id ASC
+                LIMIT 1
+                """
+            )
+            terminal = cur.fetchone()
+    finally:
+        conn.close()
+
+    last_punch = punch[0] if punch else None
+    last_code = (punch[1] or "").strip() if punch else ""
+    alias = ""
+    ip = ""
+    last_activity = None
+    if terminal:
+        alias = (terminal[0] or terminal[3] or "").strip()
+        ip = (terminal[1] or "").strip()
+        last_activity = terminal[2]
+
+    snap["last_punch_at"] = format_local_dt(last_punch) if last_punch else ""
+    snap["last_punch_emp_code"] = last_code
+    snap["device_alias"] = alias
+    snap["device_ip"] = ip
+    snap["device_last_activity"] = (
+        format_local_dt(last_activity) if last_activity else ""
+    )
+
+    online = False
+    now_utc = datetime.now(timezone.utc)
+    if last_activity is not None:
+        activity = _ensure_aware(last_activity)
+        online = (now_utc - activity) <= timedelta(minutes=15)
+    if not online and last_punch is not None:
+        punch_at = _ensure_aware(last_punch)
+        online = (now_utc - punch_at) <= timedelta(minutes=15)
+    snap["device_online"] = online
+
+    stale_punch = True
+    if last_punch is not None:
+        local_punch = to_local(_ensure_aware(last_punch))
+        if isinstance(local_punch, datetime):
+            stale_punch = local_punch.date() < now_local().date()
+    if not online:
+        last_seen = snap["last_punch_at"] or "لا توجد بصمات"
+        snap["device_warning"] = (
+            "جهاز البصمة غير متصل الآن بـ ZKBioTime، لذلك لن تظهر البصمات الجديدة في المنظومة. "
+            f"آخر بصمة وصلت: {last_seen}."
+        )
+    elif stale_punch:
+        snap["device_warning"] = (
+            "الجهاز متصل لكن لا توجد بصمة اليوم بعد. آخر بصمة وصلت: "
+            f"{snap['last_punch_at'] or '—'}."
+        )
+    return snap
+
+
 def get_sync_status(db: Session) -> dict:
     cfg = get_zkbio_db_config(db)
     ok, conn_msg = (
@@ -483,13 +579,16 @@ def get_sync_status(db: Session) -> dict:
     )
     linked = len(_employees_by_zk_code(db))
     max_tx = 0
+    device = _empty_device_snapshot()
     if cfg and ok:
         try:
             max_tx = _cached_max_transaction_id(cfg)
+            device = _zk_device_snapshot(cfg)
         except Exception as exc:  # noqa: BLE001
             ok = False
             conn_msg = f"تعذّر قراءة بصمات ZKBioTime: {exc}"
     stored_id = get_int(db, "zk_last_transaction_id", 0)
+    last_sync_raw = get_setting(db, "zk_last_sync_at", "")
     return {
         "enabled": get_bool(db, "zk_sync_enabled", zkbio_install_detected()),
         "detected": zkbio_install_detected(),
@@ -503,11 +602,12 @@ def get_sync_status(db: Session) -> dict:
         "last_transaction_id": stored_id,
         "max_transaction_id": max_tx,
         "cursor_ok": stored_id <= max_tx if max_tx else True,
-        "last_sync_at": get_setting(db, "zk_last_sync_at", ""),
+        "last_sync_at": format_local_dt(last_sync_raw) if last_sync_raw else "",
         "last_sync_error": get_setting(db, "zk_last_sync_error", ""),
         "linked_employees": linked,
         "host": cfg.host if cfg else "",
         "port": cfg.port if cfg else 0,
         "dbname": cfg.dbname if cfg else "",
         "db_user": cfg.user if cfg else "",
+        **device,
     }

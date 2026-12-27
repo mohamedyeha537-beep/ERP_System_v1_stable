@@ -11,6 +11,7 @@ from app.deps import DBSession, require_any_permission, require_permission
 from app.jinja_env import templates
 from modules.authz.kiosk import requires_hotel_shift_pin
 from modules.authz.models import User
+from modules.authz.capability import can_correct_hotel_payment
 from modules.authz.permissions import (
     HOTEL_BOOKING_CHECKIN,
     HOTEL_BOOKING_CREATE,
@@ -323,6 +324,9 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
             close_rows = []
             close_rows_error = f"تعذّر تحميل بنود العدّ: {exc}"
     expenses = list_shift_expenses(db, open_s.id) if open_s else []
+    for e in expenses:
+        setattr(e, "is_wallet_refund", is_wallet_refund_expense(e))
+        setattr(e, "display_label", expense_display_label(e))
     methods = list_hotel_expense_methods(db) if open_s else []
     expense_ui = hotel_shift_expense_ui_context(db) if open_s else {
         "shift_expense_categories": [],
@@ -421,6 +425,7 @@ def hotel_shift_page(request: Request, db: DBSession, user: User = Depends(_shif
             if open_s
             else 0,
             "is_system_admin": is_system_admin(user),
+            "can_cancel_wallet_payout": is_system_admin(user),
         },
     )
 
@@ -892,6 +897,8 @@ def hotel_shift_report(
     from modules.hotel.revenue_stats import hotel_collections_detail
     from modules.hotel.shift_handoff import get_next_hotel_shift_pending_handoff
     from modules.hotel.shift_models import HotelShiftStatus
+    from modules.payments.service import list_hotel_reception_collection_methods
+    from modules.platform.business_domain import is_system_admin
 
     def _pm_kind(name: str | None) -> str:
         text = (name or "").strip()
@@ -985,6 +992,22 @@ def hotel_shift_report(
 
     hof_cash_def, hof_bank_def = _hotel_handoff_defaults(db, shift)
 
+    allow_payment_correction = can_correct_hotel_payment(user) and (
+        shift.status == HotelShiftStatus.OPEN
+        or (
+            shift.status == HotelShiftStatus.CLOSED
+            and getattr(shift, "treasury_handoff_at", None) is None
+        )
+    )
+    reception_methods = []
+    if allow_payment_correction:
+        try:
+            reception_methods = list_hotel_reception_collection_methods(
+                db, only_active=True, user=None
+            )
+        except Exception:  # noqa: BLE001
+            reception_methods = []
+
     return templates.TemplateResponse(
         "hotel/shift_report.html",
         {
@@ -1015,6 +1038,8 @@ def hotel_shift_report(
             "can_revoke_handoff": can_revoke_handoff,
             "can_reopen_shift": can_reopen_closed_shift(user)
             and shift.status == HotelShiftStatus.CLOSED,
+            "can_correct_hotel_payment": allow_payment_correction,
+            "reception_methods": reception_methods,
             "next_handoff_shift_id": next_hof.id if next_hof else None,
             "reception_cash_balance": reception_cash_balance,
             "reception_bank_balance": reception_bank_balance,
@@ -1023,7 +1048,80 @@ def hotel_shift_report(
             "bank_default": shift.counted_bank or shift.expected_bank or 0,
             "handoff_cash_default": hof_cash_def,
             "handoff_bank_default": hof_bank_def,
+            "can_cancel_wallet_payout": is_system_admin(user)
+            and shift.status == HotelShiftStatus.OPEN,
         },
+    )
+
+
+@shifts_router.post("/shift/{shift_id}/correct-payment", response_class=HTMLResponse)
+def hotel_shift_correct_payment(
+    request: Request,
+    shift_id: int,
+    db: DBSession,
+    user: User = Depends(_shift_view),
+    payment_id: str = Form(...),
+    new_payment_method_id: str = Form(...),
+    reason: str = Form(""),
+):
+    """تصحيح وسيلة قبض حجز على تقرير الجلسة (كاش ↔ مصرف) حتى بعد الإقفال."""
+    from modules.hotel.booking_models import HotelBookingPayment
+    from modules.hotel.payment_correction import (
+        HotelPaymentCorrectionError,
+        correct_hotel_booking_payment_method,
+    )
+
+    report_url = f"/admin/hotel/shift/{shift_id}/report"
+    if not can_correct_hotel_payment(user):
+        return RedirectResponse(
+            f"{report_url}?error={quote('لا تملك صلاحية تصحيح وسيلة الدفع.')}",
+            status_code=302,
+        )
+    try:
+        pid = int(str(payment_id).strip())
+        mid = int(str(new_payment_method_id).strip())
+    except (TypeError, ValueError):
+        return RedirectResponse(
+            f"{report_url}?error={quote('بيانات التصحيح غير صالحة.')}",
+            status_code=302,
+        )
+
+    hp = db.get(HotelBookingPayment, pid)
+    if hp is None:
+        return RedirectResponse(
+            f"{report_url}?error={quote('دفعة الحجز غير موجودة.')}",
+            status_code=302,
+        )
+    if hp.hotel_shift_id is not None and int(hp.hotel_shift_id) != int(shift_id):
+        return RedirectResponse(
+            f"{report_url}?error={quote('الدفعة لا تتبع هذه الجلسة.')}",
+            status_code=302,
+        )
+
+    try:
+        correct_hotel_booking_payment_method(
+            db,
+            pid,
+            mid,
+            user_id=user.id,
+            reason=reason,
+        )
+        db.commit()
+    except HotelPaymentCorrectionError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"{report_url}?error={quote(str(e))}",
+            status_code=302,
+        )
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            f"{report_url}?error={quote(f'فشل التصحيح: {e}')}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"{report_url}?saved=payment_corrected",
+        status_code=302,
     )
 
 

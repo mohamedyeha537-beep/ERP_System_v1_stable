@@ -154,6 +154,11 @@ def room_order_url(base: str, token: str) -> str:
     return f"{base.rstrip('/')}/order/r/{token}"
 
 
+def menu_browse_url(base: str) -> str:
+    """رابط منيو التصفح المشترك (بدون سلة) لكل الطاولات والشقق."""
+    return f"{base.rstrip('/')}/menu"
+
+
 def _channel_flag(cat: ProductCategory, channel: Channel) -> bool:
     if channel == CHANNEL_TABLE:
         return bool(getattr(cat, "show_in_table_menu", True))
@@ -177,6 +182,94 @@ def visible_category_ids(db: Session, channel: Channel) -> frozenset[int]:
         if ok:
             visible.add(int(cat.id))
     return frozenset(visible)
+
+
+def visible_browse_category_ids(
+    db: Session, *, cats: list[ProductCategory] | None = None
+) -> frozenset[int]:
+    """فئات منيو التصفح: اتحاد طاولات + شقق."""
+    if cats is None:
+        cats = list(db.scalars(select(ProductCategory)).all())
+    by_id = {int(c.id): c for c in cats}
+    visible: set[int] = set()
+    for cat in cats:
+        for channel in (CHANNEL_TABLE, CHANNEL_ROOM):
+            cur: ProductCategory | None = cat
+            ok = True
+            while cur is not None:
+                if not _channel_flag(cur, channel):
+                    ok = False
+                    break
+                cur = by_id.get(int(cur.parent_id)) if cur.parent_id else None
+            if ok:
+                visible.add(int(cat.id))
+                break
+    return frozenset(visible)
+
+
+def list_browse_menu_products(
+    db: Session, *, visible: frozenset[int] | None = None
+) -> list[Product]:
+    """أصناف منيو التصفح المشترك (أسعار البيع الفعلية، بدون سلة)."""
+    stmt = (
+        select(Product)
+        .options(selectinload(Product.category))
+        .where(
+            Product.kind == ProductKind.FINAL_SELLABLE,
+            Product.is_active.is_(True),
+            Product.sell_price.isnot(None),
+        )
+        .order_by(Product.name_ar.asc())
+    )
+    if visible is None:
+        visible = visible_browse_category_ids(db)
+    out: list[Product] = []
+    for p in db.scalars(stmt).all():
+        if p.category_id is not None and int(p.category_id) not in visible:
+            continue
+        out.append(p)
+    return out
+
+
+def build_browse_menu_sections(db: Session) -> dict[str, Any]:
+    """أقسام + فئات + منتجات لصفحة /menu (تصفح فقط)."""
+    from modules.shop.service import _build_sections_and_categories, _product_image_url
+
+    all_cats = list(db.scalars(select(ProductCategory)).all())
+    visible = visible_browse_category_ids(db, cats=all_cats)
+    products = list_browse_menu_products(db, visible=visible)
+
+    class _CatProxy:
+        def __init__(self, c: ProductCategory, ok: bool):
+            self.id = c.id
+            self.name_ar = c.name_ar
+            self.parent_id = c.parent_id
+            self.sort_order = c.sort_order
+            self.show_in_shop = ok
+
+    proxied = [_CatProxy(c, int(c.id) in visible) for c in all_cats]
+    sections, categories, filter_map = _build_sections_and_categories(
+        products, proxied  # type: ignore[arg-type]
+    )
+    prod_payload: list[dict[str, Any]] = []
+    for p in products:
+        price = Decimal(str(p.sell_price)).quantize(Decimal("0.001"))
+        prod_payload.append(
+            {
+                "id": int(p.id),
+                "name_ar": p.name_ar,
+                "sell_price": str(price),
+                "image_url": _product_image_url(p),
+                "category_id": int(p.category_id) if p.category_id else None,
+                "category_name": p.category.name_ar if p.category else None,
+            }
+        )
+    return {
+        "sections": sections,
+        "categories": categories,
+        "filter_map": filter_map,
+        "products": prod_payload,
+    }
 
 
 def effective_sell_price(product: Product, channel: Channel) -> Decimal | None:

@@ -68,7 +68,12 @@ def get_pricing_event(db: Session, event_id: int) -> HotelPricingEvent | None:
 def active_events_covering_night(
     db: Session, *, night: date, property_id: int = 1
 ) -> list[HotelPricingEvent]:
-    return list(
+    cache = db.info.setdefault("_hotel_events_by_night", {})
+    key = (int(property_id), night.isoformat())
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    rows = list(
         db.scalars(
             select(HotelPricingEvent)
             .options(selectinload(HotelPricingEvent.rates))
@@ -80,6 +85,8 @@ def active_events_covering_night(
             )
         ).all()
     )
+    cache[key] = rows
+    return rows
 
 
 def _rate_row_for_type(
@@ -167,11 +174,17 @@ def highest_event_rate_for_night(
     property_id: int = 1,
 ) -> Decimal | None:
     """أعلى سعر حدث ينطبق على الليلة. None إن لا يوجد حدث مناسب."""
-    rt = db.get(HotelRoomType, room_type_id)
-    if rt is None:
-        return None
+    rt = None
+    if base_price is None:
+        rt = db.get(HotelRoomType, room_type_id)
+        if rt is None:
+            return None
     base = _q(base_price if base_price is not None else rt.base_price)
-    prop = int(getattr(rt, "property_id", None) or property_id or 1)
+    prop = int(
+        (getattr(rt, "property_id", None) if rt is not None else None)
+        or property_id
+        or 1
+    )
     best: Decimal | None = None
     for event in active_events_covering_night(db, night=night, property_id=prop):
         priced = event_rate_for_room_type(
@@ -265,6 +278,9 @@ def save_pricing_event(
         db.delete(leftover)
     db.flush()
     db.refresh(event)
+    from modules.hotel.pricing import invalidate_hotel_pricing_cache
+
+    invalidate_hotel_pricing_cache(db)
 
     summary: dict[str, Any] = {
         "repriced": 0,
@@ -290,6 +306,9 @@ def set_pricing_event_active(
     event.is_active = bool(active)
     event.updated_at = datetime.now(timezone.utc)
     db.flush()
+    from modules.hotel.pricing import invalidate_hotel_pricing_cache
+
+    invalidate_hotel_pricing_cache(db)
     summary: dict[str, Any] = {
         "repriced": 0,
         "skipped_manual": 0,
@@ -311,6 +330,9 @@ def delete_pricing_event(
     was_active = bool(event.is_active)
     event.is_active = False
     db.flush()
+    from modules.hotel.pricing import invalidate_hotel_pricing_cache
+
+    invalidate_hotel_pricing_cache(db)
     summary: dict[str, Any] = {
         "repriced": 0,
         "skipped_manual": 0,

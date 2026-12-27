@@ -388,6 +388,10 @@ def upsert_employee(
     department_id: int | None = None,
     zk_emp_code: str | None = None,
     business_domain: str | None = None,
+    late_deduction_per_hour: Decimal | None = None,
+    overtime_bonus_per_hour: Decimal | None = None,
+    late_grace_minutes: int | str | None = None,
+    overtime_threshold_minutes: int | None = None,
 ) -> Employee:
     name = (full_name_ar or "").strip()
     if not name:
@@ -428,6 +432,28 @@ def upsert_employee(
     emp.overtime_multiplier = Decimal(str(overtime_multiplier)).quantize(
         Decimal("0.01")
     )
+    if late_deduction_per_hour is not None:
+        emp.late_deduction_per_hour = Decimal(str(late_deduction_per_hour)).quantize(
+            Decimal("0.001")
+        )
+        if emp.late_deduction_per_hour < 0:
+            raise HRError("قيمة خصم التأخير لا يمكن أن تكون سالبة.")
+    if overtime_bonus_per_hour is not None:
+        emp.overtime_bonus_per_hour = Decimal(str(overtime_bonus_per_hour)).quantize(
+            Decimal("0.001")
+        )
+        if emp.overtime_bonus_per_hour < 0:
+            raise HRError("قيمة مكافأة الإضافي لا يمكن أن تكون سالبة.")
+    if late_grace_minutes is not None:
+        raw_g = str(late_grace_minutes).strip()
+        if raw_g == "":
+            emp.late_grace_minutes = None
+        else:
+            emp.late_grace_minutes = max(0, min(240, int(late_grace_minutes)))
+    if overtime_threshold_minutes is not None:
+        emp.overtime_threshold_minutes = max(
+            0, min(480, int(overtime_threshold_minutes))
+        )
     emp.status = status
     emp.hired_at = hired_at
     emp.user_id = user_id
@@ -443,11 +469,12 @@ def upsert_employee(
         if shift is None:
             raise HRError("الوردية المختارة غير موجودة.")
         emp.work_shift_id = work_shift_id
-        emp.standard_hours_per_day = Decimal(str(shift.work_hours)).quantize(
-            Decimal("0.01")
-        )
+        # ساعات العقد تبقى من حقل الموظف — لا تُستبدل بساعات الوردية (قد تكون 8 بينما العقد 12)
     else:
         emp.work_shift_id = None
+    # التحقق من ساعات العقد بعد حفظ الحقل أعلاه
+    if Decimal(str(emp.standard_hours_per_day or 0)) <= 0:
+        raise HRError("ساعات العقد اليومية يجب أن تكون أكبر من صفر (مثال: 8 أو 12).")
 
     if department_id is not None and department_id <= 0:
         department_id = None
@@ -744,12 +771,37 @@ def finalize_attendance_record(db: Session, rec: AttendanceRecord) -> None:
         work_shift=shift,
     )
     emp = db.get(Employee, rec.employee_id)
-    fallback = float(emp.standard_hours_per_day or 8) if emp else None
+    from modules.hr.attendance_policy import (
+        apply_late_deduction_for_record,
+        contract_hours_per_day,
+        effective_late_grace_minutes,
+        effective_overtime_threshold_minutes,
+    )
+
+    fallback = float(contract_hours_per_day(emp)) if emp else None
+
+    grace_ov = None
+    ot_thr = 0
+    if emp is not None:
+        sched_grace = int(getattr(schedule, "grace_minutes", 15) or 15) if schedule else 15
+        grace_ov = effective_late_grace_minutes(emp, sched_grace)
+        ot_thr = effective_overtime_threshold_minutes(emp)
     apply_attendance_metrics(
         rec,
         schedule,
         fallback_work_hours=fallback if schedule is None else None,
+        grace_override=grace_ov,
+        overtime_threshold_minutes=ot_thr,
     )
+    if int(rec.late_minutes or 0) > 0:
+        apply_late_deduction_for_record(db, rec)
+    if rec.overtime_approval_status == OvertimeApprovalStatus.PENDING:
+        try:
+            from modules.hr.overtime_approval import request_overtime_approval
+
+            request_overtime_approval(db, rec)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def approve_overtime(
@@ -776,6 +828,9 @@ def approve_overtime(
     rec.overtime_approved_by_id = approved_by_id
     rec.overtime_approved_at = datetime.now(timezone.utc)
     db.flush()
+    from modules.hr.attendance_policy import apply_overtime_bonus_for_record
+
+    apply_overtime_bonus_for_record(db, rec, created_by_id=approved_by_id)
     return rec
 
 
@@ -820,7 +875,7 @@ def adjust_attendance_record(
             rec.check_out = check_out
         if rec.check_out is None:
             raise HRError("أدخل وقت الخروج.")
-        if rec.check_out <= rec.check_in:
+        if _ensure_aware(rec.check_out) <= _ensure_aware(rec.check_in):
             raise HRError("وقت الخروج يجب أن يكون بعد وقت الدخول.")
         finalize_attendance_record(db, rec)
     elif work_hours is not None:
@@ -842,7 +897,7 @@ def adjust_attendance_record(
             rec.check_in = check_in
         if check_out is not None:
             rec.check_out = check_out
-        if rec.check_out is None or rec.check_out <= rec.check_in:
+        if rec.check_out is None or _ensure_aware(rec.check_out) <= _ensure_aware(rec.check_in):
             raise HRError("وقت الخروج يجب أن يكون بعد وقت الدخول.")
         finalize_attendance_record(db, rec)
     else:
@@ -892,14 +947,16 @@ def overtime_summary(
     db: Session, *, employee_id: int | None = None, now: datetime | None = None
 ) -> dict[str, Decimal]:
     """إجمالي ساعات الإضافي المعتمدة: اليوم، الأسبوع، الشهر."""
-    now = now or datetime.now(timezone.utc)
-    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    week_start = day_start - timedelta(days=day_start.weekday())
-    month_start = day_start.replace(day=1)
+    from app.datetime_local import local_period_bounds
+
+    _ = now  # محفوظ للتوافق؛ الحدود تُحسب بتقويم المتجر الحالي
+    day_start, day_end = local_period_bounds("day")
+    week_start, _week_end = local_period_bounds("week")
+    month_start, _month_end = local_period_bounds("month")
 
     def _hours(start: datetime) -> Decimal:
         mins = approved_overtime_minutes_in_period(
-            db, start, now + timedelta(days=1), employee_id=employee_id
+            db, start, day_end, employee_id=employee_id
         )
         return (Decimal(str(mins)) / Decimal("60")).quantize(Decimal("0.01"))
 
@@ -1095,12 +1152,16 @@ def late_minutes_in_period(
 #                          الرواتب الشهرية
 # =====================================================================
 def _period_range(year: int, month: int) -> tuple[datetime, datetime]:
-    s = datetime(year, month, 1, tzinfo=timezone.utc)
+    from datetime import date as date_cls
+
+    from app.datetime_local import local_day_start_utc
+
+    start = local_day_start_utc(date_cls(year, month, 1))
     if month == 12:
-        e = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+        end = local_day_start_utc(date_cls(year + 1, 1, 1))
     else:
-        e = datetime(year, month + 1, 1, tzinfo=timezone.utc)
-    return s, e
+        end = local_day_start_utc(date_cls(year, month + 1, 1))
+    return start, end
 
 
 def list_payroll_runs(
@@ -1137,8 +1198,16 @@ def _calc_for_employee(
 ) -> _Calc:
     """يحسب الراتب الأساسي والإضافي بناءً على نوع الأجر وساعات الحضور المسجَّلة."""
     s, e = _period_range(year, month)
-    days_in_month = (e - s).days
+    from modules.hr.attendance_policy import (
+        contract_hours_per_day,
+        count_expected_work_days,
+        paid_holiday_hours_in_period,
+    )
+
     h_actual = hours_worked_in_period(db, emp.id, s, e)
+    # عطل مسجّلة بدون بصمة = ساعات مدفوعة (لا غياب ولا خصم ساعات)
+    h_holiday = paid_holiday_hours_in_period(db, emp.id, s, e)
+    h_paid = (h_actual + h_holiday).quantize(Decimal("0.01"))
 
     base = Decimal("0")
     ot_hours = Decimal("0")
@@ -1147,20 +1216,22 @@ def _calc_for_employee(
     if emp.pay_type == PayType.MONTHLY:
         base = Decimal(str(emp.base_monthly_salary or 0))
     elif emp.pay_type == PayType.HOURLY:
-        base = (h_actual * Decimal(str(emp.hourly_rate or 0))).quantize(
+        base = (h_paid * Decimal(str(emp.hourly_rate or 0))).quantize(
             Decimal("0.001")
         )
     elif emp.pay_type == PayType.DAILY:
-        # نعتبر كل (standard_hours_per_day) ساعة = يوم عمل
-        sph = Decimal(str(emp.standard_hours_per_day or 8))
-        days = (h_actual / sph).quantize(Decimal("0.01")) if sph > 0 else Decimal("0")
+        # نعتبر كل (ساعات العقد اليومية) = يوم عمل — حسب عقد الموظف لا افتراض 8 للجميع
+        sph = contract_hours_per_day(emp)
+        days = (h_paid / sph).quantize(Decimal("0.01")) if sph > 0 else Decimal("0")
         base = (days * Decimal(str(emp.hourly_rate or 0))).quantize(Decimal("0.001"))
     elif emp.pay_type == PayType.MIXED:
         base = Decimal(str(emp.base_monthly_salary or 0))
         ot_hours = overtime_hours_in_period(db, emp.id, s, e)
         if ot_hours <= 0:
-            sph = Decimal(str(emp.standard_hours_per_day or 8))
-            std_total = sph * Decimal(str(days_in_month))
+            sph = contract_hours_per_day(emp)
+            # أيام العمل المتوقعة فقط (بدون عطل/راحة أسبوعية)
+            expected_days = count_expected_work_days(db, emp.id, s, e)
+            std_total = sph * Decimal(str(expected_days))
             if h_actual > std_total:
                 ot_hours = (h_actual - std_total).quantize(Decimal("0.01"))
         if ot_hours > 0:
@@ -1171,7 +1242,7 @@ def _calc_for_employee(
 
     return _Calc(
         base_salary=base.quantize(Decimal("0.001")),
-        hours_worked=h_actual,
+        hours_worked=h_paid,
         overtime_hours=ot_hours,
         overtime_pay=ot_pay,
     )
@@ -1471,16 +1542,32 @@ def pay_run(
     # تطبيق السلف والخصومات المستحقة قبل التحقق والدفع
     reconcile_draft_run_withholdings(db, run, full=True)
 
-    # تحقق قبل الدفع: لا تسمح بتجاوز خصومات مستحقة (عجز/جزاءات) بصرف راتب كامل
+    # تحقق قبل الدفع: السلف والخصومات المستحقة يجب أن تُخصم من الراتب (لا يُصرف الإجمالي كاملاً)
     for e in run.entries:
+        emp = db.get(Employee, e.employee_id)
+        emp_label = (
+            f"{emp.full_name_ar} (#{e.employee_id})"
+            if emp is not None
+            else f"#{e.employee_id}"
+        )
         gross = e.gross_pay
+        out_adv = outstanding_advances_for(db, e.employee_id)
+        required_adv = min(out_adv, gross)
+        if required_adv > 0 and (e.advances or Decimal("0")) + Decimal("0.0005") < required_adv:
+            raise HRError(
+                "لا يمكن دفع الدفعة: توجد سلف قائمة غير مخصومة من الراتب.\n"
+                f"الموظف: {emp_label}\n"
+                f"السلف المستحقة للخصم الآن: {required_adv}\n"
+                f"المخصوم في البند: {e.advances or Decimal('0')}\n"
+                "اضغط «تطبيق المكافآت والسلف والخصومات» أو ادفع بعد المزامنة التلقائية."
+            )
         remaining = (gross - (e.advances or Decimal("0"))).quantize(Decimal("0.001"))
         out_deductions = outstanding_deductions_for(db, e.employee_id)
         required = min(out_deductions, remaining)
         if required > 0 and (e.deductions or Decimal("0")) + Decimal("0.0005") < required:
             raise HRError(
                 "لا يمكن دفع الدفعة: يوجد خصم مستحق (عجز/جزاءات) غير مطبّق.\n"
-                f"الموظف: #{e.employee_id}\n"
+                f"الموظف: {emp_label}\n"
                 f"المطلوب خصمه الآن: {required}\n"
                 f"الخصم المدخل: {e.deductions or Decimal('0')}\n"
                 f"صافي الراتب الصحيح = الإجمالي − السلف − الخصومات."

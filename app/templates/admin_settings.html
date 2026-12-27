@@ -311,7 +311,8 @@
     'unsent_reminder_sec': 0,
     'table_complimentary_enabled': true,
     'table_complimentary_product_id': none,
-    'table_complimentary_name': 'ضيافة ترحيبية مجانية'
+    'table_complimentary_name': 'ضيافة ترحيبية مجانية',
+    'invoice_money_discount_enabled': true
   } %}
   {% set _kds_profiles = kds_sound_profiles if kds_sound_profiles is defined else {
     'beep': 'نغمة قصيرة (افتراضي)',
@@ -403,6 +404,17 @@
           عرّف المنتج كمنتج نهائي وله تركيبة BOM من كارت الصنف حتى تُحسب تكلفته وتُخصم مكوناته عند إرسال/إتمام طلب الطاولة.
         </p>
       </div>
+    </fieldset>
+
+    <fieldset style="border:1px solid #fde68a;border-radius:10px;padding:0.75rem 0.9rem;background:#fffbeb;margin:0">
+      <legend style="font-weight:700;padding:0 0.35rem">خصم المشرف في جلسة البيع</legend>
+      <label style="display:flex;align-items:flex-start;gap:0.5rem;margin:0.35rem 0">
+        <input type="checkbox" name="invoice_money_discount_enabled" {% if op.invoice_money_discount_enabled %}checked{% endif %} />
+        <span>
+          <strong>إتاحة خصم مبلغ ثابت في جلسة البيع</strong>
+          — يظهر «تطبيق خصم مشرف» للكاشير داخل جلسة البيع على الطلب المفتوح والفاتورة المكتملة. التطبيق يطلب رمز واتساب المشرف أو كود المشرف. عند إلغاء التفعيل يختفي الزر ويُرفض التطبيق.
+        </span>
+      </label>
     </fieldset>
 
     <fieldset style="border:1px solid #e2e8f0;border-radius:10px;padding:0.75rem 0.9rem;background:#fff;margin:0">

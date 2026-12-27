@@ -55,6 +55,10 @@ class HotelBookingReportRow:
     paid_cash: Decimal = Decimal("0")
     paid_bank: Decimal = Decimal("0")
     paid_other: Decimal = Decimal("0")
+    # قيمة الإقامة كاملة — للتسوية، وليست مبيعات الفترة
+    stay_nights: int = 0
+    stay_accommodation: Decimal = Decimal("0")
+    stay_folio_total: Decimal = Decimal("0")
 
 
 @dataclass
@@ -115,12 +119,17 @@ class HotelBookingsReportSummary:
     net_bank: Decimal = Decimal("0")
     net_other: Decimal = Decimal("0")
     net_total: Decimal = Decimal("0")
+    # ليالٍ سُجّل فيها أكثر من حجز على نفس الشقة داخل الفترة
+    overlap_room_nights: int = 0
+    overlap_booking_count: int = 0
+    # ليالي إشغال فعلية (الشقة تُحسب مرة واحدة حتى مع التداخل)
+    occupied_room_nights: int = 0
 
 
 def _period_dates(start: datetime, end: datetime) -> tuple[date, date]:
-    s = start.date() if isinstance(start, datetime) else start
-    e = end.date() if isinstance(end, datetime) else end
-    return s, e
+    from modules.hotel.period_revenue import period_calendar_bounds
+
+    return period_calendar_bounds(start, end)
 
 
 def _booking_balance(db: Session, booking: HotelBooking) -> Decimal:
@@ -694,15 +703,22 @@ def hotel_bookings_in_period(
 ) -> tuple[list[HotelBookingReportRow], HotelBookingsReportSummary]:
     """حجوزات تتقاطع مع الفترة (check_in < end و check_out > start).
 
-    ليوم واحد: الشقق المؤجّرة التي تغطي ذلك اليوم (إشغال ليلي).
+    المبيعات والليالي = استحقاق داخل الفترة فقط (ليالي الإقامة الواقعة فيها
+    + خدمات ومطعم الفوليو المنسوبة لتلك الفترة). مدفوع الصف ومتبقيه يبقيان
+    تسوية الإقامة كاملة. ليوم واحد: الشقق المؤجّرة التي تغطي ذلك اليوم.
     """
+    from modules.hotel.folio import build_folio
+    from modules.hotel.period_revenue import overlap_room_nights, period_stay_value
+
     s_date, e_date = _period_dates(start, end)
     bookings = list(
         db.scalars(
             select(HotelBooking)
             .where(
                 HotelBooking.check_in < e_date,
-                HotelBooking.check_out > s_date,
+                # >= حتى تدخل إقامة نفس اليوم، وحجز يغادر صباح أول يوم وفي يوم المغادرة خدمة
+                HotelBooking.check_out >= s_date,
+                HotelBooking.record_kind != RecordKind.QUOTATION,
                 HotelBooking.booking_status.notin_(
                     (BookingStatus.CANCELLED, BookingStatus.NO_SHOW, BookingStatus.LATE_CANCELLATION)
                 ),
@@ -728,9 +744,20 @@ def hotel_bookings_in_period(
     unpaid_room_ids: set[int] = set()
     paid_booking_count = 0
     unpaid_booking_count = 0
+    night_claims: list[tuple[int, int, date]] = []
 
     for b in bookings:
         row = _booking_to_row(db, b)
+        folio = build_folio(db, b.id)
+        value = period_stay_value(db, b, folio, s_date, e_date)
+        if value.nights <= 0 and value.extras <= 0:
+            continue
+        row.stay_nights = int(b.nights or 0)
+        row.stay_accommodation = Decimal(str(folio.accommodation or 0)).quantize(Decimal("0.001"))
+        row.stay_folio_total = Decimal(str(folio.total or 0)).quantize(Decimal("0.001"))
+        row.nights = value.nights
+        row.accommodation_total = value.accommodation
+        row.folio_total = value.sales
         if b.booking_status == BookingStatus.CHECKED_IN:
             checked_in += 1
         if b.booking_status == BookingStatus.CHECKED_OUT:
@@ -741,6 +768,8 @@ def hotel_bookings_in_period(
             departures += 1
         if row.room_id:
             room_ids.add(row.room_id)
+            for night in value.night_dates:
+                night_claims.append((row.booking_id, row.room_id, night))
         if row.balance > Decimal("0.0005"):
             unpaid_booking_count += 1
             if row.room_id:
@@ -755,6 +784,22 @@ def hotel_bookings_in_period(
         balance_total += row.balance
         nights_total += row.nights
         rows.append(row)
+
+    overlap_nights, overlap_bookings = overlap_room_nights(night_claims)
+    from modules.hotel.models import HotelRoom
+    from modules.hotel.occupancy_rate import unique_occupied_room_nights
+
+    inventory_ids = {
+        int(rid)
+        for rid in db.scalars(
+            select(HotelRoom.id).where(HotelRoom.is_active.is_(True))
+        ).all()
+    }
+    if not inventory_ids:
+        inventory_ids = {int(rid) for rid in db.scalars(select(HotelRoom.id)).all()}
+    occupied_nights = unique_occupied_room_nights(
+        night_claims, inventory_room_ids=inventory_ids
+    )
 
     # «أخرى» = مدفوع الفوليو − كاش − مصرف (شركات/تسوية/محفظة). لا نجمع paid_other صفاً
     # لأن بعض الحجوزات فيها دفعات كاش/مصرف أعلى من رصيد الفوليو (زيادة/مرتجع).
@@ -819,6 +864,9 @@ def hotel_bookings_in_period(
         paid_cash=paid_cash.quantize(Decimal("0.001")),
         paid_bank=paid_bank.quantize(Decimal("0.001")),
         paid_other=paid_other.quantize(Decimal("0.001")),
+        overlap_room_nights=overlap_nights,
+        overlap_booking_count=overlap_bookings,
+        occupied_room_nights=occupied_nights,
     )
     apply_period_cashflow(summary, flow)
     return rows, summary

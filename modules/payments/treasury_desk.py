@@ -203,6 +203,45 @@ def treasury_pay_methods(db: Session, domain=None) -> list[PaymentMethod]:
     return [mains["CASH"], mains["BANK"], hotels["CASH"], hotels["BANK"]]
 
 
+def list_recent_supplier_settlements(
+    db: Session,
+    *,
+    since,
+    limit: int = 20,
+    domain=None,
+) -> list:
+    """آخر دفعات الموردين — مفلترة بمجال العمل (مطعم لا يرى استقبال/خزينة الفندق)."""
+    from sqlalchemy import or_, select
+    from sqlalchemy.orm import selectinload
+
+    from modules.payments.models import PaymentMethod, Purchase, PurchasePayment
+    from modules.platform.business_domain import purchase_domain_db_values
+
+    stmt = (
+        select(PurchasePayment)
+        .options(
+            selectinload(PurchasePayment.method),
+            selectinload(PurchasePayment.purchase),
+        )
+        .where(PurchasePayment.created_at >= since)
+        .order_by(PurchasePayment.id.desc())
+        .limit(max(1, int(limit)))
+    )
+    domain_vals = purchase_domain_db_values(domain)
+    if domain_vals is not None:
+        stmt = (
+            stmt.outerjoin(PaymentMethod, PurchasePayment.payment_method_id == PaymentMethod.id)
+            .outerjoin(Purchase, PurchasePayment.purchase_id == Purchase.id)
+            .where(
+                or_(
+                    PaymentMethod.business_domain.in_(domain_vals),
+                    Purchase.business_domain.in_(domain_vals),
+                )
+            )
+        )
+    return list(db.scalars(stmt).all())
+
+
 def treasury_pay_balances(db: Session, domain=None) -> dict[int, Decimal]:
     return {
         int(m.id): method_current_balance(db, m.id)
@@ -265,25 +304,19 @@ def load_treasury_balances(db: Session, domain=None) -> TreasuryBalances:
         if key and pm_dom != key:
             continue
         custody += method_current_balance(db, pm.id)
-    from modules.payments.shift_variances import count_pending_variances
-    from modules.payments.shift_variance_models import (
-        ShiftVariance,
-        ShiftVarianceStatus,
+    from modules.payments.shift_variances import (
+        count_pending_variances,
+        sum_pending_variance_abs,
     )
 
-    pending_abs = db.scalar(
-        select(func.coalesce(func.sum(func.abs(ShiftVariance.difference)), 0)).where(
-            ShiftVariance.status == ShiftVarianceStatus.PENDING_REVIEW
-        )
-    )
     return TreasuryBalances(
         restaurant_cash=method_current_balance(db, mains["CASH"].id),
         restaurant_bank=method_current_balance(db, mains["BANK"].id),
         hotel_cash=method_current_balance(db, hotels["CASH"].id),
         hotel_bank=method_current_balance(db, hotels["BANK"].id),
         custody_total=money3(custody),
-        pending_variance_count=count_pending_variances(db),
-        pending_variance_abs=money3(pending_abs),
+        pending_variance_count=count_pending_variances(db, domain=domain),
+        pending_variance_abs=sum_pending_variance_abs(db, domain=domain),
     )
 
 
@@ -853,7 +886,7 @@ def build_required_actions(db: Session, domain=None) -> list[DeskAction]:
                 )
         except Exception:  # noqa: BLE001
             pass
-    bals = load_treasury_balances(db)
+    bals = load_treasury_balances(db, domain=domain)
     if bals.pending_variance_count:
         actions.append(
             DeskAction(
@@ -863,6 +896,7 @@ def build_required_actions(db: Session, domain=None) -> list[DeskAction]:
                 amount=bals.pending_variance_abs,
                 href="/admin/shift-variances",
                 button="مراجعة",
+                domain=key or "",
             )
         )
     return actions

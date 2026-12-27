@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload, selectinload
 
 from modules.hotel.booking_models import BookingStatus, HotelBooking, HotelBookingService
 from modules.hotel.models import RoomCharge
@@ -451,6 +451,7 @@ def build_account_ledger(
 
     # رسوم مطعم/مغسلة غير المسوّاة (نفس منطق الفوليو — يشمل فواتير الشقة أثناء الإقامة)
     covered_sale_ids: set[int] = _service_sale_ids(db, int(booking.id))
+    pending_move_charges: list[RoomCharge] = []
     for rc in list_open_room_charges_for_booking(db, int(booking.id), auto_link=True):
         sid = int(rc.sale_id)
         if sid in covered_sale_ids:
@@ -458,7 +459,13 @@ def build_account_ledger(
         if sale_is_hotel_breakfast(db, rc.sale):
             covered_sale_ids.add(sid)
             continue
-        due = sale_outstanding_total(db, rc.sale_id)
+        pending_move_charges.append(rc)
+    move_dues = sale_outstanding_totals(
+        db, [int(rc.sale_id) for rc in pending_move_charges]
+    )
+    for rc in pending_move_charges:
+        sid = int(rc.sale_id)
+        due = move_dues.get(sid, Decimal("0"))
         if due <= 0:
             covered_sale_ids.add(sid)
             continue
@@ -484,7 +491,9 @@ def build_account_ledger(
     try:
         orphan_sales = list(
             db.scalars(
-                select(Sale).where(
+                select(Sale)
+                .options(*_sale_folio_load_options())
+                .where(
                     Sale.booking_id == int(booking.id),
                     Sale.status == SaleStatus.COMPLETED,
                 )
@@ -496,13 +505,20 @@ def build_account_ledger(
         except Exception:  # noqa: BLE001
             pass
         orphan_sales = []
+    pending_orphan_moves: list[Sale] = []
     for sale in orphan_sales:
         sid = int(sale.id)
         if sid in covered_sale_ids:
             continue
         if sale_is_hotel_breakfast(db, sale):
             continue
-        due = sale_outstanding_total(db, sid)
+        pending_orphan_moves.append(sale)
+    orphan_move_dues = sale_outstanding_totals(
+        db, [int(s.id) for s in pending_orphan_moves]
+    )
+    for sale in pending_orphan_moves:
+        sid = int(sale.id)
+        due = orphan_move_dues.get(sid, Decimal("0"))
         if due <= 0:
             continue
         covered_sale_ids.add(sid)
@@ -692,7 +708,8 @@ def list_booking_breakfast_hotel_costs(
         if _is_hotel_cost_only_service(svc):
             is_bf = True
         elif sid:
-            is_bf = sale_is_hotel_breakfast(db, db.get(Sale, sid))
+            sale_obj = db.get(Sale, sid)
+            is_bf = sale_is_hotel_breakfast(db, sale_obj)
         if not is_bf:
             continue
         if sid:
@@ -711,13 +728,18 @@ def list_booking_breakfast_hotel_costs(
             )
         )
 
+    pending_bf: list[RoomCharge] = []
     for rc in list_open_room_charges_for_booking(db, int(booking.id), auto_link=True):
         sid = int(rc.sale_id)
         if sid in seen:
             continue
         if not sale_is_hotel_breakfast(db, rc.sale):
             continue
-        due = sale_outstanding_total(db, sid).quantize(Decimal("0.001"))
+        pending_bf.append(rc)
+    bf_dues = sale_outstanding_totals(db, [int(rc.sale_id) for rc in pending_bf])
+    for rc in pending_bf:
+        sid = int(rc.sale_id)
+        due = bf_dues.get(sid, Decimal("0")).quantize(Decimal("0.001"))
         if due <= Decimal("0.0005"):
             continue
         seen.add(sid)
@@ -1042,18 +1064,42 @@ def _is_hotel_cost_only_service(svc: HotelBookingService) -> bool:
     return ca <= Decimal("0.0005") and ga <= Decimal("0.0005")
 
 
+def _sale_folio_load_options():
+    from modules.catalog.models import Product
+    from modules.sales.models import SaleLine
+
+    return (
+        selectinload(Sale.lines)
+        .selectinload(SaleLine.product)
+        .selectinload(Product.category),
+    )
+
+
+def _room_charge_folio_load_options():
+    return (
+        noload(RoomCharge.room),
+        selectinload(RoomCharge.sale).options(*_sale_folio_load_options()),
+    )
+
+
 def _list_booking_services(db: Session, booking_id: int) -> list[HotelBookingService]:
     """خدمات الحجز — ترجع فارغة إن نقصت أعمدة مُرقَّعة حديثاً على السيرفر."""
+    cache = db.info.setdefault("_booking_services_cache", {})
+    hit = cache.get(int(booking_id))
+    if isinstance(hit, list):
+        return list(hit)
     try:
         from sqlalchemy.orm import undefer
 
-        return list(
+        rows = list(
             db.scalars(
                 select(HotelBookingService)
                 .where(HotelBookingService.booking_id == int(booking_id))
                 .options(undefer("*"))
             ).all()
         )
+        cache[int(booking_id)] = rows
+        return list(rows)
     except Exception:  # noqa: BLE001
         try:
             db.rollback()
@@ -1093,6 +1139,12 @@ def list_open_room_charges_for_booking(
     """
     from modules.hotel.room_charge_admin import charge_in_stay_window
 
+    cache = db.info.setdefault("_open_room_charges_cache", {})
+    cache_key = (int(booking_id), bool(auto_link))
+    cached_rows = cache.get(cache_key)
+    if isinstance(cached_rows, list):
+        return list(cached_rows)
+
     booking = db.get(HotelBooking, booking_id)
     if booking is None:
         return []
@@ -1104,7 +1156,7 @@ def list_open_room_charges_for_booking(
     seen: set[int] = set()
     out: list[RoomCharge] = []
 
-    def _add(rows: list[RoomCharge]) -> None:
+    def _add(rows: list[RoomCharge], *, require_stay_window: bool = True) -> None:
         for rc in rows:
             rid = int(rc.id)
             if rid in seen:
@@ -1118,21 +1170,23 @@ def list_open_room_charges_for_booking(
 
             if room_charge_was_explicitly_detached(rc):
                 continue
-            if not charge_in_stay_window(rc, booking):
+            # المربوط صراحةً بهذا الحجز يُحسب دائماً (حتى لو UTC≠تاريخ محلي عند منتصف الليل)
+            if require_stay_window and not charge_in_stay_window(rc, booking):
                 continue
             seen.add(rid)
             out.append(rc)
 
-    # 1) مربوط صراحةً بهذا الحجز
+    # 1) مربوط صراحةً بهذا الحجز — بلا فلتر نافذة الإقامة
     _add(
         list(
             db.scalars(
-                select(RoomCharge).where(
+                select(RoomCharge).options(*_room_charge_folio_load_options()).where(
                     RoomCharge.is_settled.is_(False),
                     RoomCharge.booking_id == bid,
                 )
             ).all()
-        )
+        ),
+        require_stay_window=False,
     )
 
     # 2) فاتورة البيع مربوطة بالحجز لكن قيد الشقة بلا booking_id
@@ -1151,12 +1205,13 @@ def list_open_room_charges_for_booking(
         _add(
             list(
                 db.scalars(
-                    select(RoomCharge).where(
+                    select(RoomCharge).options(*_room_charge_folio_load_options()).where(
                         RoomCharge.is_settled.is_(False),
                         RoomCharge.sale_id.in_(sale_ids),
                     )
                 ).all()
-            )
+            ),
+            require_stay_window=False,
         )
 
     # 3) أثناء الإقامة فقط: فواتير الشقة غير المربوطة بأي حجز
@@ -1165,13 +1220,14 @@ def list_open_room_charges_for_booking(
         _add(
             list(
                 db.scalars(
-                    select(RoomCharge).where(
+                    select(RoomCharge).options(*_room_charge_folio_load_options()).where(
                         RoomCharge.is_settled.is_(False),
                         RoomCharge.room_id == room_id,
                         RoomCharge.booking_id.is_(None),
                     )
                 ).all()
-            )
+            ),
+            require_stay_window=True,
         )
 
     # تعمّدنا إيقاف الكتابة التلقائية لـ booking_id.
@@ -1179,6 +1235,7 @@ def list_open_room_charges_for_booking(
     # الفصل، أو يربط فواتير شقة قديمة ضمن النافذة. الربط يتم عند قيد الفاتورة أو يدوياً.
     _ = auto_link  # يُبقى المعامل للتوافق مع المستدعين
 
+    cache[cache_key] = list(out)
     return out
 
 def _service_sale_ids(db: Session, booking_id: int) -> set[int]:
@@ -1260,7 +1317,9 @@ def _pos_charges_total(
     try:
         orphan_sales = list(
             db.scalars(
-                select(Sale).where(
+                select(Sale)
+                .options(*_sale_folio_load_options())
+                .where(
                     Sale.booking_id == int(booking_id),
                     Sale.status == SaleStatus.COMPLETED,
                 )
@@ -1288,6 +1347,16 @@ def _pos_charges_total(
                 continue
         orphan_pending.append(sale)
     orphan_dues = sale_outstanding_totals(db, [int(s.id) for s in orphan_pending])
+    orphan_charge_by_sale: dict[int, RoomCharge] = {}
+    orphan_ids = [int(s.id) for s in orphan_pending]
+    if orphan_ids:
+        for rc_row in db.scalars(
+            select(RoomCharge)
+            .options(*_room_charge_folio_load_options())
+            .where(RoomCharge.sale_id.in_(orphan_ids))
+        ).all():
+            if rc_row.sale_id is not None:
+                orphan_charge_by_sale[int(rc_row.sale_id)] = rc_row
     for sale in orphan_pending:
         sid = int(sale.id)
         due = orphan_dues.get(sid, Decimal("0"))
@@ -1297,9 +1366,7 @@ def _pos_charges_total(
         try:
             from modules.hotel.room_charge_admin import room_charge_was_explicitly_detached
 
-            rc_orphan = db.scalar(
-                select(RoomCharge).where(RoomCharge.sale_id == sid)
-            )
+            rc_orphan = orphan_charge_by_sale.get(sid)
             if rc_orphan is not None and room_charge_was_explicitly_detached(rc_orphan):
                 if int(getattr(sale, "booking_id", 0) or 0) == int(booking_id):
                     sale.booking_id = None
@@ -1536,9 +1603,9 @@ def build_folio(
     svc_company_total = Decimal("0")
     pos_guest_total = Decimal("0")
     pos_company_total = Decimal("0")
-    pos_total, pos_lines = _pos_charges_total(
-        db, booking_id, pos_item_details=False
-    )
+    # Split loop below already lists open room charges; only fall back to
+    # _pos_charges_total when that attribution yields nothing (legacy/orphan).
+    pos_total = Decimal("0")
     _ = pos_item_details
     paid = Decimal(str(booking.paid_amount or 0))
 
@@ -1617,7 +1684,11 @@ def build_folio(
     service_sales = {
         int(sale.id): sale
         for sale in (
-            db.scalars(select(Sale).where(Sale.id.in_(service_sale_ids))).all()
+            db.scalars(
+                select(Sale)
+                .options(*_sale_folio_load_options())
+                .where(Sale.id.in_(service_sale_ids))
+            ).all()
             if service_sale_ids
             else []
         )
@@ -1787,6 +1858,26 @@ def build_folio(
                 )
             )
 
+    pos_sum = (pos_guest_total + pos_company_total).quantize(Decimal("0.001"))
+    if pos_sum <= 0:
+        pos_total, fallback_pos_lines = _pos_charges_total(
+            db, booking_id, pos_item_details=False
+        )
+        if pos_total > 0 and pos_guest_total <= 0 and pos_company_total <= 0:
+            pos_guest_total = pos_total
+            pos_sum = pos_total
+            for fl in fallback_pos_lines:
+                lines.append(fl)
+                gu_lines.append(
+                    FolioLine(
+                        kind=fl.kind,
+                        description=fl.description,
+                        amount=fl.amount,
+                        ref_id=fl.ref_id,
+                        sale_id=fl.sale_id,
+                        folio_side="GUEST",
+                    )
+                )
     company_total = (acc_company + svc_company_total + pos_company_total).quantize(
         Decimal("0.001")
     )
@@ -1805,6 +1896,8 @@ def build_folio(
     balance = (total - paid).quantize(Decimal("0.001"))
     svc_total = (svc_guest_total + svc_company_total).quantize(Decimal("0.001"))
     pos_sum = (pos_guest_total + pos_company_total).quantize(Decimal("0.001"))
+    if pos_sum <= 0 and pos_total > 0:
+        pos_sum = pos_total
 
     summary = FolioSummary(
         accommodation=acc,

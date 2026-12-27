@@ -276,11 +276,76 @@ def wallet_credits_summary(db: Session) -> tuple[list[dict], Decimal, int]:
 
 def wallet_credits_nav_badge_count(db: Session) -> int:
     """عدد العملاء الذين يُصرف لهم فعلاً، بعد استبعاد المقيم ومن عليه مستحق."""
-    return sum(
-        1
-        for c in list_wallet_credit_customers(db)
-        if refundable_wallet_amount(db, c) > _MIN_CREDIT
+    from modules.hotel.booking_debts import bookings_list_pay_summaries
+    from modules.hotel.booking_models import BookingStatus, HotelBooking, RecordKind
+
+    customers = list_wallet_credit_customers(db)
+    if not customers:
+        return 0
+    cids = [int(c.id) for c in customers]
+    bookings = list(
+        db.scalars(
+            select(HotelBooking).where(
+                or_(
+                    HotelBooking.customer_id.in_(cids),
+                    HotelBooking.company_customer_id.in_(cids),
+                ),
+                HotelBooking.booking_status.notin_(
+                    (
+                        BookingStatus.CANCELLED,
+                        BookingStatus.NO_SHOW,
+                        BookingStatus.LATE_CANCELLATION,
+                    )
+                ),
+            )
+        ).all()
     )
+    by_customer: dict[int, list] = {cid: [] for cid in cids}
+    due_ids: list[int] = []
+    for booking in bookings:
+        for cid in (
+            getattr(booking, "customer_id", None),
+            getattr(booking, "company_customer_id", None),
+        ):
+            if cid is None:
+                continue
+            icid = int(cid)
+            if icid in by_customer:
+                by_customer[icid].append(booking)
+        if booking.booking_status in (
+            BookingStatus.PENDING,
+            BookingStatus.CONFIRMED,
+            BookingStatus.CHECKED_IN,
+        ):
+            kind = getattr(booking, "record_kind", None)
+            kind_val = getattr(kind, "value", str(kind) if kind is not None else "")
+            if kind_val != RecordKind.QUOTATION.value and kind != RecordKind.QUOTATION:
+                due_ids.append(int(booking.id))
+    summaries = bookings_list_pay_summaries(db, due_ids) if due_ids else {}
+    n = 0
+    for customer in customers:
+        cid = int(customer.id)
+        rows = by_customer.get(cid) or []
+        if any(b.booking_status == BookingStatus.CHECKED_IN for b in rows):
+            continue
+        bal = Decimal(str(customer.wallet_balance or 0)).quantize(Decimal("0.001"))
+        owed = Decimal("0")
+        for booking in rows:
+            if booking.booking_status not in (
+                BookingStatus.PENDING,
+                BookingStatus.CONFIRMED,
+                BookingStatus.CHECKED_IN,
+            ):
+                continue
+            kind = getattr(booking, "record_kind", None)
+            kind_val = getattr(kind, "value", str(kind) if kind is not None else "")
+            if kind_val == "QUOTATION":
+                continue
+            owed += Decimal(str((summaries.get(int(booking.id)) or {}).get("due") or 0))
+        left = (bal - owed).quantize(Decimal("0.001"))
+        if left > _MIN_CREDIT:
+            n += 1
+    return n
 
 
 def payout_customer_wallet_with_receipt(

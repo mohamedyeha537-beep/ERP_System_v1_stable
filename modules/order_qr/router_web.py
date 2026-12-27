@@ -75,6 +75,28 @@ def _render_order_page(
     )
 
 
+@router.get("/menu", response_class=HTMLResponse)
+def menu_browse_page(request: Request, db: DBSession):
+    """منيو تصفح مشترك لكل الطاولات والشقق — بدون سلة أو طلب."""
+    from modules.branding.service import get_shop_branding
+
+    shop_brand = get_shop_branding(db)
+    store = shop_brand["store_name"]
+    menu = oq.build_browse_menu_sections(db)
+    return templates.TemplateResponse(
+        "menu_browse.html",
+        {
+            "request": request,
+            "store_name": store,
+            "shop_brand": shop_brand,
+            "sections": menu["sections"],
+            "categories": menu["categories"],
+            "filter_map": menu["filter_map"],
+            "products": menu["products"],
+        },
+    )
+
+
 @router.get("/order/t/{token}", response_class=HTMLResponse)
 def order_table_page(token: str, request: Request, db: DBSession):
     table = oq.get_table_by_qr(db, token)
@@ -490,6 +512,7 @@ def admin_qr_sheet(request: Request, db: DBSession, _: User = Depends(_perm)):
     oq.ensure_all_qr_tokens(db)
     db.commit()
     base = _base_from_db(db, request)
+    menu_url = oq.menu_browse_url(base)
     tables = list(
         db.scalars(
             select(DiningTable).order_by(DiningTable.sort_order, DiningTable.id)
@@ -532,11 +555,24 @@ def admin_qr_sheet(request: Request, db: DBSession, _: User = Depends(_perm)):
             "tables": table_cards,
             "rooms": room_cards,
             "base_url": base,
+            "menu_url": menu_url,
+            "menu_qr": qr_data_uri(menu_url, scale=7),
             "table_count": len(tables),
             "room_count": len(rooms),
             "active_tables": sum(1 for t in tables if t.is_active),
             "active_rooms": sum(1 for r in rooms if r.is_active),
         },
+    )
+
+
+@admin_router.get("/menu.png")
+def admin_menu_qr_png(request: Request, db: DBSession, _: User = Depends(_perm)):
+    base = _base_from_db(db, request)
+    url = oq.menu_browse_url(base)
+    return Response(
+        content=qr_png_bytes(url, scale=10),
+        media_type="image/png",
+        headers={"Content-Disposition": 'attachment; filename="menu_browse_qr.png"'},
     )
 
 
@@ -547,6 +583,9 @@ def admin_qr_zip(request: Request, db: DBSession, _: User = Depends(_perm)):
     base = _base_from_db(db, request)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        menu_url = oq.menu_browse_url(base)
+        zf.writestr("menu_browse.png", qr_png_bytes(menu_url, scale=10))
+        zf.writestr("menu_browse.txt", f"{menu_url}\n")
         for t in db.scalars(
             select(DiningTable).order_by(DiningTable.sort_order, DiningTable.id)
         ).all():

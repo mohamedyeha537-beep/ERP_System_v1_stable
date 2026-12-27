@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>أفضل المنتجات مبيعاً — {{ period_label }}</title>
+  <style>
+    body { font-family: "Segoe UI", Tahoma, sans-serif; margin: 1.25rem; color: #111; }
+    h1 { font-size: 1.35rem; margin: 0 0 0.35rem; }
+    .muted { color: #64748b; font-size: 0.9rem; margin: 0.2rem 0; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+    .toolbar a, .toolbar button {
+      display: inline-flex; align-items: center; gap: 0.3rem;
+      padding: 0.45rem 0.75rem; border-radius: 8px; border: 1px solid #94a3b8;
+      background: #f8fafc; color: #0f172a; text-decoration: none; font-weight: 700;
+      cursor: pointer; font: inherit;
+    }
+    .toolbar a.excel { background: #ecfdf5; border-color: #10b981; color: #065f46; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { border: 1px solid #cbd5e1; padding: 0.45rem 0.6rem; text-align: right; }
+    th { background: #f1f5f9; }
+    td.num { direction: ltr; text-align: left; font-variant-numeric: tabular-nums; }
+    tfoot td { font-weight: 800; background: #f8fafc; }
+    .alert { padding: 0.75rem 1rem; border: 1px solid #fecaca; background: #fef2f2; border-radius: 8px; color: #991b1b; }
+    @media print {
+      .no-print { display: none !important; }
+      body { margin: 0.5rem; }
+    }
+  </style>
+</head>
+<body>
+  {% set export_qs = 'period=' ~ period ~ '&start=' ~ start_str ~ '&end=' ~ end_str %}
+  <div class="toolbar no-print">
+    <button type="button" onclick="window.print()">حفظ PDF / طباعة</button>
+    <a class="excel" href="/reports/export/top-products.xlsx?{{ export_qs }}">تنزيل Excel (.xlsx)</a>
+    <a href="/reports/export/top-products.csv?{{ export_qs }}">تنزيل CSV</a>
+    <a href="/reports/sales?period={{ period }}{% if period == 'custom' %}&start={{ start_str }}&end={{ end_str }}{% endif %}">رجوع لتقرير المبيعات</a>
+  </div>
+
+  <h1>أفضل المنتجات مبيعاً</h1>
+  <p class="muted">
+    الفترة: <strong>{{ period_label }}</strong>
+    — {{ pos_format_dt(start, '%Y-%m-%d %H:%M') }} → {{ pos_format_dt(end, '%Y-%m-%d %H:%M') }}
+    {% if domain_label %} — {{ domain_label }}{% endif %}
+  </p>
+  {% if restaurant_accounting_start is defined and restaurant_accounting_start %}
+  <p class="muted">محاسبة المطعم منذ: {{ restaurant_accounting_start }}</p>
+  {% endif %}
+
+  {% if blocked %}
+  <p class="alert">هذا التقرير يخص مبيعات المطعم وغير متاح في وضع الفندق.</p>
+  {% elif top %}
+  <table>
+    <thead>
+      <tr><th>#</th><th>الصنف</th><th>الكمية</th><th>الإيراد (د.ل)</th></tr>
+    </thead>
+    <tbody>
+      {% set ns = namespace(qty=0, rev=0) %}
+      {% for name, qty, rev in top %}
+      {% set ns.qty = ns.qty + qty %}
+      {% set ns.rev = ns.rev + rev %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td><strong>{{ name }}</strong></td>
+        <td class="num">{{ pos_qty(qty) }}</td>
+        <td class="num">{{ rev }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="2">الإجمالي ({{ top|length }} صنفاً)</td>
+        <td class="num">{{ pos_qty(ns.qty) }}</td>
+        <td class="num">{{ ns.rev }}</td>
+      </tr>
+    </tfoot>
+  </table>
+  {% else %}
+  <p class="muted">لا بيانات مبيعات أصناف في هذه الفترة.</p>
+  {% endif %}
+
+  {% if autoprint %}
+  <script>
+    window.addEventListener("load", function () {
+      setTimeout(function () { window.print(); }, 250);
+    });
+  </script>
+  {% endif %}
+</body>
+</html>

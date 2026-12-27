@@ -349,6 +349,114 @@ def post_sale_payment_shadow(db: Session, sp: SalePayment) -> None:
     )
 
 
+def reclassify_posted_receipt(
+    db: Session, sp: SalePayment, new_method_id: int, audit_id: int, *, user_id: int | None
+) -> None:
+    """Reclassify an existing GL receipt only; unposted shift receipts pick up the method at close."""
+    original = db.scalar(
+        select(GlJournalEntry).where(
+            GlJournalEntry.idempotency_key == f"sale_payment:{sp.id}",
+            GlJournalEntry.status == GlJournalEntryStatus.POSTED,
+        ).with_for_update()
+    )
+    if original is None:
+        return
+    old_code = _cash_account_code_for_pm(db, sp.payment_method_id)
+    new_code = _cash_account_code_for_pm(db, new_method_id)
+    if old_code == new_code:
+        return
+    amount = _q(sp.amount)
+    entry = post_balanced_entry(
+        db, idempotency_key=f"receipt_method_swap:{audit_id}",
+        source_type="receipt_method_swap", source_id=sp.id,
+        description_ar=f"تصحيح تصنيف قبض فاتورة #{sp.sale_id}",
+        entry_date=datetime.now(timezone.utc).date(), created_by_id=user_id,
+        business_domain=original.business_domain,
+        lines=[_LineSpec(new_code, amount, _ZERO), _LineSpec(old_code, _ZERO, amount)],
+    )
+    if entry is None:
+        raise GlPostingError("تعذّر ترحيل تصحيح الدفعة إلى اليومية؛ لم تتغير وسيلة الدفع.")
+
+
+def reclassify_posted_refund_payment(
+    db: Session,
+    rp: RefundPayment,
+    new_method_id: int,
+    audit_id: int,
+    *,
+    user_id: int | None,
+) -> None:
+    """Swap GL cash credit from old payout wallet to the corrected one (Dr old / Cr new)."""
+    original = db.scalar(
+        select(GlJournalEntry).where(
+            GlJournalEntry.idempotency_key == f"refund_payment:{rp.id}",
+            GlJournalEntry.status == GlJournalEntryStatus.POSTED,
+        ).with_for_update()
+    )
+    if original is None:
+        return
+    old_code = _cash_account_code_for_pm(db, rp.payment_method_id)
+    new_code = _cash_account_code_for_pm(db, new_method_id)
+    if old_code == new_code:
+        return
+    amount = _q(rp.amount)
+    entry = post_balanced_entry(
+        db,
+        idempotency_key=f"refund_method_swap:{audit_id}",
+        source_type="refund_method_swap",
+        source_id=rp.id,
+        description_ar=f"تصحيح تصنيف رد مرتجع #{rp.sale_return_id}",
+        entry_date=datetime.now(timezone.utc).date(),
+        created_by_id=user_id,
+        business_domain=original.business_domain,
+        lines=[_LineSpec(old_code, amount, _ZERO), _LineSpec(new_code, _ZERO, amount)],
+    )
+    if entry is None:
+        raise GlPostingError(
+            "تعذّر ترحيل تصحيح الاسترداد إلى اليومية؛ لم تتغير وسيلة الرد."
+        )
+
+
+def reclassify_posted_hotel_booking_payment(
+    db: Session,
+    hp: HotelBookingPayment,
+    new_method_id: int,
+    audit_id: int,
+    *,
+    user_id: int | None,
+) -> None:
+    """Swap GL asset accounts for a hotel booking receipt after payment-method correction."""
+    original = db.scalar(
+        select(GlJournalEntry).where(
+            GlJournalEntry.idempotency_key == f"hotel_booking_payment:{hp.id}",
+            GlJournalEntry.status == GlJournalEntryStatus.POSTED,
+        ).with_for_update()
+    )
+    if original is None:
+        return
+    old_pm_id = int(hp.payment_method_id) if hp.payment_method_id is not None else None
+    if old_pm_id is None:
+        return
+    old_code = _cash_account_code_for_pm(db, old_pm_id)
+    new_code = _cash_account_code_for_pm(db, new_method_id)
+    if old_code == new_code:
+        return
+    amount = _q(hp.amount)
+    entry = post_balanced_entry(
+        db,
+        idempotency_key=f"hotel_receipt_method_swap:{audit_id}",
+        source_type="hotel_receipt_method_swap",
+        source_id=hp.id,
+        description_ar=f"تصحيح تصنيف قبض حجز #{hp.booking_id}",
+        entry_date=datetime.now(timezone.utc).date(),
+        created_by_id=user_id,
+        business_domain=original.business_domain,
+        lines=[_LineSpec(new_code, amount, _ZERO), _LineSpec(old_code, _ZERO, amount)],
+    )
+    if entry is None:
+        raise GlPostingError("تعذّر ترحيل تصحيح دفعة الحجز إلى اليومية؛ لم تتغير وسيلة الدفع.")
+
+
 def post_sale_return_shadow(db: Session, sale_return: SaleReturn) -> None:
     amount = _q(sale_return.total)
     if amount <= 0:

@@ -21,6 +21,7 @@ _EXPECTED: dict[str, set[str]] = {
     "products": {
         "show_in_pos",
         "show_in_shop",
+        "pos_only",
         "kitchen_department_id",
         "kitchen_section_id",
         "sales_warehouse_id",

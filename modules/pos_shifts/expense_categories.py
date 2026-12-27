@@ -48,25 +48,43 @@ def _infer_kind(key: str, label: str, raw_kind: str | None) -> str:
     return KIND_EXPENSE
 
 
+def _gl_maps(db: Session) -> tuple[dict[int, object], dict[str, int]]:
+    cached = db.info.get("_shift_expense_gl_maps")
+    if isinstance(cached, tuple) and len(cached) == 2:
+        return cached
+    from modules.gl.models import GlAccount
+
+    by_id: dict[int, object] = {}
+    by_code: dict[str, int] = {}
+    for acc in db.scalars(select(GlAccount)).all():
+        by_id[int(acc.id)] = acc
+        code = str(acc.code or "").strip()
+        if code:
+            by_code[code] = int(acc.id)
+    maps = (by_id, by_code)
+    db.info["_shift_expense_gl_maps"] = maps
+    return maps
+
+
 def _gl_id_for_code(db: Session, code: str | None) -> int | None:
     if not code:
         return None
-    from modules.gl.models import GlAccount
-
-    row = db.scalar(select(GlAccount).where(GlAccount.code == str(code).strip()))
-    return int(row.id) if row is not None else None
+    _by_id, by_code = _gl_maps(db)
+    found = by_code.get(str(code).strip())
+    return int(found) if found is not None else None
 
 
 def _resolve_valid_expense_gl_id(db: Session, gl_id: int | None) -> int | None:
     """يُرجع معرف الحساب فقط إن وُجد وكان مصروفاً نشطاً — وإلا None."""
     if not gl_id:
         return None
-    from modules.gl.models import GlAccount, GlAccountType
+    from modules.gl.models import GlAccountType
 
-    acc = db.get(GlAccount, int(gl_id))
-    if acc is None or not acc.is_active:
+    by_id, _by_code = _gl_maps(db)
+    acc = by_id.get(int(gl_id))
+    if acc is None or not getattr(acc, "is_active", False):
         return None
-    if acc.account_type != GlAccountType.EXPENSE:
+    if getattr(acc, "account_type", None) != GlAccountType.EXPENSE:
         return None
     return int(acc.id)
 
@@ -103,6 +121,9 @@ def _normalize_item(db: Session | None, item: dict) -> dict | None:
 
 
 def load_shift_expense_categories(db: Session) -> list[dict]:
+    cached = db.info.get("_shift_expense_categories")
+    if isinstance(cached, list):
+        return [dict(row) for row in cached]
     raw = (get_setting(db, SETTING_KEY, "") or "").strip()
     source = DEFAULT_CATEGORIES
     if raw:
@@ -125,14 +146,18 @@ def load_shift_expense_categories(db: Session) -> list[dict]:
         if row and row["key"] not in seen:
             out.append(row)
             seen.add(row["key"])
-    return out or [
+    result = out or [
         r
         for c in DEFAULT_CATEGORIES
         if (r := _normalize_item(db, dict(c))) is not None
     ]
+    db.info["_shift_expense_categories"] = [dict(row) for row in result]
+    return result
 
 
 def save_shift_expense_categories(db: Session, items: list[dict]) -> None:
+    db.info.pop("_shift_expense_categories", None)
+    db.info.pop("_shift_expense_gl_maps", None)
     clean: list[dict] = []
     seen: set[str] = set()
     for item in items:
@@ -188,6 +213,7 @@ def is_advance_category(db: Session, category_key: str) -> bool:
             return True
         if key == "advance" or "سلف" in str(c.get("label") or ""):
             return True
+        return False
     return key == "advance"
 
 

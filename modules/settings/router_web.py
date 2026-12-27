@@ -130,6 +130,9 @@ def settings_page(
             "modifier_saved": request.query_params.get("modifier_saved") == "1",
             "loss_reasons": get_loss_reasons(db),
             "loss_saved": request.query_params.get("loss_saved") == "1",
+            "waste_supervisor_qty": (
+                get_setting(db, "inventory_waste_supervisor_qty", "5") or "5"
+            ),
             "receipt_printers": receipt_printers,
             "receipt_printer_id": receipt_printer_id,
             "kitchen_prep_printer_id": kitchen_prep_printer_id,
@@ -147,6 +150,8 @@ def settings_page(
             "order_policy_saved": request.query_params.get("order_policy_saved")
             == "1",
             "order_policy_sound_err": request.query_params.get("sound_err"),
+            "pos_speed_healed": request.query_params.get("pos_speed_healed") == "1",
+            "pos_speed_heal_msg": request.query_params.get("heal_msg") or "",
             "catalog_bom_global_adjust_pct": get_setting(
                 db, "catalog_bom_global_adjust_pct", "0"
             ),
@@ -384,6 +389,27 @@ def settings_save(
     return RedirectResponse(f"/admin/settings?{qs}", status_code=302)
 
 
+@router.post("/heal-pos-speed", response_class=HTMLResponse)
+def settings_heal_pos_speed(
+    request: Request,
+    db: DBSession,
+    _: User = Depends(_admin),
+):
+    """استعادة سريعة لسرعة جلسة البيع عند تكرار البطء."""
+    from urllib.parse import quote
+
+    from modules.sales.pos_speed_heal import heal_pos_session_speed
+
+    result = heal_pos_session_speed(db)
+    db.commit()
+    invalidate_settings_cache()
+    msg = quote(result.get("message_ar") or "تمت استعادة سرعة جلسة البيع.")
+    return RedirectResponse(
+        f"/admin/settings?pos_speed_healed=1&heal_msg={msg}#order-policy-section",
+        status_code=302,
+    )
+
+
 @router.post("/order-policy", response_class=HTMLResponse)
 async def settings_order_policy_save(
     request: Request,
@@ -412,6 +438,7 @@ async def settings_order_policy_save(
     table_complimentary_enabled: str = Form(""),
     table_complimentary_product_id: str = Form("0"),
     table_complimentary_name: str = Form("ضيافة ترحيبية مجانية"),
+    invoice_money_discount_enabled: str = Form(""),
 ):
     from urllib.parse import quote
 
@@ -452,6 +479,7 @@ async def settings_order_policy_save(
             "table_complimentary_enabled": table_complimentary_enabled,
             "table_complimentary_product_id": table_complimentary_product_id,
             "table_complimentary_name": table_complimentary_name,
+            "invoice_money_discount_enabled": invoice_money_discount_enabled,
         }
     )
     save_order_policy(db, policy)
@@ -590,6 +618,26 @@ def settings_line_modifier_edit(
     update_modifier_preset(db, index, label)
     db.commit()
     return RedirectResponse("/admin/settings?modifier_saved=1#modifier-presets-section", status_code=302)
+
+
+@router.post("/waste-supervisor-qty", response_class=HTMLResponse)
+def settings_waste_supervisor_qty(
+    db: DBSession,
+    _: User = Depends(_admin),
+    inventory_waste_supervisor_qty: str = Form("5"),
+):
+    from decimal import Decimal, InvalidOperation
+
+    raw = (inventory_waste_supervisor_qty or "").strip() or "5"
+    try:
+        val = Decimal(raw)
+        if val <= 0:
+            val = Decimal("5")
+    except (InvalidOperation, ValueError):
+        val = Decimal("5")
+    set_setting(db, "inventory_waste_supervisor_qty", format(val, "f"))
+    db.commit()
+    return RedirectResponse("/admin/settings?loss_saved=1#loss-reasons-section", status_code=302)
 
 
 @router.post("/loss-reason/add", response_class=HTMLResponse)

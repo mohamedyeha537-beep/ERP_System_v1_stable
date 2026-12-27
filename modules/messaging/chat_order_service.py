@@ -472,7 +472,9 @@ def _sync_sale_lines(db: Session, sale: Sale, session: WebChatSession) -> Sale:
             cur = existing[pid]
             if Decimal(str(cur.quantity)) != qty:
                 cur.quantity = qty
-                cur.line_total = (qty * cur.unit_price).quantize(Decimal("0.001"))
+                from modules.catalog.staff_consumption import charged_line_total
+
+                cur.line_total = charged_line_total(cur.product, qty, cur.unit_price)
         else:
             add_line_to_sale(db, sale.id, pid, qty, user_id=None)
     db.flush()
@@ -1041,10 +1043,13 @@ def _notify_guest_order_confirmed(db: Session, session: WebChatSession, sale: Sa
                 user_id=None,
             )
             if pts > 0:
-                from modules.customers.service import points_to_dinars
+                from modules.customers.service import (
+                    format_loyalty_points_display,
+                    points_to_dinars,
+                )
 
                 earned_line = (
-                    f"\n⭐ ربحت {pts} نقطة "
+                    f"\n⭐ ربحت {format_loyalty_points_display(pts)} نقطة "
                     f"(≈ {points_to_dinars(db, pts)} د.ل)."
                 )
 

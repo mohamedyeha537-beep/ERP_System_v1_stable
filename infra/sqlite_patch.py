@@ -409,6 +409,8 @@ def patch_sqlite_schema(engine: Engine) -> None:
                         "INTEGER REFERENCES customers(id)"
                     )
                 )
+            if "guest_count" not in scols:
+                conn.execute(text("ALTER TABLE sales ADD COLUMN guest_count INTEGER"))
 
         insp = inspect(engine)
         names = set(insp.get_table_names())
@@ -2064,6 +2066,13 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 conn.execute(
                     text("UPDATE products SET show_in_shop = 0 WHERE kind = 'STOCK_ONLY'")
                 )
+            if "pos_only" not in pcols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE products ADD COLUMN pos_only "
+                        "BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
             if "prep_minutes" not in pcols:
                 conn.execute(
                     text("ALTER TABLE products ADD COLUMN prep_minutes INTEGER")
@@ -2097,6 +2106,12 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 conn.execute(
                     text("ALTER TABLE kitchen_tickets ADD COLUMN archived_at DATETIME")
                 )
+            if "delay_notified_at" not in kt_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE kitchen_tickets ADD COLUMN delay_notified_at DATETIME"
+                    )
+                )
             if "is_supplement" not in kt_cols:
                 conn.execute(
                     text(
@@ -2110,6 +2125,66 @@ def patch_sqlite_schema(engine: Engine) -> None:
                         "ALTER TABLE kitchen_tickets ADD COLUMN supplement_lines_json TEXT"
                     )
                 )
+
+        insp = inspect(engine)
+        names = set(insp.get_table_names())
+        if "hr_employees" in names:
+            he_cols = {c["name"] for c in insp.get_columns("hr_employees")}
+            if "late_deduction_per_hour" not in he_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hr_employees ADD COLUMN late_deduction_per_hour "
+                        "NUMERIC(14, 3) NOT NULL DEFAULT 0"
+                    )
+                )
+            if "overtime_bonus_per_hour" not in he_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hr_employees ADD COLUMN overtime_bonus_per_hour "
+                        "NUMERIC(14, 3) NOT NULL DEFAULT 0"
+                    )
+                )
+            if "late_grace_minutes" not in he_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hr_employees ADD COLUMN late_grace_minutes INTEGER"
+                    )
+                )
+            if "overtime_threshold_minutes" not in he_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hr_employees ADD COLUMN overtime_threshold_minutes "
+                        "INTEGER NOT NULL DEFAULT 0"
+                    )
+                )
+        if "hr_employee_holidays" not in names:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE hr_employee_holidays (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        employee_id INTEGER NOT NULL,
+                        holiday_date DATE NOT NULL,
+                        note VARCHAR(200),
+                        created_at DATETIME NOT NULL,
+                        FOREIGN KEY(employee_id) REFERENCES hr_employees(id) ON DELETE CASCADE,
+                        UNIQUE(employee_id, holiday_date)
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_hr_employee_holidays_employee_id "
+                    "ON hr_employee_holidays (employee_id)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_hr_employee_holidays_holiday_date "
+                    "ON hr_employee_holidays (holiday_date)"
+                )
+            )
 
         if "sale_lines" in names:
             sl_cols = {c["name"] for c in insp.get_columns("sale_lines")}
@@ -3167,6 +3242,19 @@ def patch_sqlite_schema(engine: Engine) -> None:
                         "CREATE INDEX IF NOT EXISTS ix_sales_booking_id ON sales (booking_id)"
                     )
                 )
+            s_cols = {c["name"] for c in inspect(engine).get_columns("sales")}
+            if "room_id" not in s_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE sales ADD COLUMN room_id INTEGER "
+                        "REFERENCES hotel_rooms(id) ON DELETE SET NULL"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_sales_room_id ON sales (room_id)"
+                    )
+                )
 
         # ── Warehouse transfers + shift/user warehouse ──
         insp = inspect(engine)
@@ -3252,6 +3340,12 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN kds_scope VARCHAR(20) NOT NULL DEFAULT 'ALL'")
                 )
+            if "kds_stations" not in u_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE users ADD COLUMN kds_stations VARCHAR(500) NOT NULL DEFAULT ''"
+                    )
+                )
             if "view_scope" not in u_cols:
                 conn.execute(
                     text(
@@ -3317,6 +3411,13 @@ def patch_sqlite_schema(engine: Engine) -> None:
                     text(
                         "UPDATE warehouses SET deduct_sales_enabled = 1 "
                         "WHERE is_main = 1"
+                    )
+                )
+            if "is_hotel" not in wh_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE warehouses ADD COLUMN is_hotel "
+                        "BOOLEAN NOT NULL DEFAULT 0"
                     )
                 )
         if "products" in names:
@@ -3751,6 +3852,7 @@ def patch_sqlite_schema(engine: Engine) -> None:
                 ("final_invoice_number", "VARCHAR(32)"),
                 ("kitchen_prep_snapshot_json", "TEXT"),
                 ("kitchen_prep_snapshot_at", "DATETIME"),
+                ("guest_count", "INTEGER"),
             ):
                 if col not in sale_cols:
                     conn.execute(text(f"ALTER TABLE sales ADD COLUMN {col} {ddl}"))
@@ -3826,6 +3928,13 @@ def patch_sqlite_schema(engine: Engine) -> None:
                     text(
                         "ALTER TABLE products "
                         "ADD COLUMN is_hotel_breakfast BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
+            if "pos_only" not in pcols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE products ADD COLUMN pos_only "
+                        "BOOLEAN NOT NULL DEFAULT 0"
                     )
                 )
 
@@ -4242,4 +4351,43 @@ def patch_sqlite_schema(engine: Engine) -> None:
                     "ON session_activity_events (action)"
                 )
             )
+
+        insp = inspect(engine)
+        names = set(insp.get_table_names())
+        if "hotel_supply_issues" in names:
+            issue_cols = {c["name"] for c in insp.get_columns("hotel_supply_issues")}
+            if "issued_to" not in issue_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hotel_supply_issues ADD COLUMN issued_to VARCHAR(160)"
+                    )
+                )
+        if "hotel_supply_issue_lines" in names:
+            issue_line_cols = {
+                c["name"] for c in insp.get_columns("hotel_supply_issue_lines")
+            }
+            if "stock_movement_id" not in issue_line_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE hotel_supply_issue_lines "
+                        "ADD COLUMN stock_movement_id INTEGER"
+                    )
+                )
+
+        # الشراء للمخزون فقط — ألغِ تفعيل الشراء المباشر على المنتجات النهائية
+        insp = inspect(engine)
+        names = set(insp.get_table_names())
+        if "products" in names:
+            pcols = {c["name"] for c in insp.get_columns("products")}
+            if "direct_purchase_enabled" in pcols and "kind" in pcols:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE products
+                        SET direct_purchase_enabled = 0
+                        WHERE kind = 'FINAL_SELLABLE'
+                          AND direct_purchase_enabled = 1
+                        """
+                    )
+                )
 

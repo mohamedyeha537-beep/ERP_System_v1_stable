@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {% set brand = pos_brand(request) %}
+    <title>فاتورة حساب #{{ sale.id }}</title>
+    <style>
+      html, body {
+        font-family: "Segoe UI", "Tahoma", "Arial",
+          "Microsoft Sans Serif", "Geeza Pro", system-ui, sans-serif;
+        background: #fff !important;
+        color: #111;
+        margin: 0;
+      }
+    </style>
+    <link rel="stylesheet" href="/static/app.css" />
+    <link rel="stylesheet" href="/static/receipt_print.css?v=14" />
+    <script src="/static/receipt_thermal_page.js?v=1"></script>
+    <style id="receipt-print-lock">
+      @page {
+        size: {{ paper_css.size }};
+        margin: {{ paper_css.margin }};
+      }
+      .receipt-page { max-width: {{ paper_css.max_width }}; }
+      .receipt-header-compact .receipt-header-body { transform: scale(0.72); transform-origin: top center; margin-bottom: -1.35rem; }
+      .receipt-page.paper-80mm .num-frac,
+      .receipt-page.paper-58mm .num-frac,
+      .receipt-capture-root .num-frac { display: inline-block !important; font-size: inherit !important; font-weight: 400 !important; transform: scale(0.5); transform-origin: left center; margin-right: -0.7em; }
+      @media print {
+        .receipt-page.paper-80mm { width: 80mm !important; max-width: 80mm !important; }
+        .receipt-page.paper-58mm { width: 58mm !important; max-width: 58mm !important; }
+      }
+    </style>
+  </head>
+  <body class="paper-{{ paper }}{% if embed|default(0) %} receipt-embed{% endif %}">
+    <div class="receipt-page paper-{{ paper }}">
+      {% if not embed|default(0) %}
+      {% include "_receipt_print_actions.html" %}
+      <div class="receipt-actions no-print" style="margin-top:0.35rem">
+        {% set back_label = 'رجوع للكاشير' %}
+        {% include "_receipt_nav_button.html" %}
+      </div>
+      {% else %}
+      {% include "_receipt_print_actions.html" %}
+      {% endif %}
+
+      <div id="receipt-capture-root" class="receipt-capture-root">
+      <header class="receipt-header receipt-header-compact">
+        {% set receipt_logo = brand.print_logo_url %}
+        {% if receipt_logo %}
+        <div class="receipt-logo-wrap">
+          <img class="receipt-logo" src="{{ receipt_logo }}" alt="logo" />
+        </div>
+        {% endif %}
+        <div class="receipt-header-body">
+        <h1 class="receipt-store-name">{{ store_name }}</h1>
+        <p class="receipt-doc-title" style="color:#0f766e">فاتورة حساب — غير مدفوعة</p>
+        <p class="receipt-meta-line">رقم الطلب: {{ sale.id }}</p>
+        <p class="receipt-meta-line">فتح الطلب: {{ pos_format_dt(sale.created_at, '%Y-%m-%d %H:%M') }}</p>
+        {% if print_now is defined and print_now %}
+        <p class="receipt-meta-line">وقت الطباعة: {{ pos_format_dt(print_now, '%Y-%m-%d %H:%M:%S') }}</p>
+        {% endif %}
+        {% if cashier_name %}
+        <p class="receipt-meta-line receipt-cashier">الكاشير: <strong>{{ cashier_name }}</strong></p>
+        {% endif %}
+        {% if order_destination %}
+        <p class="receipt-meta-line receipt-meta-strong" style="color:#1d4ed8">{{ order_destination }}</p>
+        {% elif sale.table %}
+        <p class="receipt-meta-line receipt-meta-strong" style="color:#1d4ed8">الطلب لطاولة {{ sale.table.name_ar }}</p>
+        {% elif sale.context_type.value == 'ROOM' and room_hint %}
+        <p class="receipt-meta-line receipt-meta-strong" style="color:#b45309">الطلب لشقة رقم {{ room_hint }}</p>
+        {% elif sale.context_type.value == 'EXTERNAL' and sale.external_order_type.value == 'DELIVERY' %}
+        <p class="receipt-meta-line receipt-meta-strong" style="color:#9a3412">الطلب توصيل — {{ sale.delivery_zone_name or 'منطقة توصيل' }}</p>
+        {% elif sale.context_type.value == 'EXTERNAL' %}
+        <p class="receipt-meta-line receipt-meta-strong" style="color:#9a3412">الطلب خارجي</p>
+        {% endif %}
+        {% if is_delivery %}
+        {% include "_receipt_delivery_extra.html" %}
+        {% else %}
+        {% include "_receipt_prebill_guest.html" %}
+        {% endif %}
+        </div>
+      </header>
+
+      <table class="receipt-table">
+        <thead>
+          <tr>
+            <th>الصنف</th>
+            <th class="num">الكمية</th>
+            <th class="num">السعر</th>
+            <th class="num">الإجمالي</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sec in sections %}
+          {% for sg in sec.subgroups %}
+          {% for line in sg.lines %}
+          <tr>
+            <td class="receipt-item-name">
+              {{ line.product.name_ar }}
+              {% if line.line_note %}
+              <div class="receipt-line-note">↳ {{ line.line_note }}</div>
+              {% endif %}
+            </td>
+            <td class="num">{{ pos_qty(line.quantity) }}</td>
+            <td class="num">{% if product_is_staff_consumption(line.product) %}{{ pos_money(0) }}{% else %}{{ pos_money(line.unit_price) }}{% endif %}</td>
+            <td class="num">{{ pos_money(line.line_total) }}</td>
+          </tr>
+          {% endfor %}
+          {% endfor %}
+          {% endfor %}
+        </tbody>
+      </table>
+
+      <div class="receipt-grand">
+        <span>{% if sale.context_type.value == 'EXTERNAL' and sale.external_order_type.value == 'DELIVERY' %}قيمة الطلب{% else %}الإجمالي الكلي{% endif %}</span>
+        <span>{{ pos_money(sale.total) }} <span class="money-currency">د.ل</span></span>
+      </div>
+      {% if sale.context_type.value == 'EXTERNAL' and sale.external_order_type.value == 'DELIVERY' %}
+      <div class="receipt-payment">
+        <span>أجرة التوصيل:</span>
+        <span><strong>{{ pos_money(sale.delivery_fee) }} <span class="money-currency">د.ل</span></strong></span>
+      </div>
+      <div class="receipt-payment receipt-payment-total-delivery">
+        <span>الإجمالي على الزبون:</span>
+        <span><strong>{{ pos_money(sale.total + (sale.delivery_fee or 0)) }} <span class="money-currency">د.ل</span></strong></span>
+      </div>
+      {% endif %}
+      <p class="muted" style="margin:0.65rem 0 0;text-align:center;font-size:0.82rem;font-weight:700;color:#0f766e">
+        فاتورة حساب للمراجعة — التحصيل والفاتورة النهائية من زر إتمام البيع.
+      </p>
+      </div>{# receipt-capture-root #}
+    </div>
+  </body>
+</html>

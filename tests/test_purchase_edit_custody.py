@@ -147,6 +147,7 @@ def test_edit_reduces_total_on_credit_invoice_no_refund(db):
         ],
         user_id=1,
         warehouse_id=int(wh.id),
+        invoice_image_filename="uploads/test_invoice_credit.jpg",
     )
     db.flush()
     assert Decimal(str(purchase.amount)) == Decimal("13000.000")
@@ -200,6 +201,7 @@ def test_edit_partial_paid_keeps_payments_when_still_under_new_total(db):
         ],
         user_id=1,
         warehouse_id=int(wh.id),
+        invoice_image_filename="uploads/test_invoice_under.jpg",
     )
     db.flush()
     record_purchase_payment(
@@ -260,6 +262,7 @@ def test_edit_partial_paid_refunds_excess_to_original_wallet(db):
         ],
         user_id=1,
         warehouse_id=int(wh.id),
+        invoice_image_filename="uploads/test_invoice_partial.jpg",
     )
     db.flush()
     record_purchase_payment(
@@ -378,3 +381,152 @@ def test_numbered_custody_wallet_name_is_accepted(db):
     db.flush()
     assert Decimal(str(edited.amount)) == Decimal("20.000")
     assert sync.refunded_total == Decimal("10.000")
+
+
+def test_edit_consolidates_two_payments_onto_selected_custody_wallet(db):
+    """دفعتان من محفظتين → عند اختيار العهدة تُوحَّد إلى دفعة واحدة عليها."""
+    from modules.payments.shift_handoff_service import ensure_main_treasury_payment_method
+    from modules.payments.models import PaymentMethodKind
+    from modules.payments.service import (
+        ensure_supplier_credit_payment_method,
+        record_purchase_payment,
+    )
+
+    credit = ensure_supplier_credit_payment_method(db)
+    cash = ensure_main_treasury_payment_method(db, PaymentMethodKind.CASH)
+    custody = ensure_purchase_custody_payment_method(
+        db, domain=PaymentMethodDomain.RESTAURANT
+    )
+    wh = get_main_warehouse(db)
+    prod = _stock_product(db)
+    purchase = record_inventory_purchase(
+        db,
+        payment_method_id=int(credit.id),
+        supplier="مورد توحيد دفعات",
+        note=None,
+        lines=[
+            InventoryPurchaseLineIn(prod.id, Decimal("1"), Decimal("100.000")),
+        ],
+        user_id=1,
+        warehouse_id=int(wh.id),
+    )
+    db.flush()
+    record_purchase_payment(
+        db,
+        purchase_id=int(purchase.id),
+        payment_method_id=int(custody.id),
+        amount=Decimal("40.000"),
+        user_id=1,
+    )
+    db.flush()
+    record_purchase_payment(
+        db,
+        purchase_id=int(purchase.id),
+        payment_method_id=int(cash.id),
+        amount=Decimal("60.000"),
+        user_id=1,
+    )
+    db.flush()
+
+    edited, sync = edit_inventory_purchase(
+        db,
+        purchase_id=int(purchase.id),
+        payment_method_id=int(custody.id),
+        supplier="مورد توحيد دفعات",
+        supplier_phone=None,
+        note=None,
+        lines=[
+            InventoryPurchaseLineIn(prod.id, Decimal("1"), Decimal("100.000")),
+        ],
+        warehouse_id=int(wh.id),
+        user_id=1,
+    )
+    db.flush()
+    assert Decimal(str(edited.amount)) == Decimal("100.000")
+    assert int(edited.payment_method_id) == int(custody.id)
+    assert sync.paid_after == Decimal("100.000")
+    remaining = list(
+        db.scalars(
+            select(PurchasePayment).where(
+                PurchasePayment.purchase_id == int(purchase.id)
+            )
+        ).all()
+    )
+    assert len(remaining) == 1
+    assert Decimal(str(remaining[0].amount)) == Decimal("100.000")
+    assert int(remaining[0].payment_method_id) == int(custody.id)
+    assert "وُحِّد" in sync.message_ar
+
+
+def test_edit_refunds_oldest_payment_first_when_two_payments(db):
+    """عند تخفيض الإجمالي يُسترد من أقدم دفعة أولاً (الجزئية الأولى)."""
+    from modules.payments.shift_handoff_service import ensure_main_treasury_payment_method
+    from modules.payments.models import PaymentMethodKind
+    from modules.payments.service import (
+        ensure_supplier_credit_payment_method,
+        record_purchase_payment,
+    )
+
+    credit = ensure_supplier_credit_payment_method(db)
+    cash = ensure_main_treasury_payment_method(db, PaymentMethodKind.CASH)
+    custody = ensure_purchase_custody_payment_method(
+        db, domain=PaymentMethodDomain.RESTAURANT
+    )
+    wh = get_main_warehouse(db)
+    prod = _stock_product(db)
+    purchase = record_inventory_purchase(
+        db,
+        payment_method_id=int(credit.id),
+        supplier="مورد دفعتين",
+        note=None,
+        lines=[
+            InventoryPurchaseLineIn(prod.id, Decimal("1"), Decimal("874.480")),
+        ],
+        user_id=1,
+        warehouse_id=int(wh.id),
+        invoice_image_filename="uploads/test_invoice_two_pays.jpg",
+    )
+    db.flush()
+    record_purchase_payment(
+        db,
+        purchase_id=int(purchase.id),
+        payment_method_id=int(custody.id),
+        amount=Decimal("368.980"),
+        user_id=1,
+    )
+    db.flush()
+    record_purchase_payment(
+        db,
+        purchase_id=int(purchase.id),
+        payment_method_id=int(cash.id),
+        amount=Decimal("505.500"),
+        user_id=1,
+    )
+    db.flush()
+
+    edited, sync = edit_inventory_purchase(
+        db,
+        purchase_id=int(purchase.id),
+        payment_method_id=int(credit.id),
+        supplier="مورد دفعتين",
+        supplier_phone=None,
+        note=None,
+        lines=[
+            InventoryPurchaseLineIn(prod.id, Decimal("1"), Decimal("505.500")),
+        ],
+        warehouse_id=int(wh.id),
+        user_id=1,
+    )
+    db.flush()
+    assert Decimal(str(edited.amount)) == Decimal("505.500")
+    assert sync.refunded_total == Decimal("368.980")
+    remaining = list(
+        db.scalars(
+            select(PurchasePayment).where(
+                PurchasePayment.purchase_id == int(purchase.id)
+            )
+        ).all()
+    )
+    assert len(remaining) == 1
+    assert Decimal(str(remaining[0].amount)) == Decimal("505.500")
+    assert int(remaining[0].payment_method_id) == int(cash.id)

@@ -14,7 +14,7 @@ from modules.notifications.models import (
 
 
 _ACTION_RE = re.compile(
-    r"^(order_received|order_confirm|pos_approve|pos_reject|payroll_confirm|housekeeping_done|housekeeping_confirm|hotel_approve|hotel_reject):(\d+)$",
+    r"^(order_received|order_confirm|pos_approve|pos_reject|payroll_confirm|housekeeping_done|housekeeping_confirm|hotel_approve|hotel_reject|ot_approve|ot_reject):(\d+)$",
     re.I,
 )
 
@@ -122,8 +122,34 @@ def _match_by_button_label(db: Session, *, phone: str, label: str) -> dict[str, 
         )
     if "استلمت" in label or "تأكيد الاستلام" in label:
         return None
-    hotel_approve = "موافقة" in low or low.startswith("✓")
-    hotel_reject = "رفض" in low or low.startswith("✗")
+    ot_approve = "موافقة إضافي" in low or low.startswith("✓ موافقة إضافي")
+    ot_reject = "رفض إضافي" in low or low.startswith("✗ رفض إضافي")
+    if ot_approve or ot_reject:
+        from modules.hr.overtime_approval import ot_supervisor_phone, phones_match
+        from modules.notifications.models import NotificationAction, NotificationActionStatus
+        from sqlalchemy import select
+
+        admin = ot_supervisor_phone(db)
+        if admin and phones_match(admin, phone):
+            row = db.scalar(
+                select(NotificationAction)
+                .where(
+                    NotificationAction.handled_status
+                    == NotificationActionStatus.PENDING.value,
+                    NotificationAction.action_key == "overtime_approval",
+                )
+                .order_by(NotificationAction.id.desc())
+            )
+            if row is not None:
+                return _dispatch_action(
+                    db,
+                    phone=phone,
+                    action_key="ot_approve" if ot_approve else "ot_reject",
+                    ref_id=int(row.id),
+                    raw=label,
+                )
+    hotel_approve = ("موافقة" in low or low.startswith("✓")) and "إضافي" not in low
+    hotel_reject = ("رفض" in low or low.startswith("✗")) and "إضافي" not in low
     if hotel_approve or hotel_reject:
         from modules.hotel.cancel_approval import cancel_admin_phone, phones_match
         from modules.notifications.models import NotificationAction, NotificationActionStatus
@@ -178,6 +204,8 @@ def _dispatch_action(
         "pos_reject",
         "hotel_approve",
         "hotel_reject",
+        "ot_approve",
+        "ot_reject",
     ):
         act = NotificationAction(
             notification_log_id=None,
@@ -221,6 +249,10 @@ def _dispatch_action(
             result = _handle_pos_approve(db, act, ref_id=ref_id)
         elif action_key == "hotel_approve":
             result = _handle_hotel_cancel_approve(db, act, phone=phone)
+        elif action_key == "ot_approve":
+            result = _handle_ot_approve(db, act, phone=phone, approved=True)
+        elif action_key == "ot_reject":
+            result = _handle_ot_approve(db, act, phone=phone, approved=False)
         elif action_key in ("pos_reject", "hotel_reject"):
             act.handled_status = NotificationActionStatus.HANDLED.value
             act.handled_at = datetime.now(timezone.utc)
@@ -555,4 +587,31 @@ def _ack_hotel_cancel(
             db.rollback()
         except Exception:
             pass
+
+
+def _handle_ot_approve(
+    db: Session,
+    act: NotificationAction,
+    *,
+    phone: str,
+    approved: bool,
+) -> dict[str, Any]:
+    from modules.hr.overtime_approval import (
+        execute_ot_decision,
+        ot_supervisor_phone,
+        phones_match,
+    )
+
+    if act.handled_status == NotificationActionStatus.HANDLED.value:
+        return {"ok": True, "action_id": act.id, "note": "already_handled"}
+    admin = ot_supervisor_phone(db)
+    if admin and not phones_match(admin, phone):
+        raise ValueError("هذا الرقم غير مخوّل لاعتماد ساعات الإضافي.")
+    note = execute_ot_decision(db, act, approved=approved, phone=phone)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"ok": True, "action_id": act.id, "message": note}
 

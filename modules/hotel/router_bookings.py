@@ -62,6 +62,10 @@ from modules.hotel.booking_service import (
     complete_departed_stay,
     confirm_booking,
     convert_quotation_to_booking,
+    expand_converted_quotation_rooms,
+    reactivate_no_show_as_confirmed,
+    reschedule_quotation_group,
+    undo_check_in_booking,
     parse_staying_guests,
     create_booking,
     validate_booking_prepayment,
@@ -1918,6 +1922,13 @@ async def booking_save(
                     )
                 except Exception:  # noqa: BLE001
                     pass
+        try:
+            from modules.hotel.sibling_folio import rebalance_party_open_folios
+
+            rebalance_party_open_folios(db, booking, user_id=user.id)
+            db.refresh(booking)
+        except Exception:  # noqa: BLE001
+            pass
         paid_via_wallet_or_cash = deposit_pay is not None or wallet_applied > 0
         if should_confirm:
             # مع السداد: رسالة الإيصال كافية — بدون رسالة تأكيد إضافية
@@ -2106,9 +2117,13 @@ def booking_convert_quotation(
     deposit: str = Form("0"),
     pay_method_id: str = Form(""),
     auto_confirm: str = Form("on"),
+    check_in: str = Form(""),
+    check_out: str = Form(""),
+    check_in_time: str = Form(""),
+    check_out_time: str = Form(""),
 ):
     try:
-        convert_quotation_to_booking(
+        _primary, siblings = convert_quotation_to_booking(
             db,
             booking_id,
             user_id=user.id,
@@ -2116,12 +2131,169 @@ def booking_convert_quotation(
             require_payment=True,
             payment_amount=Decimal(deposit or "0"),
             payment_method_id=int(pay_method_id.strip()) if pay_method_id.strip().isdigit() else None,
+            check_in=_parse_date(check_in) if check_in.strip() else None,
+            check_out=_parse_date(check_out) if check_out.strip() else None,
+            check_in_time=check_in_time.strip() or None,
+            check_out_time=check_out_time.strip() or None,
         )
         db.commit()
     except (BookingError, InvalidOperation, ValueError) as e:
         db.rollback()
         return RedirectResponse(f"/admin/hotel/bookings/{booking_id}?error={quote(str(e))}", status_code=302)
-    return RedirectResponse(f"/admin/hotel/bookings/{booking_id}?saved=1&converted=1", status_code=302)
+    extra = f"&rooms={1 + len(siblings)}" if siblings else ""
+    return RedirectResponse(
+        f"/admin/hotel/bookings/{booking_id}?saved=1&converted=1{extra}#booking-adjust-dates",
+        status_code=302,
+    )
+
+
+@bookings_router.post(
+    "/bookings/{booking_id}/expand-quotation-rooms",
+    dependencies=[Depends(_mod_booking)],
+)
+def booking_expand_quotation_rooms(
+    booking_id: int,
+    db: DBSession,
+    user: User = Depends(_manage),
+):
+    """إنشاء حجوزات الشقق المتبقية من عرض حُوّل سابقاً لشقة واحدة فقط."""
+    try:
+        created = expand_converted_quotation_rooms(
+            db, booking_id, user_id=user.id
+        )
+        db.commit()
+    except BookingError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/hotel/bookings/{booking_id}?error={quote(str(e))}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/admin/hotel/bookings/{booking_id}?saved="
+        + quote(f"تم إنشاء {len(created)} حجز شقة من العرض")
+        + f"&rooms={len(created)}",
+        status_code=302,
+    )
+
+
+@bookings_router.post(
+    "/bookings/{booking_id}/undo-check-in",
+    dependencies=[Depends(_mod_booking)],
+)
+def booking_undo_check_in(
+    booking_id: int,
+    db: DBSession,
+    user: User = Depends(_manage),
+    reason: str = Form(""),
+):
+    """تصحيح تسكين بالخطأ → إعادة الحجز إلى مؤكد."""
+    try:
+        undo_check_in_booking(
+            db, booking_id, user_id=user.id, reason=reason or None
+        )
+        db.commit()
+    except BookingError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/hotel/bookings/{booking_id}?error={quote(str(e))}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/admin/hotel/bookings/{booking_id}?saved="
+        + quote("تم التراجع عن التسكين — الحجز مؤكد الآن")
+        + "#booking-adjust-dates",
+        status_code=302,
+    )
+
+
+@bookings_router.post(
+    "/bookings/{booking_id}/reactivate-no-show-confirmed",
+    dependencies=[Depends(_mod_booking)],
+)
+def booking_reactivate_no_show_confirmed(
+    booking_id: int,
+    db: DBSession,
+    user: User = Depends(_manage),
+    reason: str = Form(""),
+    new_check_in: str = Form(""),
+    new_check_out: str = Form(""),
+    new_check_in_time: str = Form(""),
+    new_check_out_time: str = Form(""),
+):
+    """إعادة حجز «لم يحضر» إلى مؤكد مع إمكانية ضبط الموعد (وصول مستقبلي)."""
+    try:
+        reactivate_no_show_as_confirmed(
+            db,
+            booking_id,
+            user_id=user.id,
+            reason=reason or None,
+            new_check_in=_parse_date(new_check_in) if new_check_in.strip() else None,
+            new_check_out=_parse_date(new_check_out) if new_check_out.strip() else None,
+            new_check_in_time=new_check_in_time.strip() or None,
+            new_check_out_time=new_check_out_time.strip() or None,
+        )
+        db.commit()
+    except BookingError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/hotel/bookings/{booking_id}?error={quote(str(e))}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/admin/hotel/bookings/{booking_id}?saved="
+        + quote("تم إعادة الحجز إلى مؤكد"),
+        status_code=302,
+    )
+
+
+@bookings_router.post(
+    "/bookings/{booking_id}/reschedule-quotation-group",
+    dependencies=[Depends(_mod_booking)],
+)
+def booking_reschedule_quotation_group(
+    booking_id: int,
+    db: DBSession,
+    user: User = Depends(_manage),
+    new_check_in: str = Form(...),
+    new_check_out: str = Form(...),
+    new_check_in_time: str = Form(""),
+    new_check_out_time: str = Form(""),
+    reason: str = Form(""),
+):
+    """ضبط تواريخ كل شقق مجموعة العرض + توحيدها إلى مؤكد."""
+    ci = _parse_date(new_check_in)
+    co = _parse_date(new_check_out)
+    if not ci or not co:
+        return RedirectResponse(
+            f"/admin/hotel/bookings/{booking_id}?error="
+            + quote("تواريخ غير صالحة."),
+            status_code=302,
+        )
+    try:
+        updated = reschedule_quotation_group(
+            db,
+            booking_id,
+            new_check_in=ci,
+            new_check_out=co,
+            new_check_in_time=new_check_in_time.strip() or None,
+            new_check_out_time=new_check_out_time.strip() or None,
+            user_id=user.id,
+            reason=reason or None,
+        )
+        db.commit()
+    except BookingError as e:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/hotel/bookings/{booking_id}?error={quote(str(e))}"
+            f"#booking-offer-group",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/admin/hotel/bookings/{booking_id}?saved="
+        + quote(f"تم ضبط موعد {len(updated)} حجز من مجموعة العرض")
+        + "#booking-offer-group",
+        status_code=302,
+    )
 
 
 @bookings_router.get("/bookings/{booking_id}", response_class=HTMLResponse, dependencies=[Depends(_mod_booking)])
@@ -2207,7 +2379,8 @@ def booking_detail(
             dirty = True
             db.refresh(booking)
         if booking.booking_status == _BS2.CHECKED_IN:
-            if ensure_overstay_nights_caught_up(db, booking, notify=True):
+            # GET: بدون إشعارات واتساب — التخفيف يُحسب فقط
+            if ensure_overstay_nights_caught_up(db, booking, notify=False):
                 dirty = True
                 db.refresh(booking)
         if dirty:
@@ -2224,7 +2397,21 @@ def booking_detail(
     debt_breakdown = None
     try:
         folio = build_folio(db, booking_id)
-        guest_account = build_guest_account(db, booking_id)
+        # اشتق ملخص النزيل من نفس الفوليو (بدون إعادة بناء)
+        from modules.hotel.folio import GuestAccountSummary
+
+        paid = Decimal(str(folio.paid or 0))
+        raw_dep = Decimal(str(booking.deposit_amount or 0))
+        deposit = min(raw_dep, paid).quantize(Decimal("0.001"))
+        balance = Decimal(str(folio.balance or 0))
+        guest_account = GuestAccountSummary(
+            total_charges=folio.total,
+            total_paid=paid,
+            deposit=deposit,
+            amount_due=max(Decimal("0"), balance).quantize(Decimal("0.001")),
+            amount_credit=max(Decimal("0"), -balance).quantize(Decimal("0.001")),
+            balance=balance,
+        )
         try:
             checkout_guest_account = build_guest_account_effective(db, booking_id)
         except Exception:  # noqa: BLE001
@@ -2233,14 +2420,31 @@ def booking_detail(
         # إصلاح بيانات قديمة: العربون المخزّن لا يتجاوز صافي المدفوع
         try:
             dep = Decimal(str(booking.deposit_amount or 0))
-            paid = Decimal(str(booking.paid_amount or 0))
-            if dep > paid + Decimal("0.001"):
-                booking.deposit_amount = paid
+            paid_amt = Decimal(str(booking.paid_amount or 0))
+            if dep > paid_amt + Decimal("0.001"):
+                booking.deposit_amount = paid_amt
                 db.commit()
                 db.refresh(booking)
-                guest_account = build_guest_account(db, booking_id)
+                # إعادة بناء مرة واحدة فقط بعد تصحيح العربون
+                folio = build_folio(db, booking_id)
+                paid = Decimal(str(folio.paid or 0))
+                balance = Decimal(str(folio.balance or 0))
+                guest_account = GuestAccountSummary(
+                    total_charges=folio.total,
+                    total_paid=paid,
+                    deposit=min(
+                        Decimal(str(booking.deposit_amount or 0)), paid
+                    ).quantize(Decimal("0.001")),
+                    amount_due=max(Decimal("0"), balance).quantize(Decimal("0.001")),
+                    amount_credit=max(Decimal("0"), -balance).quantize(
+                        Decimal("0.001")
+                    ),
+                    balance=balance,
+                )
                 try:
-                    checkout_guest_account = build_guest_account_effective(db, booking_id)
+                    checkout_guest_account = build_guest_account_effective(
+                        db, booking_id
+                    )
                 except Exception:  # noqa: BLE001
                     checkout_guest_account = guest_account
                 party_accounts = build_party_accounts(db, booking_id)
@@ -2336,9 +2540,15 @@ def booking_detail(
         key=lambda c: int(c.id),
         reverse=True,
     )
-    from modules.payments.service import sum_sale_payments
-    from modules.refunds.service import sale_outstanding_total
+    from modules.payments.service import sum_sale_payments_many
+    from modules.refunds.service import sale_outstanding_totals
 
+    charge_sale_ids = [
+        int(c.sale_id) for c in room_charges if getattr(c, "sale_id", None)
+    ]
+    paid_by_sale = sum_sale_payments_many(db, charge_sale_ids)
+    due_by_sale = sale_outstanding_totals(db, charge_sale_ids)
+    zero_q = Decimal("0").quantize(Decimal("0.001"))
     charge_totals = {}
     charge_paid = {}
     charge_due = {}
@@ -2346,8 +2556,9 @@ def booking_detail(
     for charge in room_charges:
         total = Decimal(str(charge.sale.total or 0)) if charge.sale else Decimal("0")
         charge_totals[charge.id] = total
-        charge_paid[charge.id] = sum_sale_payments(db, charge.sale_id)
-        charge_due[charge.id] = sale_outstanding_total(db, charge.sale_id)
+        sid = int(charge.sale_id) if charge.sale_id else 0
+        charge_paid[charge.id] = paid_by_sale.get(sid, zero_q)
+        charge_due[charge.id] = due_by_sale.get(sid, zero_q)
     try:
         from modules.hotel.room_charge_admin import is_stale_room_charge
 
@@ -2575,11 +2786,30 @@ def booking_detail(
     except Exception:  # noqa: BLE001
         booking_shift_employee = ""
 
+    from modules.hotel.quotation_rooms import (
+        list_quotation_group_bookings,
+        normalize_offer_lines_for_allocation,
+        offer_room_units_needed,
+        parse_quotation_offer_lines,
+        quotation_group_reference,
+    )
+
+    _offer_lines = normalize_offer_lines_for_allocation(
+        parse_quotation_offer_lines(booking)
+    )
+    _group_ref = quotation_group_reference(booking)
+    _group_bookings = (
+        list_quotation_group_bookings(db, booking) if _group_ref else []
+    )
     return templates.TemplateResponse(
         "hotel/booking_detail.html",
         {
             "request": request,
             "booking": booking,
+            "quotation_offer_lines": _offer_lines,
+            "quotation_offer_units": offer_room_units_needed(_offer_lines),
+            "quotation_group_ref": _group_ref,
+            "quotation_group_bookings": _group_bookings,
             "booking_shift_employee": booking_shift_employee,
             "future_booking_url": future_booking_url,
             "folio": folio,
@@ -3822,9 +4052,12 @@ def hotel_booking_settings_page(
     )
 
     from modules.hotel.booking_service import (
+        checkin_payment_policy_choices,
+        checkin_payment_policy_label,
         get_booking_prepayment_mode,
         get_booking_prepayment_percent,
         get_booking_prepayment_shortfall_fixed,
+        get_checkin_payment_policy,
         prepayment_percent_choices,
         prepayment_policy_label,
     )
@@ -3832,6 +4065,7 @@ def hotel_booking_settings_page(
     pct = get_booking_prepayment_percent(db)
     prepay_mode = get_booking_prepayment_mode(db)
     prepay_shortfall = get_booking_prepayment_shortfall_fixed(db)
+    checkin_pay_policy = get_checkin_payment_policy(db)
     id_types = get_guest_id_types(db)
     printers = list(db.scalars(select(Printer).where(Printer.is_active.is_(True)).order_by(Printer.name)).all())
     from modules.hotel.apartment_icons import (
@@ -3858,6 +4092,9 @@ def hotel_booking_settings_page(
             "prepayment_shortfall_fixed": prepay_shortfall,
             "prepayment_policy_label": prepayment_policy_label(db),
             "prepayment_choices": prepayment_percent_choices(),
+            "checkin_payment_policy": checkin_pay_policy,
+            "checkin_payment_policy_label": checkin_payment_policy_label(db),
+            "checkin_payment_choices": checkin_payment_policy_choices(),
             "hotel_online_staff_phone": get_setting(db, "hotel_online_staff_phone", "") or "",
             "guest_id_types_text": "\n".join(id_types),
             "company_cost_categories": list_company_cost_categories(db, active_only=False),
@@ -3946,6 +4183,7 @@ def hotel_booking_settings_save(
     prepayment_percent: str = Form("0"),
     prepayment_mode: str = Form("percent"),
     prepayment_shortfall_fixed: str = Form("0"),
+    checkin_payment_policy: str = Form("follow_prepay"),
     hotel_online_staff_phone: str = Form(""),
     hotel_guest_id_types: str = Form(""),
     enabled: str = Form(""),
@@ -4297,6 +4535,21 @@ def hotel_booking_settings_save(
         invalidate_settings_cache()
         db.commit()
         return RedirectResponse("/admin/hotel/settings?saved=print", status_code=302)
+    if section == "checkin_pay":
+        from modules.hotel.booking_service import (
+            CHECKIN_PAYMENT_POLICY_KEY,
+            parse_checkin_payment_policy,
+        )
+
+        policy = parse_checkin_payment_policy(checkin_payment_policy)
+        set_setting(db, CHECKIN_PAYMENT_POLICY_KEY, policy)
+        invalidate_settings_cache()
+        db.commit()
+        return RedirectResponse(
+            "/admin/hotel/settings?saved=checkin_pay#hotel-checkin-pay",
+            status_code=302,
+        )
+
     from modules.hotel.booking_service import (
         PREPAYMENT_MODE_KEY,
         PREPAYMENT_SETTING_KEY,
@@ -5115,7 +5368,7 @@ def booking_adjust_stay(
     ci = _parse_date(new_check_in) if new_check_in.strip() else None
     co = _parse_date(new_check_out) if new_check_out.strip() else None
     try:
-        adjust_stay_dates(
+        booking = adjust_stay_dates(
             db,
             booking_id,
             new_check_in=ci,
@@ -5132,9 +5385,14 @@ def booking_adjust_stay(
             f"/admin/hotel/bookings/{booking_id}?error={quote(str(e))}#booking-adjust-dates",
             status_code=302,
         )
+    saved_msg = (
+        "تم تصحيح تواريخ الإقامة"
+        if booking.booking_status == BookingStatus.CHECKED_IN
+        else "تم تغيير موعد الوصول"
+    )
     return RedirectResponse(
         f"/admin/hotel/bookings/{booking_id}?saved="
-        + quote("تم تغيير موعد الوصول")
+        + quote(saved_msg)
         + "#booking-adjust-dates",
         status_code=302,
     )
@@ -5799,7 +6057,17 @@ def hotel_debts_list(
     try:
         can_collect = user_has_permission(user, HOTEL_DEBTS_COLLECT)
         can_write_off = is_system_admin(user)
-        # GET read-only: لا cleanup_stale_debt_alerts هنا — سكربت صيانة / مسارات الكتابة
+        # طابق ذمم مفتوحة مع الفوليو قبل العرض — يمنع مطالبة وهمية بعد سداد/إلغاء خدمة
+        from modules.hotel.booking_debts import cleanup_stale_debt_alerts
+
+        try:
+            if cleanup_stale_debt_alerts(db):
+                db.commit()
+        except Exception:  # noqa: BLE001
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
         open_rows, total = open_debts_summary(db)
         due_rows = list_debts_due_for_shift_followup(db)
         counts = debts_followup_counts(db)
@@ -7447,13 +7715,32 @@ def hotel_bookings_period_report(request: Request, db: DBSession, _: User = Depe
     if not isinstance(live_badges, dict) or not live_badges:
         live_badges = hotel_nav_badge_counts(db)
         request.state.hotel_nav_badges = live_badges
+    from modules.hotel.occupancy_rate import (
+        booking_occupancy_snapshot,
+        live_occupied_apartment_count,
+    )
+
+    live_occupied = live_occupied_apartment_count(db)
+    occupied_nights = getattr(summary, "occupied_room_nights", None)
+    if occupied_nights is None:
+        occupied_nights = int(getattr(summary, "nights_total", 0) or 0)
+    else:
+        occupied_nights = int(occupied_nights or 0)
+    occ_rates = booking_occupancy_snapshot(
+        occupied_room_nights=occupied_nights,
+        inventory=inv,
+        date_from=date_from,
+        date_to=date_to,
+        live_occupied=live_occupied,
+    )
     occupancy = {
         "inventory": inv,
         "rented": rented,
         "free": max(0, inv - rented),
         "live_available": int(live_badges.get("hotel_available", 0) or 0),
-        "live_occupied": int(live_badges.get("hotel_occupied", 0) or 0),
+        "live_occupied": live_occupied,
         "live_bookings": int(live_badges.get("hotel_bookings", 0) or 0),
+        **occ_rates,
     }
 
     preset = "custom"
@@ -8331,11 +8618,87 @@ def booking_receipt_print(
                 f"/admin/hotel/bookings?error={quote('الحجز غير موجود')}",
                 status_code=302,
             )
+        charges_scope = "all"
+        charges_scope_banner = ""
+        stay_night = None
         try:
             # فاتورة النزيل النهائية: بنود مختصرة بدون تفاصيل أصناف المطعم/المغسلة
             folio = build_folio(db, booking_id, pos_item_details=False)
             debt_breakdown = folio_debt_breakdown(db, booking_id)
+            from dataclasses import replace as _dc_replace
+
+            from modules.hotel.company_invoice import (
+                _block_from_folio_scope,
+                charges_scope_label,
+                normalize_charges_scope,
+            )
+
+            charges_raw = (
+                request.query_params.get("charges_scope")
+                or request.query_params.get("charges")
+                or ""
+            )
+            if request.query_params.get("accommodation_only") in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            ):
+                charges_raw = "accommodation"
+            charges_scope = normalize_charges_scope(charges_raw)
+            from modules.hotel.stay_night_invoice import (
+                apply_night_only_folio,
+                night_invoice_banner,
+                parse_stay_night,
+            )
+
+            stay_night = parse_stay_night(request.query_params.get("night"))
+            if (request.query_params.get("night") or "").strip() and stay_night is None:
+                return RedirectResponse(
+                    f"/admin/hotel/bookings/{booking_id}?error="
+                    + quote("تاريخ فاتورة اليوم غير صالح."),
+                    status_code=302,
+                )
+            if stay_night is not None:
+                try:
+                    folio = apply_night_only_folio(folio, booking, stay_night)
+                except ValueError as exc:
+                    return RedirectResponse(
+                        f"/admin/hotel/bookings/{booking_id}?error=" + quote(str(exc)),
+                        status_code=302,
+                    )
+                charges_scope = "accommodation"
+                charges_scope_banner = night_invoice_banner(stay_night)
+                debt_breakdown = None
+            elif charges_scope != "all":
+                (
+                    scoped_lines,
+                    acc,
+                    svc,
+                    pos,
+                    disc,
+                    total,
+                    paid,
+                    bal,
+                ) = _block_from_folio_scope(folio, charges_scope=charges_scope)
+                folio = _dc_replace(
+                    folio,
+                    lines=scoped_lines,
+                    accommodation=acc,
+                    services=svc,
+                    pos_charges=pos,
+                    discount=disc,
+                    total=total,
+                    paid=paid,
+                    balance=bal,
+                )
             invoice_line_groups = _group_folio_lines_for_invoice(folio)
+            if stay_night is None:
+                charges_scope_banner = (
+                    charges_scope_label(charges_scope)
+                    if charges_scope != "all"
+                    else ""
+                )
         except Exception as exc:  # noqa: BLE001
             log.exception("build_folio failed booking=%s", booking_id)
             try:
@@ -8500,6 +8863,15 @@ def booking_receipt_print(
                         pass
 
             invoice_party = build_hotel_invoice_party(booking)
+            if stay_night is not None and isinstance(invoice_party, dict):
+                from datetime import timedelta
+
+                invoice_party = {
+                    **invoice_party,
+                    "check_in": stay_night,
+                    "check_out": stay_night + timedelta(days=1),
+                    "nights": 1,
+                }
         except Exception:  # noqa: BLE001
             invoice_party = {
                 "is_company": False,
@@ -8518,6 +8890,15 @@ def booking_receipt_print(
                 "entity_name": "",
                 "entity_phone": "",
                 "show_entity_block": False,
+            }
+        if stay_night is not None and isinstance(invoice_party, dict):
+            from datetime import timedelta
+
+            invoice_party = {
+                **invoice_party,
+                "check_in": stay_night,
+                "check_out": stay_night + timedelta(days=1),
+                "nights": 1,
             }
         try:
             hotel_brand = get_hotel_branding(db)
@@ -8562,6 +8943,10 @@ def booking_receipt_print(
             preserve["autoprint"] = "1"
         if (request.query_params.get("return_booking") or "").strip() == "1":
             preserve["return_booking"] = "1"
+        if charges_scope and charges_scope != "all":
+            preserve["charges_scope"] = charges_scope
+        if stay_night is not None:
+            preserve["night"] = stay_night.isoformat()
 
         any_deposit = any(r.get("is_deposit") for r in receipt_payment_rows)
         receipt_at = None
@@ -8573,6 +8958,8 @@ def booking_receipt_print(
                     receipt_at = ca
 
         doc_title = DOC_KIND_LABELS.get(doc_kind, "إيصال قبض")
+        if stay_night is not None:
+            doc_title = "فاتورة يوم"
         booking_shift_employee = ""
         try:
             from modules.hotel.shift_service import booking_shift_employee_name
@@ -8588,6 +8975,9 @@ def booking_receipt_print(
                 "booking_shift_employee": booking_shift_employee,
                 "folio": folio,
                 "invoice_line_groups": invoice_line_groups,
+                "charges_scope": charges_scope,
+                "charges_scope_banner": charges_scope_banner,
+                "stay_night": stay_night,
                 "debt_breakdown": debt_breakdown,
                 "pos_item_details": False,
                 "payment_ledger": payment_ledger,

@@ -170,6 +170,7 @@ def patch_server_schema(engine: Engine) -> None:
             ("color_hex", "VARCHAR(7) NOT NULL DEFAULT '#3b82f6'"),
             ("show_in_pos", bool_t),
             ("show_in_shop", bool_t),
+            ("show_in_browse_menu", bool_t),
             ("show_in_table_menu", bool_t),
             ("show_in_room_menu", bool_t),
             ("kitchen_section_id", "INTEGER"),
@@ -1068,6 +1069,14 @@ def patch_server_schema(engine: Engine) -> None:
             if "ix_sales_booking_id" not in s_idx and "booking_id" in _table_columns(conn, "sales"):
                 conn.execute(text("CREATE INDEX ix_sales_booking_id ON sales (booking_id)"))
                 added.append("ix_sales_booking_id")
+            if _add_column(conn, "sales", "room_id", "INT NULL"):
+                added.append("sales.room_id")
+            if _add_column(conn, "sales", "guest_count", "INT NULL"):
+                added.append("sales.guest_count")
+            s_idx = {i["name"] for i in inspect(conn).get_indexes("sales")}
+            if "ix_sales_room_id" not in s_idx and "room_id" in _table_columns(conn, "sales"):
+                conn.execute(text("CREATE INDEX ix_sales_room_id ON sales (room_id)"))
+                added.append("ix_sales_room_id")
         if _table_columns(conn, "hotel_room_charges"):
             if _add_column(conn, "hotel_room_charges", "updated_at", "DATETIME NULL"):
                 added.append("hotel_room_charges.updated_at")
@@ -1075,10 +1084,100 @@ def patch_server_schema(engine: Engine) -> None:
         if _table_columns(conn, "kitchen_tickets"):
             if _add_column(conn, "kitchen_tickets", "archived_at", "DATETIME NULL"):
                 added.append("kitchen_tickets.archived_at")
+            if _add_column(conn, "kitchen_tickets", "delay_notified_at", "DATETIME NULL"):
+                added.append("kitchen_tickets.delay_notified_at")
+
+        if _table_columns(conn, "hr_employees"):
+            if _add_column(
+                conn, "hr_employees", "late_deduction_per_hour", "NUMERIC(14,3) NOT NULL DEFAULT 0"
+            ):
+                added.append("hr_employees.late_deduction_per_hour")
+            if _add_column(
+                conn, "hr_employees", "overtime_bonus_per_hour", "NUMERIC(14,3) NOT NULL DEFAULT 0"
+            ):
+                added.append("hr_employees.overtime_bonus_per_hour")
+            if _add_column(conn, "hr_employees", "late_grace_minutes", "INT NULL"):
+                added.append("hr_employees.late_grace_minutes")
+            if _add_column(
+                conn,
+                "hr_employees",
+                "overtime_threshold_minutes",
+                "INT NOT NULL DEFAULT 0",
+            ):
+                added.append("hr_employees.overtime_threshold_minutes")
+
+        tables = set(inspect(conn).get_table_names())
+        if "hr_employee_holidays" not in tables and "hr_employees" in tables:
+            if dialect == "mysql":
+                _safe_exec(
+                    conn,
+                    """
+                    CREATE TABLE hr_employee_holidays (
+                        id INT AUTO_INCREMENT PRIMARY KEY,
+                        employee_id INT NOT NULL,
+                        holiday_date DATE NOT NULL,
+                        note VARCHAR(200) NULL,
+                        created_at DATETIME NOT NULL,
+                        UNIQUE KEY uq_hr_emp_holiday (employee_id, holiday_date),
+                        KEY ix_hr_employee_holidays_employee_id (employee_id),
+                        KEY ix_hr_employee_holidays_holiday_date (holiday_date),
+                        CONSTRAINT fk_hr_emp_holiday_emp
+                            FOREIGN KEY (employee_id) REFERENCES hr_employees(id)
+                            ON DELETE CASCADE
+                    )
+                    """,
+                    added,
+                    "hr_employee_holidays (table)",
+                )
+            else:
+                _safe_exec(
+                    conn,
+                    """
+                    CREATE TABLE hr_employee_holidays (
+                        id SERIAL PRIMARY KEY,
+                        employee_id INTEGER NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
+                        holiday_date DATE NOT NULL,
+                        note VARCHAR(200),
+                        created_at TIMESTAMP NOT NULL,
+                        UNIQUE (employee_id, holiday_date)
+                    )
+                    """,
+                    added,
+                    "hr_employee_holidays (table)",
+                )
 
         if _table_columns(conn, "print_jobs") and dialect == "mysql":
             conn.execute(text("ALTER TABLE print_jobs MODIFY COLUMN payload LONGTEXT NOT NULL"))
             added.append("print_jobs.payload_longtext")
+
+        # بنود سندات الصرف (JSON) أطول من VARCHAR(255)
+        if _table_columns(conn, "app_settings") and dialect == "mysql":
+            row = conn.execute(
+                text(
+                    """
+                    SELECT DATA_TYPE
+                    FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'app_settings'
+                      AND COLUMN_NAME = 'value'
+                    """
+                )
+            ).first()
+            dtype = str(row[0] or "").lower() if row else ""
+            if dtype in ("varchar", "char"):
+                _safe_exec(
+                    conn,
+                    "ALTER TABLE app_settings MODIFY COLUMN value TEXT NOT NULL",
+                    added,
+                    "app_settings.value_text",
+                )
+        elif _table_columns(conn, "app_settings") and dialect == "postgresql":
+            _safe_exec(
+                conn,
+                "ALTER TABLE app_settings ALTER COLUMN value TYPE TEXT",
+                added,
+                "app_settings.value_text",
+            )
 
         if _table_columns(conn, "stock_movements"):
             if _add_column(conn, "stock_movements", "transfer_id", "INT NULL"):
@@ -1096,6 +1195,8 @@ def patch_server_schema(engine: Engine) -> None:
                 added.append("users.warehouse_id")
             if _add_column(conn, "users", "kds_scope", "VARCHAR(20) NOT NULL DEFAULT 'ALL'"):
                 added.append("users.kds_scope")
+            if _add_column(conn, "users", "kds_stations", "VARCHAR(500) NOT NULL DEFAULT ''"):
+                added.append("users.kds_stations")
             if _add_column(conn, "users", "view_scope", "VARCHAR(20) NOT NULL DEFAULT 'both'"):
                 added.append("users.view_scope")
                 conn.execute(
@@ -1168,6 +1269,37 @@ def patch_server_schema(engine: Engine) -> None:
                         "WHERE is_main = 1"
                     )
                 )
+            if _add_column(conn, "warehouses", "is_hotel", bool_f):
+                added.append("warehouses.is_hotel")
+            conn.execute(
+                text(
+                    "UPDATE warehouses SET deduct_sales_enabled = "
+                    + ("0" if dialect == "mysql" else "FALSE")
+                    + " WHERE is_hotel = "
+                    + ("1" if dialect == "mysql" else "TRUE")
+                )
+            )
+        if dialect == "mysql" and _table_columns(conn, "stock_movements"):
+            row = conn.execute(
+                text(
+                    """
+                    SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'stock_movements'
+                      AND COLUMN_NAME = 'movement_type'
+                    """
+                )
+            ).first()
+            col_type = str(row[0] or "") if row is not None else ""
+            if col_type.lower().startswith("enum(") and "CONSUMPTION" not in col_type.upper():
+                conn.execute(
+                    text(
+                        "ALTER TABLE stock_movements MODIFY COLUMN movement_type "
+                        "ENUM('SALE','SALE_RETURN','PURCHASE','ADJUSTMENT','TRANSFER',"
+                        "'ONLINE_SYNC','WASTE','SHORTAGE','CONSUMPTION') NOT NULL"
+                    )
+                )
+                added.append("stock_movements.movement_type.CONSUMPTION")
         if _table_columns(conn, "products"):
             if _add_column(conn, "products", "sales_warehouse_id", "INT NULL"):
                 added.append("products.sales_warehouse_id")
@@ -1187,6 +1319,8 @@ def patch_server_schema(engine: Engine) -> None:
                         + " WHERE kind = 'STOCK_ONLY'"
                     )
                 )
+            if _add_column(conn, "products", "pos_only", bool_f):
+                added.append("products.pos_only")
 
         if _table_columns(conn, "bom_lines"):
             if _add_column(conn, "bom_lines", "packaging_only", bool_f):
@@ -2214,6 +2348,8 @@ def patch_server_schema(engine: Engine) -> None:
         if _table_columns(conn, "products"):
             if _add_column(conn, "products", "is_hotel_breakfast", bool_false):
                 added.append("products.is_hotel_breakfast")
+            if _add_column(conn, "products", "pos_only", bool_false):
+                added.append("products.pos_only")
 
         # SEO entity columns (SEO Center / external agents)
         bool_idx = _bool_ddl(dialect, default=True)
@@ -2850,6 +2986,33 @@ def patch_server_schema(engine: Engine) -> None:
                 added.append("payment_transfers.voided_at")
             if _add_column(conn, "payment_transfers", "voided_by_id", "INT NULL"):
                 added.append("payment_transfers.voided_by_id")
+
+        if _table_columns(conn, "hotel_supply_issues"):
+            if _add_column(
+                conn, "hotel_supply_issues", "issued_to", "VARCHAR(160) NULL"
+            ):
+                added.append("hotel_supply_issues.issued_to")
+        if _table_columns(conn, "hotel_supply_issue_lines"):
+            if _add_column(
+                conn, "hotel_supply_issue_lines", "stock_movement_id", "INT NULL"
+            ):
+                added.append("hotel_supply_issue_lines.stock_movement_id")
+
+        # الشراء للمخزون فقط — ألغِ تفعيل الشراء المباشر على المنتجات النهائية
+        if _table_columns(conn, "products"):
+            cleared = conn.execute(
+                text(
+                    "UPDATE products SET direct_purchase_enabled = "
+                    + ("0" if dialect == "mysql" else "FALSE")
+                    + " WHERE kind = 'FINAL_SELLABLE' AND direct_purchase_enabled = "
+                    + ("1" if dialect == "mysql" else "TRUE")
+                )
+            )
+            try:
+                if int(getattr(cleared, "rowcount", 0) or 0) > 0:
+                    added.append("products.direct_purchase_cleared_final")
+            except Exception:
+                pass
 
     if added:
         log.info("server schema patch applied: %s", ", ".join(added))

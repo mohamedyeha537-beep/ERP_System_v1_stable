@@ -77,10 +77,13 @@ def build_sale_receipt_text(
         lines.append(_line(f"طباعة: {format_local_dt(now_local(), '%Y-%m-%d %H:%M:%S')}"))
     if cashier_name:
         lines.append(_line(f"الكاشير: {cashier_name}"))
-    if sale.table is not None:
-        lines.append(_line(f"الطاولة: {sale.table.name_ar}"))
-    if sale.context_type == SaleContext.ROOM and room_hint:
-        lines.append(_line(f"شقة: {room_hint}"))
+    from modules.sales.order_destination import order_destination_label
+
+    dest = order_destination_label(
+        sale, db, room_number=room_hint, audience="invoice"
+    )
+    if dest:
+        lines.append(_line(dest))
     if guest_name or guest_phone:
         g = []
         if guest_name:
@@ -91,15 +94,14 @@ def build_sale_receipt_text(
     if (
         sale.context_type == SaleContext.EXTERNAL
         and sale.external_order_type == ExternalOrderType.DELIVERY
+        and sale.customer is not None
     ):
-        lines.append(_line(f"توصيل - {sale.delivery_zone_name or 'منطقة'}"))
-        if sale.customer is not None:
-            cn = (sale.customer.name or "").strip()
-            cp = (sale.customer.phone or "").strip()
-            if cn:
-                lines.append(_line(f"الزبون: {cn}"))
-            if cp:
-                lines.append(_line(f"هاتف: {cp}"))
+        cn = (sale.customer.name or "").strip()
+        cp = (sale.customer.phone or "").strip()
+        if cn:
+            lines.append(_line(f"الزبون: {cn}"))
+        if cp:
+            lines.append(_line(f"هاتف: {cp}"))
 
     if is_prebill:
         lines.append(_line("الصنف | الكمية"))
@@ -108,10 +110,7 @@ def build_sale_receipt_text(
 
     sections = build_receipt_sections(db, sale)
     for sec in sections:
-        lines.append(_line(sec.root_title))
         for sg in sec.subgroups:
-            if sg.title:
-                lines.append(_line(f"  {sg.title}"))
             for ln in sg.lines:
                 if ln.product is None:
                     continue
@@ -121,7 +120,11 @@ def build_sale_receipt_text(
                 if is_prebill:
                     lines.append(_line(f"  × {qty}"))
                 else:
-                    unit = format_money_plain(ln.unit_price)
+                    from modules.catalog.staff_consumption import product_is_staff_consumption
+
+                    unit = format_money_plain(
+                        0 if product_is_staff_consumption(ln.product) else ln.unit_price
+                    )
                     total = format_money_plain(ln.line_total)
                     lines.append(_line(f"  {qty} x {unit} = {total} د.ل"))
                 note = (getattr(ln, "line_note", None) or "").strip()
@@ -206,13 +209,11 @@ def build_sale_whatsapp_text(
         f"— {store_name}",
         "",
     ]
-    if sale.table is not None:
-        parts.append(f"الطاولة: {sale.table.name_ar}")
-    if (
-        sale.context_type == SaleContext.EXTERNAL
-        and sale.external_order_type == ExternalOrderType.DELIVERY
-    ):
-        parts.append(f"توصيل — {sale.delivery_zone_name or 'منطقة توصيل'}")
+    from modules.sales.order_destination import order_destination_label
+
+    dest = order_destination_label(sale, db, audience="invoice")
+    if dest:
+        parts.append(dest)
     if sale.created_at:
         from app.datetime_local import format_local_dt
 
@@ -223,16 +224,17 @@ def build_sale_whatsapp_text(
 
     sections = build_receipt_sections(db, sale)
     for sec in sections:
-        parts.append(f"*{sec.root_title}*")
         for sg in sec.subgroups:
-            if sg.title:
-                parts.append(sg.title)
             for ln in sg.lines:
                 if ln.product is None:
                     continue
                 name = (ln.product.name_ar or "-").strip()
                 qty = format_qty_plain(ln.quantity)
-                unit = format_money_plain(ln.unit_price)
+                from modules.catalog.staff_consumption import product_is_staff_consumption
+
+                unit = format_money_plain(
+                    0 if product_is_staff_consumption(ln.product) else ln.unit_price
+                )
                 total = format_money_plain(ln.line_total)
                 parts.append(f"• {name}")
                 parts.append(f"  {qty} × {unit} = {total} د.ل")

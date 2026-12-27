@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload
 
 from modules.inventory.models import (
     StockBalance,
@@ -104,6 +104,10 @@ def update_warehouse(
         raise WarehouseError("المخزن غير موجود.")
     if w.is_main and is_active is False:
         raise WarehouseError("لا يمكن تعطيل المخزن الرئيسي.")
+    if getattr(w, "is_hotel", False) and is_active is False:
+        raise WarehouseError("لا يمكن تعطيل مخزن الفندق.")
+    if getattr(w, "is_hotel", False) and deduct_sales_enabled is True:
+        raise WarehouseError("مخزن الفندق غير مستخدم لخصم مبيعات المطعم.")
     if name_ar is not None:
         name = name_ar.strip()
         if not name:
@@ -117,7 +121,7 @@ def update_warehouse(
     if is_active is not None:
         w.is_active = is_active
     if deduct_sales_enabled is not None:
-        w.deduct_sales_enabled = deduct_sales_enabled
+        w.deduct_sales_enabled = False if getattr(w, "is_hotel", False) else deduct_sales_enabled
     if notes is not None:
         w.notes = notes.strip() or None
     db.flush()
@@ -383,6 +387,7 @@ def _maybe_notify_inventory_movement(
         StockMovementType.TRANSFER,
         StockMovementType.WASTE,
         StockMovementType.SHORTAGE,
+        StockMovementType.CONSUMPTION,
         StockMovementType.SALE_RETURN,
     }
     if movement_type not in notify_types:
@@ -419,6 +424,25 @@ def transfer_to_branch(
     )
 
 
+def _stock_only_alert_products(db: Session):
+    """أصناف المخزون النشطة لتنبيه النقص — بلا علاقات غير مستخدمة."""
+    from modules.catalog.models import Product, ProductKind
+    from modules.kds.models import KitchenDepartment  # noqa: F401
+
+    return list(
+        db.scalars(
+            select(Product)
+            .where(Product.is_active.is_(True), Product.kind == ProductKind.STOCK_ONLY)
+            .options(
+                noload(Product.category),
+                noload(Product.sales_warehouse),
+                noload(Product.kitchen_department),
+                noload(Product.bom_lines_as_parent),
+            )
+        ).all()
+    )
+
+
 def _movement_sums_for_warehouse(db: Session, warehouse_id: int) -> dict[int, Decimal]:
     """رصيد كل صنف في مخزن واحد — استعلام GROUP BY واحد بدل N+1."""
     rows = db.execute(
@@ -432,35 +456,39 @@ def _movement_sums_for_warehouse(db: Session, warehouse_id: int) -> dict[int, De
     return {int(pid): Decimal(str(qty or 0)) for pid, qty in rows}
 
 
-def low_stock_products(db: Session, warehouse_id: int | None = None):
-    """تنبيهات نفاد المخزون — الأصناف ذات الرصيد المباشر في مخزن محدد."""
-    from modules.catalog.models import Product, ProductKind
+def _movement_sums_by_warehouse_product(
+    db: Session,
+) -> dict[tuple[int, int], Decimal]:
+    """رصيد كل صنف في كل مخزن — تجميع واحد بدل استعلام لكل مخزن."""
+    rows = db.execute(
+        select(
+            StockMovement.warehouse_id,
+            StockMovement.product_id,
+            func.coalesce(func.sum(StockMovement.quantity), 0),
+        ).group_by(StockMovement.warehouse_id, StockMovement.product_id)
+    ).all()
+    return {
+        (int(wid), int(pid)): Decimal(str(qty or 0)) for wid, pid, qty in rows
+    }
 
-    wid = resolve_warehouse_id(db, warehouse_id)
-    stmt = (
-        select(Product, StockBalance.quantity)
-        .join(
-            StockBalance,
-            (StockBalance.product_id == Product.id) & (StockBalance.warehouse_id == wid),
-            isouter=True,
-        )
-        .where(Product.is_active.is_(True))
-        .where(
-            (Product.kind == ProductKind.STOCK_ONLY)
-            | (
-                (Product.kind == ProductKind.FINAL_SELLABLE)
-                & Product.direct_purchase_enabled.is_(True)
-            )
-        )
-    )
-    rows = db.execute(stmt).all()
-    balances = _movement_sums_for_warehouse(db, wid)
+
+def _low_rows_for_warehouse(
+    products, balances: dict[int, Decimal]
+) -> list:
     out = []
-    for p, _qty in rows:
+    for p in products:
         q = balances.get(int(p.id), Decimal("0"))
         if is_low_stock(q, p.reorder_level):
             out.append((p, q))
     return out
+
+
+def low_stock_products(db: Session, warehouse_id: int | None = None):
+    """تنبيهات نفاد المخزون — الأصناف ذات الرصيد المباشر في مخزن محدد."""
+    wid = resolve_warehouse_id(db, warehouse_id)
+    products = _stock_only_alert_products(db)
+    balances = _movement_sums_for_warehouse(db, wid)
+    return _low_rows_for_warehouse(products, balances)
 
 
 def low_stock_for_warehouses(
@@ -482,9 +510,15 @@ def low_stock_for_warehouses(
 
 def low_stock_by_warehouse(db: Session) -> list[tuple[Warehouse, list]]:
     """قائمة النقص لكل مخزن مفعّل."""
+    warehouses = list_warehouses(db, active_only=True)
+    products = _stock_only_alert_products(db)
+    sums = _movement_sums_by_warehouse_product(db)
+    by_wh: dict[int, dict[int, Decimal]] = {}
+    for (wid, pid), qty in sums.items():
+        by_wh.setdefault(wid, {})[pid] = qty
     out: list[tuple[Warehouse, list]] = []
-    for wh in list_warehouses(db, active_only=True):
-        rows = low_stock_products(db, wh.id)
+    for wh in warehouses:
+        rows = _low_rows_for_warehouse(products, by_wh.get(int(wh.id), {}))
         if rows:
             out.append((wh, rows))
     return out

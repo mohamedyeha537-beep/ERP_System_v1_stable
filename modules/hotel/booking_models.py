@@ -150,7 +150,7 @@ class HotelRoomType(Base):
 
     property: Mapped[HotelProperty] = relationship(lazy="selectin")
     rooms: Mapped[list["HotelRoom"]] = relationship(
-        back_populates="room_type", lazy="selectin"
+        back_populates="room_type", lazy="select"
     )
 
 

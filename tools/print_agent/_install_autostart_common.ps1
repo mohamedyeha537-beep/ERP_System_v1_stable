@@ -17,6 +17,7 @@ $startup = [Environment]::GetFolderPath("Startup")
 $desktop = [Environment]::GetFolderPath("Desktop")
 $w = New-Object -ComObject WScript.Shell
 
+# 1) اختصار Startup — يعمل عند كل تسجيل دخول ويندوز
 $startupLnk = Join-Path $startup $ShortcutName
 $s = $w.CreateShortcut($startupLnk)
 $s.TargetPath = $loopBat
@@ -27,6 +28,32 @@ $s.Description = "Baytak print agent ($Role) — auto start"
 $s.Save()
 Write-Host "Startup: $startupLnk"
 
+# 2) مهمة مجدولة عند تسجيل الدخول — أوثق من اختصار Startup وحده
+$taskName = "Baytak-PrintAgent-$Role"
+try {
+  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+} catch {}
+$action = New-ScheduledTaskAction -Execute $loopBat -Argument $Role -WorkingDirectory $repoRoot
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$settings = New-ScheduledTaskSettingsSet `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries `
+  -StartWhenAvailable `
+  -RestartCount 3 `
+  -RestartInterval (New-TimeSpan -Minutes 1) `
+  -ExecutionTimeLimit (New-TimeSpan -Days 0)
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask `
+  -TaskName $taskName `
+  -Action $action `
+  -Trigger $trigger `
+  -Settings $settings `
+  -Principal $principal `
+  -Description "وكيل طباعة بيتَك ($Role) — تشغيل تلقائي بعد فتح/إعادة تشغيل الجهاز" `
+  -Force | Out-Null
+Write-Host "ScheduledTask: $taskName (AtLogOn)"
+
+# 3) اختصار سطح المكتب للطوارئ
 $deskLnk = Join-Path $desktop "إعادة تشغيل الطباعة.lnk"
 $d = $w.CreateShortcut($deskLnk)
 $d.TargetPath = $restartBat

@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}تحذير تكرار الشراء{% endblock %}
+{% block body %}
+<h1>تحذير تكرار الشراء</h1>
+<p class="muted" style="line-height:1.7">
+  يراقب النظام الأصناف التي اشتُريت مرتين أو أكثر، ولم تخرج بنفس الكمية في فواتير المبيعات
+  (بيع الصنف نفسه أو استهلاكه في وصفات الوجبات)، والفرق غير موجود في المخزون.
+  التحذير يُرسل واتساب إلى الرقم أدناه.
+</p>
+
+{% if saved %}
+<div class="card" style="border-color:#86efac;background:#f0fdf4">
+  <p style="margin:0">تم حفظ رقم الهاتف.</p>
+</div>
+{% endif %}
+{% if error %}
+<div class="card" style="border-color:#fca5a5;background:#fef2f2">
+  <p style="margin:0">{{ error }}</p>
+</div>
+{% endif %}
+{% if scan_note %}
+<div class="card" style="border-color:#93c5fd;background:#eff6ff">
+  <p style="margin:0">{{ scan_note }}</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2 style="margin-top:0">رقم استلام التحذيرات</h2>
+  <form method="post" action="/admin/purchase-sales-alerts" class="row" style="gap:0.6rem;align-items:flex-end;flex-wrap:wrap">
+    <div>
+      <label class="muted" for="phone" style="font-size:0.8rem">هاتف التحذير</label>
+      <input id="phone" name="phone" value="{{ phone }}" dir="ltr" maxlength="14" inputmode="tel" placeholder="0917122552" required style="width:12rem" />
+    </div>
+    <button class="btn btn-primary" type="submit">حفظ الرقم</button>
+  </form>
+  <p class="muted" style="margin:0.6rem 0 0;font-size:0.85rem">
+    الرقم الحالي: <strong dir="ltr">{{ phone }}</strong>
+    {% if not messaging_enabled %}
+    — إرسال واتساب متوقف من <a href="/admin/notifications/delivery">إعدادات الإرسال</a>.
+    {% endif %}
+  </p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">الأصناف المطابقة الآن</h2>
+  <p class="muted" style="margin-top:0;font-size:0.85rem">
+    الفترة: {{ pos_format_dt(period_start, '%Y-%m-%d') }} → الآن.
+    الهالك والنقص واستهلاك الفندق المسجَّل لا يُحسب فرقاً غير مفسَّر.
+  </p>
+  {% if gaps %}
+  <table>
+    <thead>
+      <tr>
+        <th>الصنف</th>
+        <th>مرات الشراء</th>
+        <th>كمية الشراء</th>
+        <th>خروج المبيعات</th>
+        <th>غير مفسَّر</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in gaps %}
+      <tr>
+        <td>{{ row.name }} <span class="muted">{{ row.unit }}</span></td>
+        <td>{{ row.purchase_count }}</td>
+        <td>{{ row.purchased_qty }}</td>
+        <td>{{ row.sold_qty }}</td>
+        <td>{{ row.unaccounted_qty }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">لا يوجد صنف مطابق لشرط التحذير في الفترة الحالية.</p>
+  {% endif %}
+  <form method="post" action="/admin/purchase-sales-alerts/scan" style="margin-top:0.8rem">
+    <button class="btn" type="submit">فحص وإرسال الآن</button>
+  </form>
+</div>
+{% endblock %}

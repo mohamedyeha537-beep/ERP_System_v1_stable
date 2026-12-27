@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -14,7 +15,13 @@ from modules.hotel.models import HotelRoom
 from modules.inventory.service import InsufficientStock
 from modules.payments.service import list_pos_sale_payment_methods
 from modules.refunds.service import search_completed_sales
-from modules.sales.invoice_edit import InvoiceEditError, edit_completed_invoice, get_editable_sale
+from modules.sales.invoice_edit import (
+    InvoiceEditError,
+    apply_invoice_money_discount,
+    edit_completed_invoice,
+    get_editable_sale,
+)
+from modules.sales.order_policy import user_can_apply_invoice_money_discount
 
 router = APIRouter(prefix="/sales/invoices", tags=["sales-invoices"])
 _edit_perm = require_permission(SALES_EDIT_INVOICE)
@@ -88,7 +95,151 @@ def invoice_edit_form(
             ),
             "error": request.query_params.get("error"),
             "saved": request.query_params.get("saved"),
+            "can_apply_invoice_discount": user_can_apply_invoice_money_discount(
+                user, db
+            ),
         },
+    )
+
+
+@router.post("/{sale_id}/discount-otp/request", response_class=HTMLResponse)
+async def invoice_discount_otp_request(
+    request: Request,
+    sale_id: int,
+    db: DBSession,
+    user: User = Depends(_edit_perm),
+):
+    from modules.platform.business_domain import BusinessDomain
+    from modules.security.supervisor_otp import (
+        PURPOSE_POS_DISCOUNT,
+        SupervisorOtpError,
+        request_refund_otp,
+        stash_pos_discount_pending,
+    )
+
+    if not user_can_apply_invoice_money_discount(user, db):
+        return RedirectResponse(
+            f"/sales/invoices/{sale_id}/edit?error="
+            + quote("خصم الفاتورة غير مفعّل أو ليست لديك صلاحية طلبه."),
+            status_code=302,
+        )
+    form = await request.form()
+    amount = _parse_decimal(
+        str(form.get("discount_amount_otp") or form.get("discount_amount") or "")
+    )
+    if amount is None or amount <= 0:
+        return RedirectResponse(
+            f"/sales/invoices/{sale_id}/edit?error="
+            + quote("أدخل مبلغ خصم صالحاً قبل طلب الرمز.")
+            + "#invoice-money-discount",
+            status_code=302,
+        )
+    amount = amount.quantize(Decimal("0.001"))
+    stash_pos_discount_pending(
+        request.session,
+        sale_id=int(sale_id),
+        discount_amount=str(amount),
+    )
+    try:
+        result = request_refund_otp(
+            db,
+            purpose=PURPOSE_POS_DISCOUNT,
+            domain=BusinessDomain.RESTAURANT,
+            ref_type="sale",
+            ref_id=int(sale_id),
+            ref_label=f"خصم فاتورة مطعم #{sale_id} بمبلغ {amount} د.ل",
+            requested_by_user_id=getattr(user, "id", None),
+        )
+    except SupervisorOtpError as exc:
+        return RedirectResponse(
+            f"/sales/invoices/{sale_id}/edit?error="
+            + quote(str(exc))
+            + "#invoice-money-discount",
+            status_code=302,
+        )
+    msg = (
+        f"أُرسل رمز الموافقة لواتساب المشرف ({result.get('sent_to') or 1}). "
+        "أدخل الرمز ثم طبّق الخصم."
+    )
+    return RedirectResponse(
+        f"/sales/invoices/{sale_id}/edit?saved="
+        + quote(msg)
+        + "#invoice-money-discount",
+        status_code=302,
+    )
+
+
+@router.post("/{sale_id}/apply-discount", response_class=HTMLResponse)
+async def invoice_apply_discount(
+    request: Request,
+    sale_id: int,
+    db: DBSession,
+    user: User = Depends(_edit_perm),
+):
+    from modules.sales.invoice_discount_auth import (
+        InvoiceDiscountAuthError,
+        authorize_invoice_money_discount,
+        consume_invoice_money_discount_otp,
+    )
+
+    if not user_can_apply_invoice_money_discount(user, db):
+        return RedirectResponse(
+            f"/sales/invoices/{sale_id}/edit?error="
+            + quote("خصم الفاتورة غير مفعّل أو ليست لديك صلاحية طلبه."),
+            status_code=302,
+        )
+    form = await request.form()
+    amount = _parse_decimal(str(form.get("discount_amount") or ""))
+    reason = str(form.get("discount_reason") or "").strip() or None
+    otp = "".join(ch for ch in str(form.get("discount_otp") or "") if ch.isdigit())
+    pin = "".join(ch for ch in str(form.get("supervisor_pin") or "") if ch.isdigit())
+    if amount is None or amount <= 0:
+        return RedirectResponse(
+            f"/sales/invoices/{sale_id}/edit?error="
+            + quote("أدخل مبلغ خصم صالحاً أكبر من صفر."),
+            status_code=302,
+        )
+    try:
+        supervisor = authorize_invoice_money_discount(
+            db,
+            sale_id=int(sale_id),
+            discount_amount=amount,
+            supervisor_pin=pin,
+            discount_otp=otp,
+            session=request.session,
+        )
+        apply_invoice_money_discount(
+            db,
+            sale_id=sale_id,
+            discount_amount=amount,
+            user_id=user.id,
+            reason=reason,
+        )
+        if supervisor is None:
+            consume_invoice_money_discount_otp(
+                db,
+                sale_id=int(sale_id),
+                discount_otp=otp,
+                session=request.session,
+            )
+        db.commit()
+    except InsufficientStock as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/sales/invoices/{sale_id}/edit?error={quote(str(exc))}",
+            status_code=302,
+        )
+    except (InvoiceDiscountAuthError, InvoiceEditError) as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/sales/invoices/{sale_id}/edit?error="
+            + quote(str(exc))
+            + "#invoice-money-discount",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/sales/invoices/{sale_id}/edit?saved=1",
+        status_code=302,
     )
 
 

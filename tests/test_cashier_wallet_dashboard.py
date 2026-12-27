@@ -24,6 +24,22 @@ def _pm(**kwargs):
     return SimpleNamespace(**base)
 
 
+def test_hidden_cashier_wallet_stays_selectable_on_treasury():
+    from modules.payments.shift_handoff_service import payment_method_visible_on_treasury
+
+    cashier = _pm(name_ar="كاش", show_on_dashboard=False)
+    other = _pm(
+        name_ar="خزينة مخفية",
+        show_on_dashboard=False,
+        can_receive=False,
+    )
+    shown = _pm(name_ar="خزينة ظاهرة", show_on_dashboard=True, can_receive=False)
+    assert payment_method_visible_on_treasury(cashier)
+    assert payment_method_visible_on_treasury(shown)
+    assert not payment_method_visible_on_treasury(other)
+    assert not payment_method_visible_on_treasury(None)
+
+
 def test_is_pos_cashier_collection_wallet_flags():
     assert is_pos_cashier_collection_wallet(_pm(name_ar="كاش"))
     assert is_pos_cashier_collection_wallet(

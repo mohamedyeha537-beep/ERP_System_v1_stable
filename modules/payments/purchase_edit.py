@@ -70,14 +70,13 @@ def _validate_inventory_lines(
         for pid in pids
         if pid in products_by_id
         and products_by_id[pid].kind == ProductKind.FINAL_SELLABLE
-        and not products_by_id[pid].direct_purchase_enabled
     ]
     if bad_products:
         names = [bp.name_ar for bp in bad_products]
         raise PurchaseEditError(
-            "لا يمكن شراء منتجات نهائية غير مفعّل لها خيار الشراء المباشر: "
+            "لا يمكن شراء منتجات نهائية في فاتورة المخزون: "
             + "، ".join(names)
-            + ". فعّل «قابل للشراء والتوريد» من كرت الصنف إذا كان يُشترى جاهزاً مثل الكولا."
+            + ". أضف الصنف كـ«مخزني فقط» إن كان يُشترى جاهزاً، أو اشترِ مكوّناته."
         )
 
     total = Decimal("0")
@@ -439,7 +438,8 @@ def _sync_payment_after_edit(
     - آجل / بلا دفعات: يُحدَّث الإجمالي فقط (ينقص/يزيد المتبقي للمورد).
     - مدفوع جزئياً والمدفوع ≤ الإجمالي الجديد: تبقى الدفعات كما هي.
     - مدفوع (كلياً أو جزئياً) والمدفوع > الإجمالي الجديد: يُعاد الفرق
-      إلى نفس محافظ الدفع الأصلية (كاش / مصرف / عهدة) بتخفيض الدفعات من الأحدث.
+      إلى نفس محافظ الدفع الأصلية (كاش / مصرف / عهدة) بتخفيض الدفعات من الأقدم.
+    - غير آجل: تُوحَّد الدفعات على طريقة السداد المختارة في النموذج.
     """
     payments = list(purchase.payments or [])
     purchase.payment_method_id = payment_method_id
@@ -471,7 +471,9 @@ def _sync_payment_after_edit(
     refund_names: dict[int, str] = {}
     if paid_before > new_total:
         excess = (paid_before - new_total).quantize(Decimal("0.001"))
-        for pp in sorted(payments, key=lambda p: int(p.id or 0), reverse=True):
+        # الأقدم أولاً: الدفعة الجزئية الأولى غالباً هي الزيادة عند تصحيح الإجمالي
+        # (مثال: دُفع 369 ثم 505 بينما الفاتورة الصحيحة 505).
+        for pp in sorted(payments, key=lambda p: int(p.id or 0)):
             if excess <= 0:
                 break
             amt = Decimal(str(pp.amount or 0)).quantize(Decimal("0.001"))
@@ -493,10 +495,27 @@ def _sync_payment_after_edit(
         db.expire(purchase, ["payments"])
         payments = list(purchase.payments or [])
 
-    # دفعة واحدة متبقية: طابق طريقة السداد المختارة في النموذج
-    if len(payments) == 1 and not credit:
-        payments[0].payment_method_id = payment_method_id
-        db.flush()
+    reassigned = False
+    # غير آجل: وحّد الدفعات على المحفظة المختارة (دفعة واحدة)
+    if payments and not credit:
+        target_id = int(payment_method_id)
+        paid_now = sum(
+            (Decimal(str(p.amount or 0)) for p in payments), Decimal("0")
+        ).quantize(Decimal("0.001"))
+        needs_merge = len(payments) > 1 or any(
+            int(p.payment_method_id) != target_id for p in payments
+        )
+        if needs_merge and paid_now > 0:
+            keep = sorted(payments, key=lambda p: int(p.id or 0))[0]
+            for pp in payments:
+                if int(pp.id or 0) != int(keep.id or 0):
+                    db.delete(pp)
+            keep.payment_method_id = target_id
+            keep.amount = paid_now
+            db.flush()
+            db.expire(purchase, ["payments"])
+            payments = list(purchase.payments or [])
+            reassigned = True
 
     paid_after = sum(
         (Decimal(str(p.amount or 0)) for p in payments), Decimal("0")
@@ -511,6 +530,7 @@ def _sync_payment_after_edit(
         if amt > 0
     )
     outstanding = (new_total - paid_after).quantize(Decimal("0.001"))
+    method_label = (pm.name_ar or "").strip() or f"#{payment_method_id}"
 
     if refunded_total > 0:
         parts = "، ".join(f"{name} (+{amt} د.ل)" for name, amt in refund_lines)
@@ -520,6 +540,15 @@ def _sync_payment_after_edit(
         )
         if outstanding > 0:
             msg += f" المتبقّي على الفاتورة {outstanding} د.ل."
+        if reassigned:
+            msg += f" وُحِّدت الدفعات على: {method_label}."
+    elif reassigned:
+        msg = (
+            f"حُدِّث الإجمالي إلى {new_total} د.ل — "
+            f"وُحِّد المدفوع {paid_after} د.ل على: {method_label}."
+        )
+        if outstanding > 0:
+            msg += f" المتبقّي {outstanding} د.ل."
     elif paid_after <= 0:
         msg = (
             f"حُدِّث الإجمالي إلى {new_total} د.ل — بلا مدفوع؛ "
@@ -553,6 +582,7 @@ def _repost_purchase_gl_after_edit(
     *,
     pm: PaymentMethod,
     user_id: int | None,
+    prior_payment_ids: list[int] | None = None,
 ) -> None:
     """عكس قيود الشراء/السداد القديمة وإعادة ترحيلها بالمبالغ الجديدة."""
     from modules.gl.posting import (
@@ -569,10 +599,16 @@ def _repost_purchase_gl_after_edit(
         ignore_cutover=True,
     )
     payments = list(purchase.payments or [])
-    for pp in payments:
+    reverse_ids = {
+        int(pid)
+        for pid in (prior_payment_ids or [])
+        if pid is not None
+    }
+    reverse_ids.update(int(pp.id) for pp in payments if pp.id is not None)
+    for pid in sorted(reverse_ids):
         reverse_by_idempotency_key(
             db,
-            f"purchase_payment:{pp.id}",
+            f"purchase_payment:{pid}",
             description_suffix=" — تعديل فاتورة شراء",
             created_by_id=user_id,
             ignore_cutover=True,
@@ -608,6 +644,9 @@ def edit_inventory_purchase(
     old_wid = purchase.warehouse_id
     old_lines = list(purchase.lines)
     old_qty = _qty_by_product_from_purchase_lines(old_lines)
+    prior_payment_ids = [
+        int(pp.id) for pp in (purchase.payments or []) if pp.id is not None
+    ]
 
     try:
         pm = assert_purchase_term_payment_method(db, payment_method_id)
@@ -641,7 +680,6 @@ def edit_inventory_purchase(
         assert_invoice_image_required,
         assert_unique_supplier_invoice_ref,
     )
-    from modules.payments.service import PaymentsError
 
     try:
         assert_unique_supplier_invoice_ref(
@@ -719,6 +757,10 @@ def edit_inventory_purchase(
     db.flush()
     db.expire(purchase, ["payments"])
     _repost_purchase_gl_after_edit(
-        db, purchase, pm=pm, user_id=user_id
+        db,
+        purchase,
+        pm=pm,
+        user_id=user_id,
+        prior_payment_ids=prior_payment_ids,
     )
     return purchase, sync

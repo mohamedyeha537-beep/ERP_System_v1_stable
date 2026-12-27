@@ -4,7 +4,7 @@
 {% block head_extra %}
 <link rel="stylesheet" href="/static/pos.css?v=8" />
 <script src="/static/kds_alert_sound.js?v=3" defer></script>
-<script src="/static/pos_web_chat_alert.js?v=2" defer></script>
+<script src="/static/pos_web_chat_alert.js?v=5" defer></script>
 <script src="/static/pos_checkout.js?v=4" defer></script>
 <script src="/static/pos_receipt_print.js?v=10" defer></script>
 <script src="/static/receipt_whatsapp.js?v=4" defer></script>
@@ -61,6 +61,11 @@
   {% set alert_msg = 'الطلب #' ~ pending_order_banner.id ~ ' ما زال مفتوحاً (' ~ pending_order_banner.hint ~ '). يمكنك متابعة الطلب الجديد أو فتح السابق.' %}
   {% set alert_tone = 'info' %}
   {% set alert_open_url = '/pos/open-order/' ~ pending_order_banner.id %}
+  {% include "pos_dismissible_alert.html" %}
+  {% endif %}
+  {% if request.query_params.get('ctx_ok') %}
+  {% set alert_msg = request.query_params.get('ctx_ok') %}
+  {% set alert_tone = 'info' %}
   {% include "pos_dismissible_alert.html" %}
   {% endif %}
   {% if request.query_params.get('ok') %}
@@ -228,6 +233,34 @@
   {% include "pos_void_modal.html" %}
 </div>
 
+<div id="pos-guest-count-modal" class="pos-line-modal" hidden aria-hidden="true">
+  <div class="pos-line-modal__backdrop" data-pos-guest-count-close></div>
+  <div class="pos-line-modal__dialog" role="dialog" aria-labelledby="pos-guest-count-title">
+    <h3 id="pos-guest-count-title" style="margin:0 0 0.5rem;font-size:1.05rem">عدد الجالسين على الطاولة</h3>
+    <p class="muted" style="margin:0 0 0.65rem;font-size:0.86rem;line-height:1.55">
+      أدخل عدد الأشخاص الجالسين الآن. يمكن تعديل الرقم لاحقاً إذا قام أحد أو انضم ضيف.
+    </p>
+    <form id="pos-guest-count-form" method="post" action="/pos/set-guest-count"
+          hx-post="/pos/set-guest-count" hx-target="#pos-sidebar-live" hx-swap="innerHTML">
+      {% include "_csrf_field.html" %}
+      <label class="muted" style="font-size:0.78rem;display:block;margin:0 0 0.2rem">عدد الجالسين</label>
+      <input class="input" type="text" name="guest_count" id="pos-guest-count-input"
+        required inputmode="numeric" maxlength="2" autocomplete="off"
+        style="width:100%;padding:0.45rem 0.5rem;margin-bottom:0.65rem" />
+      <div class="pos-line-modal__actions">
+        <button type="submit" class="btn btn-primary">حفظ العدد</button>
+        <button type="button" class="btn" data-pos-guest-count-close>إلغاء</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if can_apply_invoice_discount|default(false) or show_invoice_discount|default(false) %}
+<div id="pos-discount-modal" class="pos-line-modal" hidden aria-hidden="true">
+  {% include "pos_discount_modal.html" %}
+</div>
+{% endif %}
+
 <div id="pos-confirm-modal" class="pos-confirm-modal" hidden aria-hidden="true">
   <div class="pos-confirm-modal__backdrop" data-pos-confirm-cancel tabindex="-1"></div>
   <div class="pos-confirm-modal__dialog" role="alertdialog" aria-modal="true" aria-labelledby="pos-confirm-title" aria-describedby="pos-confirm-body">
@@ -289,6 +322,10 @@
 </form>
 
 <script>
+  function presetsNeedModal(btn) {
+    return posParseProductModifiers(btn).length > 0;
+  }
+
   function posParseProductModifiers(btn) {
     if (!btn) return [];
     var raw = btn.getAttribute("data-product-modifiers");
@@ -310,9 +347,118 @@
       label: el.getAttribute("data-order-label") || "",
       sendConfirm: el.getAttribute("data-send-confirm") === "1",
       sendConfirmMin: parseFloat(el.getAttribute("data-send-confirm-min") || "0") || 0,
-      saleTotal: parseFloat(el.getAttribute("data-sale-total") || "0") || 0
+      saleTotal: parseFloat(el.getAttribute("data-sale-total") || "0") || 0,
+      needGuestCount: el.getAttribute("data-need-guest-count") === "1",
+      guestCount: el.getAttribute("data-guest-count") || ""
     };
   }
+
+  (function () {
+    var modal = document.getElementById("pos-guest-count-modal");
+    var form = document.getElementById("pos-guest-count-form");
+    var input = document.getElementById("pos-guest-count-input");
+    var pendingAdd = null;
+
+    function needGuestCount() {
+      var st = posOrderState();
+      return !!st.needGuestCount;
+    }
+
+    function openGuestCountModal(pending) {
+      if (!modal) return;
+      pendingAdd = pending || null;
+      if (input) {
+        input.value = posOrderState().guestCount || "";
+        input.focus();
+      }
+      modal.hidden = false;
+      modal.removeAttribute("aria-hidden");
+    }
+
+    function closeGuestCountModal() {
+      if (!modal) return;
+      modal.hidden = true;
+      modal.setAttribute("aria-hidden", "true");
+    }
+
+    function replayPendingAdd() {
+      if (!pendingAdd || needGuestCount()) return;
+      var job = pendingAdd;
+      pendingAdd = null;
+      if (job.type === "direct" && job.productId && window.posDirectAdd) {
+        window.posDirectAdd(job.productId);
+        return;
+      }
+      if (job.type === "modal" && job.openBtn) {
+        job.openBtn.click();
+        return;
+      }
+      if (job.type === "adjust" && job.lineId) {
+        var plusInput = document.querySelector(
+          'form[hx-post="/pos/adjust-line/' + job.lineId + '"] input[name="delta"][value="1"]'
+        );
+        var plusForm = plusInput ? plusInput.closest("form") : null;
+        if (plusForm && window.htmx) htmx.trigger(plusForm, "submit");
+      }
+    }
+
+    window.posNeedGuestCount = needGuestCount;
+    window.posOpenGuestCountModal = openGuestCountModal;
+
+    document.body.addEventListener("click", function (e) {
+      if (e.target.closest("[data-pos-guest-count-open]")) {
+        e.preventDefault();
+        openGuestCountModal(null);
+        return;
+      }
+      if (e.target.closest("[data-pos-guest-count-close]")) {
+        e.preventDefault();
+        pendingAdd = null;
+        closeGuestCountModal();
+        return;
+      }
+      var plusForm = e.target.closest("form");
+      if (plusForm && needGuestCount()) {
+        var plusAction = plusForm.getAttribute("hx-post") || "";
+        if (plusAction.indexOf("/pos/adjust-line/") === 0) {
+          var deltaInput = plusForm.querySelector('input[name="delta"]');
+          if (deltaInput && parseFloat(deltaInput.value) > 0) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            openGuestCountModal({
+              type: "adjust",
+              lineId: plusAction.split("/").pop()
+            });
+            return;
+          }
+        }
+      }
+      var openBtn = e.target.closest("[data-pos-open-line-modal]");
+      if (!openBtn || !needGuestCount()) return;
+      var lineId = openBtn.getAttribute("data-line-id") || "";
+      if (lineId && String(lineId).trim()) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var presets = posParseProductModifiers(openBtn);
+      if (!presets.length) {
+        openGuestCountModal({
+          type: "direct",
+          productId: openBtn.getAttribute("data-product-id")
+        });
+        return;
+      }
+      openGuestCountModal({ type: "modal", openBtn: openBtn });
+    }, true);
+
+    document.body.addEventListener("htmx:afterSwap", function (ev) {
+      if (!ev.detail || !ev.detail.target || ev.detail.target.id !== "pos-sidebar-live") return;
+      if (!modal || modal.hidden) return;
+      if (!needGuestCount()) {
+        closeGuestCountModal();
+        replayPendingAdd();
+      }
+    });
+  })();
 
   function posAskConfirm(opts) {
     opts = opts || {};
@@ -478,6 +624,7 @@
       directAddPid.value = productId || "";
       if (window.htmx) htmx.trigger(directAddForm, "submit");
     }
+    window.posDirectAdd = posDirectAdd;
 
     function closeModal() {
       modal.hidden = true;
@@ -511,6 +658,16 @@
         e.preventDefault();
         var lineId = openBtn.getAttribute("data-line-id") || "";
         var isEditNote = !!(lineId && String(lineId).trim());
+        if (!isEditNote && window.posNeedGuestCount && window.posNeedGuestCount()) {
+          if (window.posOpenGuestCountModal) {
+            window.posOpenGuestCountModal({
+              type: presetsNeedModal(openBtn) ? "modal" : "direct",
+              productId: openBtn.getAttribute("data-product-id"),
+              openBtn: openBtn
+            });
+          }
+          return;
+        }
         var productName = openBtn.getAttribute("data-product-name") || "";
         var presets = posParseProductModifiers(openBtn);
         if (!isEditNote && !presets.length) {
@@ -596,22 +753,14 @@
     var otpSend = document.getElementById("pos-void-otp-send");
     var saleIdIn = document.getElementById("pos-void-sale-id");
     var submitBtn = document.getElementById("pos-void-submit");
+    var qtyBlock = document.getElementById("pos-void-qty-block");
+    var qtyIn = document.getElementById("pos-void-qty");
+    var qtyMaxLabel = document.getElementById("pos-void-qty-max-label");
     var hub = document.getElementById("pos-order-hub");
+    var voidUnitPrice = 0;
 
     function voidOtpPolicyOn() {
       return hub && hub.getAttribute("data-pos-void-otp-required") === "1";
-    }
-    function voidOtpThreshold() {
-      var raw = hub ? hub.getAttribute("data-void-otp-min-amount") : "50";
-      var n = parseFloat(String(raw || "50").replace(",", "."));
-      return isNaN(n) ? 50 : n;
-    }
-    function needsVoidOtp(opts) {
-      if (!voidOtpPolicyOn()) return false;
-      if (opts && opts.fullVoid) return true;
-      var amt = parseFloat(String((opts && opts.amount) || "0").replace(",", "."));
-      if (isNaN(amt)) amt = 0;
-      return amt >= voidOtpThreshold();
     }
 
     function closeVoidModal() {
@@ -621,10 +770,10 @@
         form.removeAttribute("hx-post");
         form.action = "";
       }
-      if (otpBlock) otpBlock.hidden = true;
-      if (otpIn) {
-        otpIn.value = "";
-        otpIn.removeAttribute("required");
+      if (otpIn) otpIn.value = "";
+      if (pinIn) {
+        pinIn.value = "";
+        pinIn.removeAttribute("required");
       }
     }
 
@@ -634,20 +783,43 @@
         form.setAttribute("hx-post", opts.action || "");
         form.action = opts.action || "";
       }
-      if (descEl) descEl.textContent = opts.description || "";
+      if (descEl) {
+        descEl.textContent = opts.description ||
+          "اطلب رمز واتساب من المشرف، أو دَع المشرف يدخل كوده إن كان حاضراً.";
+      }
       if (reasonIn) reasonIn.value = "";
-      if (pinIn) pinIn.value = "";
-      if (otpIn) otpIn.value = "";
+      if (pinIn) {
+        pinIn.value = "";
+        pinIn.removeAttribute("required");
+      }
+      if (otpIn) {
+        otpIn.value = "";
+        otpIn.removeAttribute("required");
+      }
       if (saleIdIn) {
         saleIdIn.value = opts.saleId || (hub && hub.getAttribute("data-current-sale-id")) || "";
       }
-      var needOtp = needsVoidOtp(opts);
-      if (otpBlock) otpBlock.hidden = !needOtp;
-      if (otpIn) {
-        if (needOtp) otpIn.setAttribute("required", "required");
-        else otpIn.removeAttribute("required");
+      voidUnitPrice = parseFloat(String(opts.unitPrice || "0").replace(",", "."));
+      if (isNaN(voidUnitPrice)) voidUnitPrice = 0;
+      var showQty = !opts.fullVoid && opts.voidQtyMax != null && opts.voidQtyMax !== "";
+      if (qtyBlock) qtyBlock.hidden = !showQty;
+      if (qtyIn) {
+        if (showQty) {
+          qtyIn.value = opts.voidQty || opts.voidQtyMax || "1";
+          qtyIn.max = opts.voidQtyMax || "";
+          qtyIn.required = true;
+        } else {
+          qtyIn.value = "";
+          qtyIn.removeAttribute("max");
+          qtyIn.required = false;
+        }
       }
-      if (submitBtn) submitBtn.textContent = opts.submitLabel || "تأكيد";
+      if (qtyMaxLabel) {
+        qtyMaxLabel.textContent = showQty ? ("(حد أقصى " + (opts.voidQtyMax || "") + ")") : "";
+      }
+      // دائماً نظهر OTP للكاشير إن كانت السياسة مفعّلة؛ وإلا مسار PIN فقط
+      if (otpBlock) otpBlock.hidden = !voidOtpPolicyOn();
+      if (submitBtn) submitBtn.textContent = opts.submitLabel || "تنفيذ الإلغاء";
       modal.hidden = false;
       modal.removeAttribute("aria-hidden");
       if (reasonIn) reasonIn.focus();
@@ -703,12 +875,19 @@
         e.preventDefault();
         var lineId = lineBtn.getAttribute("data-line-id") || "";
         var productName = lineBtn.getAttribute("data-product-name") || "";
+        var qtyMax = lineBtn.getAttribute("data-void-qty-max") || "";
+        var qtyDef = lineBtn.getAttribute("data-void-qty") || qtyMax || "1";
+        var unitPrice = lineBtn.getAttribute("data-unit-price") || "0";
+        var allowPartial = lineBtn.getAttribute("data-allow-partial") === "1" || !!lineBtn.getAttribute("data-void-qty");
         openVoidModal({
           action: "/pos/void-line/" + lineId,
-          description: "مسح «" + productName + "» من الفاتورة بعد إرساله للمطبخ. يُعاد المخزون وتُطبَع تذكرة إلغاء.",
-          submitLabel: "مسح الصنف",
+          description: "تعديل/إلغاء «" + productName + "» بعد إرساله للمطبخ. اطلب رمز واتساب من المشرف، أو دَع المشرف يدخل كوده. يُعاد المخزون وتُبلَّغ المطبخ.",
+          submitLabel: "تنفيذ الإلغاء",
           amount: lineBtn.getAttribute("data-line-amount") || "0",
           fullVoid: false,
+          voidQty: allowPartial ? qtyDef : "",
+          voidQtyMax: allowPartial ? qtyMax : "",
+          unitPrice: unitPrice,
           saleId: hub && hub.getAttribute("data-current-sale-id")
         });
         return;
@@ -718,8 +897,8 @@
         e.preventDefault();
         openVoidModal({
           action: "/pos/void-sale",
-          description: "إلغاء الفاتورة بالكامل بعد الإرسال للمطبخ. يُعاد المخزون وتُبلَّغ المطبخ. يتطلب رمز واتساب.",
-          submitLabel: "إلغاء الفاتورة",
+          description: "إلغاء الطلب بالكامل بعد الإرسال للمطبخ. اطلب رمز واتساب من المشرف، أو نفّذه بكود المشرف إن كان حاضراً.",
+          submitLabel: "تنفيذ إلغاء الطلب",
           amount: saleBtn.getAttribute("data-sale-amount") || "0",
           fullVoid: true,
           saleId: saleBtn.getAttribute("data-sale-id") || ""
@@ -732,6 +911,185 @@
         closeVoidModal();
       }
     });
+  })();
+
+  (function () {
+    var modal = document.getElementById("pos-discount-modal");
+    var form = document.getElementById("pos-discount-form");
+    var saleIdIn = document.getElementById("pos-discount-sale-id");
+    var amountIn = document.getElementById("pos-discount-amount");
+    var otpIn = document.getElementById("pos-discount-otp");
+    var pinIn = document.getElementById("pos-discount-pin");
+    var reasonIn = document.getElementById("pos-discount-reason");
+
+    function csrfToken() {
+      var csrfInp = document.querySelector('input[name="csrf_token"]');
+      var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+      return (csrfInp && csrfInp.value) || (csrfMeta && csrfMeta.getAttribute("content")) || "";
+    }
+
+    function sendDiscountOtp(saleId, amount, btn) {
+      if (!saleId) {
+        alert("لا توجد فاتورة لإرسال الرمز.");
+        return;
+      }
+      if (!amount) {
+        alert("أدخل مبلغ الخصم أولاً.");
+        return;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "جاري الإرسال…";
+      }
+      var body = new FormData();
+      body.append("sale_id", saleId);
+      body.append("discount_amount", amount);
+      var csrf = csrfToken();
+      if (csrf) body.append("csrf_token", csrf);
+      fetch("/pos/discount-otp/request", {
+        method: "POST",
+        body: body,
+        credentials: "same-origin",
+        headers: csrf ? { "X-CSRF-Token": csrf } : {}
+      })
+        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(function (res) {
+          if (!res.ok || !res.j || !res.j.ok) {
+            throw new Error((res.j && res.j.error) || "fail");
+          }
+          if (btn) btn.textContent = "أُرسل الرمز — أعد الإرسال إن لزم";
+        })
+        .catch(function (err) {
+          alert((err && err.message) || "تعذّر إرسال رمز OTP. تحقق من مشرف واتساب.");
+          if (btn) btn.textContent = "إرسال رمز للمشرف";
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    }
+
+    var DISCOUNT_DRAFT_KEY = "pos-discount-draft";
+
+    function digitsOnly(raw, maxLen) {
+      return String(raw || "").replace(/\D+/g, "").slice(0, maxLen);
+    }
+
+    function saveDiscountDraft() {
+      var details = document.getElementById("pos-open-discount");
+      var openForm = document.getElementById("pos-open-discount-form");
+      if (!openForm) return;
+      var payload = {
+        open: !!(details && details.open),
+        saleId: (document.getElementById("pos-open-discount-sale-id") || {}).value || "",
+        amount: (document.getElementById("pos-open-discount-amount") || {}).value || "",
+        reason: (openForm.querySelector("[name=discount_reason]") || {}).value || "",
+        otp: digitsOnly((openForm.querySelector("[name=discount_otp]") || {}).value || "", 6)
+      };
+      try { sessionStorage.setItem(DISCOUNT_DRAFT_KEY, JSON.stringify(payload)); } catch (e) {}
+    }
+
+    function restoreDiscountDraft() {
+      try {
+        if (new URL(window.location.href).searchParams.get("ctx_ok")) {
+          sessionStorage.removeItem(DISCOUNT_DRAFT_KEY);
+          return;
+        }
+      } catch (e) {}
+      var raw = null;
+      try { raw = sessionStorage.getItem(DISCOUNT_DRAFT_KEY); } catch (e) { raw = null; }
+      if (!raw) return;
+      var payload = null;
+      try { payload = JSON.parse(raw); } catch (e) { payload = null; }
+      if (!payload) return;
+      var details = document.getElementById("pos-open-discount");
+      var saleIdEl = document.getElementById("pos-open-discount-sale-id");
+      if (!details || !saleIdEl) return;
+      if (payload.saleId && String(saleIdEl.value) !== String(payload.saleId)) return;
+      if (payload.open) details.open = true;
+      var amountEl = document.getElementById("pos-open-discount-amount");
+      var openForm = document.getElementById("pos-open-discount-form");
+      if (amountEl && payload.amount) amountEl.value = payload.amount;
+      if (openForm) {
+        var reasonEl = openForm.querySelector("[name=discount_reason]");
+        var otpEl = openForm.querySelector("[name=discount_otp]");
+        if (reasonEl && payload.reason) reasonEl.value = payload.reason;
+        if (otpEl && payload.otp) otpEl.value = payload.otp;
+      }
+    }
+
+    function closeDiscountModal() {
+      if (!modal) return;
+      modal.hidden = true;
+      modal.setAttribute("aria-hidden", "true");
+      if (form) form.action = "";
+      if (otpIn) otpIn.value = "";
+      if (pinIn) pinIn.value = "";
+    }
+
+    function openDiscountModal(saleId) {
+      if (!modal || !form) return;
+      form.action = "/pos/invoices/" + saleId + "/apply-discount";
+      if (saleIdIn) saleIdIn.value = saleId || "";
+      if (amountIn) amountIn.value = "";
+      if (reasonIn) reasonIn.value = "";
+      if (otpIn) otpIn.value = "";
+      if (pinIn) pinIn.value = "";
+      modal.hidden = false;
+      modal.removeAttribute("aria-hidden");
+      if (amountIn) amountIn.focus();
+    }
+
+    document.body.addEventListener("click", function (e) {
+      var openBtn = e.target.closest(".pos-discount-open");
+      if (openBtn) {
+        e.preventDefault();
+        openDiscountModal(openBtn.getAttribute("data-sale-id") || "");
+        return;
+      }
+      if (e.target.closest("[data-pos-discount-close]")) {
+        e.preventDefault();
+        closeDiscountModal();
+        return;
+      }
+      var sendBtn = e.target.closest("#pos-discount-otp-send, #pos-discount-modal-otp-send");
+      if (!sendBtn) return;
+      e.preventDefault();
+      if (sendBtn.id === "pos-discount-modal-otp-send") {
+        sendDiscountOtp(
+          saleIdIn && saleIdIn.value ? saleIdIn.value : "",
+          amountIn && amountIn.value ? amountIn.value : "",
+          sendBtn
+        );
+        return;
+      }
+      var amountEl = document.getElementById(sendBtn.getAttribute("data-amount-input") || "pos-open-discount-amount");
+      sendDiscountOtp(
+        sendBtn.getAttribute("data-sale-id") || "",
+        amountEl && amountEl.value ? amountEl.value : "",
+        sendBtn
+      );
+    });
+
+    document.body.addEventListener("htmx:beforeSwap", function (ev) {
+      if (ev.detail && ev.detail.target && ev.detail.target.id === "pos-sidebar-live") {
+        saveDiscountDraft();
+      }
+    });
+    document.body.addEventListener("htmx:afterSwap", function (ev) {
+      if (ev.detail && ev.detail.target && ev.detail.target.id === "pos-sidebar-live") {
+        restoreDiscountDraft();
+      }
+    });
+    document.body.addEventListener("input", function (e) {
+      if (!e.target) return;
+      if (e.target.name === "discount_otp") {
+        e.target.value = digitsOnly(e.target.value, 6);
+      }
+      if (e.target.closest && e.target.closest("#pos-open-discount-form")) {
+        saveDiscountDraft();
+      }
+    });
+    restoreDiscountDraft();
   })();
 
   document.body.addEventListener("input", function (e) {
@@ -1556,6 +1914,12 @@
       if (lineModal && !lineModal.hidden) return true;
       var voidModal = document.getElementById("pos-void-modal");
       if (voidModal && !voidModal.hidden) return true;
+      var discountModal = document.getElementById("pos-discount-modal");
+      if (discountModal && !discountModal.hidden) return true;
+      var guestModal = document.getElementById("pos-guest-count-modal");
+      if (guestModal && !guestModal.hidden) return true;
+      var openDiscount = document.getElementById("pos-open-discount");
+      if (openDiscount && openDiscount.open) return true;
       var confModal = document.getElementById("pos-confirm-modal");
       if (confModal && !confModal.hidden) return true;
       var ae = document.activeElement;

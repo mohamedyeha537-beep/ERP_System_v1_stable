@@ -421,6 +421,12 @@ class NotificationService:
         event_key: str | None = None,
     ) -> dict[str, Any]:
         from modules.branding.service import hotel_display_name
+        from modules.customers.service import format_loyalty_points_display
+
+        def _pts(raw: Any, *, default: str = "0") -> str:
+            if raw is None or raw == "":
+                return default
+            return format_loyalty_points_display(raw)
 
         payload_store = (payload.get("store_name") or "").strip()
         if payload_store:
@@ -430,6 +436,10 @@ class NotificationService:
         else:
             store = get_setting(db, "store_name", "نقطة البيع") or "نقطة البيع"
         vars_out = {str(k): ("" if v is None else v) for k, v in (payload or {}).items()}
+        ek = str(event_key or "")
+        loyalty_like = ek.startswith(("loyalty.", "referral.", "hook.loyalty"))
+        balance_raw = payload.get("balance") or "0"
+        balance_out = _pts(balance_raw) if loyalty_like else balance_raw
         vars_out.update({
             "store_name": store,
             "customer_name": payload.get("customer_name") or payload.get("name") or "عميلنا",
@@ -437,13 +447,21 @@ class NotificationService:
             "order_id": payload.get("order_id") or payload.get("sale_id") or "",
             "sale_id": payload.get("sale_id") or payload.get("order_id") or "",
             "total": payload.get("total") or "",
-            "points": payload.get("points") or "0",
+            "points": _pts(payload.get("points")),
             "points_value": payload.get("points_value") or "0",
-            "earned_points": payload.get("earned_points") or "0",
+            "earned_points": _pts(payload.get("earned_points")),
             "earned_points_value": payload.get("earned_points_value") or "0",
             "earn_line": payload.get("earn_line") or "",
-            "balance": payload.get("balance") or "0",
+            "balance": balance_out,
             "balance_value": payload.get("balance_value") or "0",
+            "menu_url": payload.get("menu_url") or "",
+            "menu_line": payload.get("menu_line") or "",
+            "contact_whatsapp": payload.get("contact_whatsapp") or "",
+            "contact_whatsapp_line": payload.get("contact_whatsapp_line") or "",
+            "age_minutes": payload.get("age_minutes") or "",
+            "due_minutes": payload.get("due_minutes") or "",
+            "late_items": payload.get("late_items") or "",
+            "table_label": payload.get("table_label") or "",
             "product_name": payload.get("product_name") or "",
             "unit": payload.get("unit") or "",
             "balance_qty": payload.get("balance") or payload.get("balance_qty") or "",
@@ -454,6 +472,32 @@ class NotificationService:
             or payload.get("cashier_name")
             or "",
             "shift_id": payload.get("shift_id") or "",
+            "cash_balance": payload.get("cash_balance") or "",
+            "cash_custody_balance": payload.get("cash_custody_balance") or "",
+            "bank_balance": payload.get("bank_balance") or "",
+            "bank_custody_balance": payload.get("bank_custody_balance") or "",
+            "restaurant_cash_balance": payload.get("restaurant_cash_balance") or "",
+            "restaurant_cash_custody_balance": payload.get(
+                "restaurant_cash_custody_balance"
+            )
+            or "",
+            "restaurant_bank_balance": payload.get("restaurant_bank_balance") or "",
+            "restaurant_bank_custody_balance": payload.get(
+                "restaurant_bank_custody_balance"
+            )
+            or "",
+            "hotel_cash_balance": payload.get("hotel_cash_balance") or "",
+            "hotel_cash_custody_balance": payload.get("hotel_cash_custody_balance")
+            or "",
+            "hotel_bank_balance": payload.get("hotel_bank_balance") or "",
+            "hotel_bank_custody_balance": payload.get("hotel_bank_custody_balance")
+            or "",
+            "shared_cash_balance": payload.get("shared_cash_balance") or "",
+            "shared_cash_custody_balance": payload.get("shared_cash_custody_balance")
+            or "",
+            "shared_bank_balance": payload.get("shared_bank_balance") or "",
+            "shared_bank_custody_balance": payload.get("shared_bank_custody_balance")
+            or "",
             "shortage": payload.get("shortage") or "",
             "cash_shortage": payload.get("cash_shortage") or "",
             "bank_shortage": payload.get("bank_shortage") or "",
@@ -481,8 +525,8 @@ class NotificationService:
             or payload.get("referral_code_line")
             or "",
             "share_url": payload.get("share_url") or "",
-            "referrer_points": payload.get("referrer_points") or "",
-            "buyer_points": payload.get("buyer_points") or "",
+            "referrer_points": _pts(payload.get("referrer_points"), default=""),
+            "buyer_points": _pts(payload.get("buyer_points"), default=""),
             "buyer_points_value": payload.get("buyer_points_value") or "",
             "referrer_name": payload.get("referrer_name") or "",
             "referrer_phone": payload.get("referrer_phone") or "",
@@ -561,6 +605,21 @@ class NotificationService:
             "claim_note_line": payload.get("claim_note_line") or "",
             "claim_note": payload.get("claim_note") or "",
         })
+        if ek.startswith("customer.") or ek == "loyalty.account_created":
+            try:
+                from modules.notifications.restaurant_welcome import (
+                    browse_menu_url_for_messages,
+                    restaurant_contact_whatsapp_display,
+                )
+
+                if not str(vars_out.get("menu_url") or "").strip():
+                    vars_out["menu_url"] = browse_menu_url_for_messages(db)
+                if not str(vars_out.get("contact_whatsapp") or "").strip():
+                    vars_out["contact_whatsapp"] = restaurant_contact_whatsapp_display(
+                        db
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         return vars_out
 
     @staticmethod
@@ -612,7 +671,12 @@ class NotificationService:
             "yes",
             "on",
         )
-        if immediate or log.event_key == "hotel.balance_claim":
+        if immediate or log.event_key in (
+            "hotel.balance_claim",
+            "customer.created",
+            "loyalty.points_earned",
+            "loyalty.points_redeemed",
+        ):
             from modules.messaging.models import MessageOutboxStatus
             from modules.messaging.outbox import send_outbox_item_now
 
@@ -628,7 +692,8 @@ class NotificationService:
             log.error_message = (row.error_message or "فشل إرسال واتساب").strip()[:500]
             return False
         log.status = NotificationLogStatus.QUEUED.value
-        # باقي الأحداث: عامل الرسائل يلتقط الطابور حتى لا يتجمّد إتمام البيع
+        # باقي الأحداث: عامل الرسائل يلتقط الطابور حتى لا يتجمّد إتمام البيع.
+        # رسائل نقاط الولاء تُرسل فوراً أعلاه لأن العميل ينتظرها بعد الدفع.
         return True
 
     @staticmethod

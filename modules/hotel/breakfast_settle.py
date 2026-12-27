@@ -36,9 +36,14 @@ def text_looks_like_breakfast(text: str | None) -> bool:
 
 def hotel_breakfast_included_enabled(db: Session) -> bool:
     """هل وضع «إفطار مشمول = تكلفة فندق» مفعّل من إعدادات الحجز؟"""
+    cached = db.info.get("_hotel_breakfast_included_enabled")
+    if isinstance(cached, bool):
+        return cached
     from modules.settings.service import get_bool
 
-    return get_bool(db, BREAKFAST_INCLUDED_SETTING_KEY, True)
+    enabled = bool(get_bool(db, BREAKFAST_INCLUDED_SETTING_KEY, True))
+    db.info["_hotel_breakfast_included_enabled"] = enabled
+    return enabled
 
 
 def product_is_hotel_breakfast(product) -> bool:
@@ -59,30 +64,35 @@ def sale_looks_like_hotel_breakfast(db: Session, sale: Sale | None) -> bool:
     """الفاتورة إفطار (كل أصنافها إفطار) — بغض النظر عن إعداد التفعيل."""
     if sale is None:
         return False
+    sid = getattr(sale, "id", None)
+    cache = db.info.setdefault("_breakfast_sale_cache", {}) if db is not None else None
+    if cache is not None and sid is not None and int(sid) in cache:
+        return bool(cache[int(sid)])
     lines = list(getattr(sale, "lines", None) or [])
     if not lines:
         note = getattr(sale, "notes", None) or getattr(sale, "note", None)
-        return text_looks_like_breakfast(str(note or ""))
-    breakfast_lines = 0
-    other_lines = 0
-    for ln in lines:
-        product = getattr(ln, "product", None)
-        if product is None and getattr(ln, "product_id", None):
-            from modules.catalog.models import Product
+        result = text_looks_like_breakfast(str(note or ""))
+    else:
+        breakfast_lines = 0
+        other_lines = 0
+        for ln in lines:
+            product = getattr(ln, "product", None)
+            if product is None and getattr(ln, "product_id", None):
+                from modules.catalog.models import Product
 
-            product = db.get(Product, int(ln.product_id))
-        if product_is_hotel_breakfast(product):
-            breakfast_lines += 1
-        else:
-            snap = getattr(ln, "product_name", None) or getattr(ln, "name_ar", None)
-            if text_looks_like_breakfast(snap):
+                product = db.get(Product, int(ln.product_id))
+            if product_is_hotel_breakfast(product):
                 breakfast_lines += 1
             else:
-                other_lines += 1
-    if breakfast_lines <= 0:
-        return False
-    # مختلطة → ليست «إفطار فقط»
-    return other_lines == 0
+                snap = getattr(ln, "product_name", None) or getattr(ln, "name_ar", None)
+                if text_looks_like_breakfast(snap):
+                    breakfast_lines += 1
+                else:
+                    other_lines += 1
+        result = breakfast_lines > 0 and other_lines == 0
+    if cache is not None and sid is not None:
+        cache[int(sid)] = result
+    return result
 
 
 def sale_is_hotel_breakfast(db: Session, sale: Sale | None) -> bool:

@@ -66,6 +66,11 @@ DEFAULTS: dict[str, str] = {
     "messaging_telegram_bot_token": "",
     "messaging_admin_phone": "",
     "messaging_test_phone": "",
+    # إشعار إلغاء طلب من جلسة البيع: system | whatsapp | both
+    "pos_order_cancel_notify_channel": "system",
+    "pos_order_cancel_whatsapp_phone": "0917122552",
+    # تحذير تكرار شراء صنف دون خروج مقابل في فواتير المبيعات
+    "purchase_sales_alert_phone": "0917122552",
     # TextMeBot مباشر (بديل n8n لـ WhatsApp)
     "messaging_whatsapp_provider": "webhook",  # webhook | textmebot
     "messaging_textmebot_apikey": "",
@@ -102,10 +107,14 @@ DEFAULTS: dict[str, str] = {
     # دفتر الأستاذ العام — يُفعَّل من /admin/gl
     "gl_enabled": "0",
     "gl_post_mode": "live",
+    # بداية محاسبة المطعم بعد التصفير (YYYY-MM-DD) — تقارير الإدارة الجديدة
+    "restaurant_accounting_start_date": "",
     # الفندق — الحد الأدنى للدفع عند الحجز (0 = حجز بدون عربون)
     "hotel_booking_prepayment_percent": "0",
     "hotel_booking_prepayment_mode": "percent",
     "hotel_booking_prepayment_shortfall_fixed": "0",
+    # التسكين: allow_unpaid | follow_prepay | require_full
+    "hotel_checkin_payment_policy": "follow_prepay",
     "hotel_maintenance_phone": "",
     "hotel_maintenance_name": "",
     "hotel_cleaning_phone": "",
@@ -121,6 +130,8 @@ DEFAULTS: dict[str, str] = {
     "shop_online_staff_phone": "",
     # واتساب مشرف المطبخ عند تأخر التجهيز عن زمن الصنف
     "kitchen_delay_whatsapp_phone": "",
+    "kitchen_delay_alerts_enabled": "0",
+    "kitchen_delay_repeat_minutes": "10",
     # ملف صوت تنبيه KDS المرفوع (اسم ملف داخل uploads/kds_sounds)
     "pos_kds_sound_custom_file": "",
     # ساعات عمل طلبات /shop (إنفاذ اختياري)
@@ -242,6 +253,55 @@ def get_public_base_url(db: Session | None = None) -> str:
 def public_base_url_from_env() -> str:
     """قيمة PUBLIC_BASE_URL إن وُجدت (لعرضها في لوحة الإعدادات)."""
     return (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+
+
+def is_lan_or_loopback_base_url(url: str | None) -> bool:
+    """True لعناوين أوفلاين/شبكة محلية لا تصلح لـ QR للضيوف."""
+    from urllib.parse import urlparse
+
+    raw = (url or "").strip()
+    if not raw:
+        return True
+    try:
+        parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    except Exception:  # noqa: BLE001
+        return True
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return True
+    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+        return True
+    if host.startswith("192.168.") or host.startswith("10."):
+        return True
+    if host.startswith("172."):
+        parts = host.split(".")
+        if len(parts) >= 2 and parts[1].isdigit():
+            second = int(parts[1])
+            if 16 <= second <= 31:
+                return True
+    if host.endswith(".local") or host.endswith(".lan"):
+        return True
+    return False
+
+
+def resolve_online_public_base_url(db: Session | None = None) -> str:
+    """رابط أونلاين عام فقط — لـ QR الضيوف. لا يرجع عنوان LAN/أوفلاين."""
+    candidates: list[str] = []
+    primary = get_public_base_url(db)
+    if primary:
+        candidates.append(primary)
+    try:
+        from infra.config import get_settings
+
+        sync = (get_settings().online_sync_url or "").strip().rstrip("/")
+        if sync:
+            candidates.append(sync)
+    except Exception:  # noqa: BLE001
+        pass
+    for cand in candidates:
+        if cand and not is_lan_or_loopback_base_url(cand):
+            return cand.rstrip("/")
+    return ""
 
 
 def normalize_paper(code: str | None, fallback: str = "A5") -> str:
@@ -390,15 +450,16 @@ def get_paper_css(paper: str, orientation: str | None = None) -> dict[str, str]:
         }
     if paper == "80mm":
         return {
-            "size": "80mm auto",
-            "margin": "3mm",
+            # عرض ثابت حتى لا تسقط الطباعة على A4. الارتفاع يُضبط لاحقاً حسب المحتوى.
+            "size": "80mm 297mm",
+            "margin": "0",
             "max_width": "80mm",
             "orientation": "portrait",
         }
     if paper == "58mm":
         return {
-            "size": "58mm auto",
-            "margin": "2mm",
+            "size": "58mm 297mm",
+            "margin": "0",
             "max_width": "58mm",
             "orientation": "portrait",
         }

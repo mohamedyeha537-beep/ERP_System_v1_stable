@@ -7,7 +7,6 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from starlette.datastructures import UploadFile
 
 from app.deps import DBSession, require_any_permission
 from app.jinja_env import templates
@@ -15,7 +14,7 @@ from modules.authz.models import User
 from modules.authz.permissions import PURCHASE_INVOICES_MANAGE, PURCHASES_MANAGE
 from modules.catalog.models import Product
 from modules.catalog.service import CatalogError, list_stockable_products
-from modules.catalog.uploads import save_purchase_invoice_image
+from modules.catalog.uploads import is_uploaded_file, save_purchase_invoice_image
 from modules.inventory.lots import parse_lot_dates_from_form
 from modules.inventory.service import get_main_warehouse, list_warehouses
 from modules.payments.purchase_edit import (
@@ -26,7 +25,7 @@ from modules.payments.purchase_edit import (
 from modules.payments.service import (
     InventoryPurchaseLineIn,
     PaymentsError,
-    assert_purchase_custody_payment_method,
+    assert_purchase_custody_or_supplier_credit,
     assert_purchase_term_payment_method,
     list_payment_methods_for_purchase_term,
     list_payment_methods_for_purchase_term_custody,
@@ -122,14 +121,16 @@ def purchase_edit_page(
             f"/admin/purchases?error={quote(str(exc))}",
             status_code=302,
         )
-    # خزين/عهد المطعم والفندق معاً — موظف المشتريات قد يدفع من أيهما
+    from modules.platform.business_domain import resolve_finance_domain
+
+    finance_domain = resolve_finance_domain(user, request.session)
     if purchase_user_limited_to_custody(user):
         methods = list_payment_methods_for_purchase_term_custody(
-            db, only_active=True, domain=None
+            db, only_active=True, domain=finance_domain
         )
     else:
         methods = list_payment_methods_for_purchase_term(
-            db, only_active=True, domain=None
+            db, only_active=True, domain=finance_domain
         )
     products = list_stockable_products(db)
     warehouses = list_warehouses(db)
@@ -180,9 +181,17 @@ async def purchase_edit_save(
 
     try:
         if purchase_user_limited_to_custody(user):
-            assert_purchase_custody_payment_method(db, pm_id)
+            pm = assert_purchase_custody_or_supplier_credit(db, pm_id)
         else:
-            assert_purchase_term_payment_method(db, pm_id)
+            pm = assert_purchase_term_payment_method(db, pm_id)
+        from modules.platform.business_domain import (
+            assert_payment_method_for_domain,
+            resolve_finance_domain,
+        )
+
+        finance_domain = resolve_finance_domain(user, request.session)
+        if finance_domain is not None:
+            assert_payment_method_for_domain(pm, filter_domain=finance_domain)
     except PaymentsError as exc:
         return RedirectResponse(
             f"/admin/purchases/{pid}/edit?error={quote(str(exc))}",
@@ -200,7 +209,7 @@ async def purchase_edit_save(
 
     invoice_image_filename: str | None = None
     inv_upload = form.get("invoice_image")
-    if isinstance(inv_upload, UploadFile) and inv_upload.filename:
+    if is_uploaded_file(inv_upload):
         try:
             invoice_image_filename = save_purchase_invoice_image(inv_upload, _STATIC)
         except ValueError as exc:

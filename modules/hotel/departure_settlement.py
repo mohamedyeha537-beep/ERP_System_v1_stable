@@ -3,16 +3,49 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+from app.datetime_local import now_local
 from modules.hotel.booking_models import HotelBooking, BookingStatus
 from modules.hotel.booking_service import BookingError
 from modules.hotel.folio import build_folio, build_guest_account
 
 Q = Decimal("0.001")
+
+
+def billable_departure_date(
+    db: Session,
+    actual_departure: date,
+    *,
+    when: datetime | None = None,
+) -> date:
+    """تاريخ نهاية الإقامة للفوترة عند المغادرة.
+
+    سياسة النظام (F-HTL-14): بعد نهاية السماح (افتراضياً 12:00+3س = 15:00)
+    تُحسب ليلة يوم المغادرة ولا تُلغى — أي نهاية فوترة = اليوم التالي.
+    قبل السماح: نهاية فوترة = تاريخ المغادرة الفعلي (كما كان).
+    """
+    if actual_departure is None:
+        return actual_departure
+    from modules.hotel.late_checkout import late_checkout_policy
+
+    pol = late_checkout_policy(db)
+    if not pol.enabled:
+        return actual_departure
+    instant = when or now_local()
+    if instant.tzinfo is None:
+        from app.datetime_local import store_timezone
+
+        instant = instant.replace(tzinfo=store_timezone())
+    # فقط عندما تكون لحظة المغادرة في نفس يوم التاريخ المختار وبعد السماح
+    if instant.date() != actual_departure:
+        return actual_departure
+    if instant >= pol.grace_deadline(actual_departure):
+        return actual_departure + timedelta(days=1)
+    return actual_departure
 
 
 @dataclass
@@ -115,12 +148,14 @@ def preview_departure_settlement(
     *,
     actual_departure: date | None = None,
     never_stayed: bool = False,
+    departure_at: datetime | None = None,
 ) -> DepartureSettlementPreview:
     """
     الرصيد الرسمي دائماً من build_guest_account (نفس المتغير في أعلى الصفحة).
     أرقام المغادرة المبكرة تُحسب كتقدير منفصل ولا تستبدل الرصيد الرسمي.
     المغادرة بعد الموعد المجدول (Overstay) مسموحة — لا تُرفض؛ الإقامة المسجّلة تبقى كما هي.
     never_stayed=True: إعفاء كل ليالي الإقامة (استرداد كامل للعربون ناقص خدمات/مطعم).
+    بعد نهاية السماح (15:00): ليلة يوم المغادرة تُحسب ولا تُلغى.
     """
     if booking.booking_status not in (
         BookingStatus.CHECKED_IN,
@@ -144,14 +179,21 @@ def preview_departure_settlement(
     folio = build_folio(db, booking.id)
     guest = build_guest_account(db, booking.id)
 
+    when = departure_at or now_local()
+    billable_out = (
+        departure
+        if never_stayed
+        else billable_departure_date(db, departure, when=when)
+    )
+
     scheduled_out = booking.planned_check_out
     booked_nights = max(0, (scheduled_out - booking.check_in).days)
     bill_nights = max(0, (booking.check_out - booking.check_in).days) or booked_nights
-    raw_stayed = max(0, (departure - booking.check_in).days)
-    same_day_use = departure == booking.check_in
+    raw_stayed = max(0, (billable_out - booking.check_in).days)
+    same_day_use = billable_out == booking.check_in
     # ليالي الإقامة المعروضة: لا تقل عن المسجّل في الفاتورة عند التأخير
     stayed_nights = 1 if same_day_use else raw_stayed
-    if bill_nights > 0 and departure <= booking.check_out:
+    if bill_nights > 0 and billable_out <= booking.check_out:
         stayed_nights = min(stayed_nights, bill_nights)
     cancelled_nights = max(0, (booked_nights or bill_nights) - min(stayed_nights, bill_nights or stayed_nights))
 
@@ -162,7 +204,7 @@ def preview_departure_settlement(
     paid = Decimal(str(guest.total_paid or 0)).quantize(Q)
     folio_total = Decimal(str(guest.total_charges or 0)).quantize(Q)
 
-    is_early = departure < booking.check_out or same_day_use
+    is_early = billable_out < booking.check_out or same_day_use
     is_late = departure > booking.check_out
     if never_stayed:
         stayed_nights = 0
@@ -171,11 +213,11 @@ def preview_departure_settlement(
         # إعفاء الإقامة فقط — المطعم/الخدمات تبقى
         projected_total = (svc_total + pos_total).quantize(Q)
         is_early = True
-    elif is_late or not is_early or departure >= booking.check_out:
-        # في الموعد أو بعده (أو Overstay): بدون تخفيض إقامة
+    elif is_late or not is_early or billable_out >= booking.check_out:
+        # في الموعد أو بعده (أو Overstay / مغادرة بعد السماح): بدون تخفيض إقامة
         acc_actual = acc_booked
         projected_total = folio_total
-        is_early = False if is_late else (is_early and departure < booking.check_out)
+        is_early = False if is_late else (is_early and billable_out < booking.check_out)
     else:
         denom = _accommodation_bill_nights_from_booking(
             booking, old_check_out=booking.check_out, old_acc=acc_booked
@@ -244,27 +286,34 @@ def accommodation_after_early_departure(
     actual_departure: date,
     old_check_out: date,
     never_stayed: bool = False,
+    db: Session | None = None,
+    departure_at: datetime | None = None,
 ) -> Decimal:
     """تخفض الإقامة المخزّنة بنسبة الليالي — عند تقديم/تسجيل المغادرة.
 
     never_stayed=True: صفر إقامة (النزيل لم يسكن — استرداد كامل للعربون).
+    إن وُجد db ولحظة مغادرة بعد السماح: تُحسب ليلة يوم المغادرة (لا تُلغى).
     """
     old_acc = Decimal(str(booking.accommodation_total or 0)).quantize(Q)
     if old_acc <= 0:
         return old_acc
     if never_stayed:
         return Decimal("0")
+    billable_out = actual_departure
+    if db is not None:
+        billable_out = billable_departure_date(
+            db, actual_departure, when=departure_at
+        )
     stay_start = getattr(booking, "first_chargeable_night", None) or booking.check_in
-    calendar_nights = max(0, (old_check_out - stay_start).days)
     bill_nights = _accommodation_bill_nights_from_booking(
         booking, old_check_out=old_check_out, old_acc=old_acc
     )
     if bill_nights <= 0:
         return old_acc
-    if actual_departure <= stay_start:
+    if billable_out <= stay_start:
         stayed = 1
     else:
-        stayed = max(0, (actual_departure - stay_start).days)
+        stayed = max(0, (billable_out - stay_start).days)
     stayed = min(max(stayed, 0), bill_nights)
     if stayed <= 0:
         stayed = 1 if old_acc > 0 else 0

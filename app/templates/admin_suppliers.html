@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}الموردون{% endblock %}
+{% block head_extra %}
+{% if pos_is_treasury_clerk is defined and pos_is_treasury_clerk(request) %}
+<link rel="stylesheet" href="/static/treasury_desk.css?v=1" />
+{% endif %}
+{% endblock %}
+{% block body %}
+{% if pos_is_treasury_clerk is defined and pos_is_treasury_clerk(request) %}
+{% include "treasury/_nav.html" %}
+{% endif %}
+<div class="row" style="justify-content: space-between; align-items: center">
+  <div>
+    <h1 style="margin: 0">الموردون</h1>
+    {% if domain_label %}<p class="muted" style="margin: 0.35rem 0 0">عرض: <strong>{{ domain_label }}</strong></p>{% endif %}
+  </div>
+  <div class="row" style="gap: 0.5rem">
+    <a class="btn" href="/admin/purchases">فواتير الشراء</a>
+    <a class="btn" href="/reports/payables">تقرير الذمم الدائنة</a>
+    {% if can_pay %}
+    <a class="btn btn-primary" href="/pos/treasury/pay">سداد مورد</a>
+    {% endif %}
+  </div>
+</div>
+
+<p class="muted">
+  تُستخرج أسماء الموردين من فواتير الشراء المسجّلة. أضف فاتورة شراء باسم المورد ليظهر هنا.
+</p>
+
+<div class="card">
+  <div class="stat-grid">
+    <div class="stat-card"><div class="label">عدد الموردين</div><div class="value">{{ summary.supplier_count }}</div></div>
+    <div class="stat-card bad"><div class="label">إجمالي المستحق</div><div class="value">{{ summary.total_outstanding }} د.ل</div></div>
+    <div class="stat-card"><div class="label">موردون عليهم دين</div><div class="value">{{ summary.with_debt_count }}</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <form method="get" class="row" style="gap:0.75rem;flex-wrap:wrap;align-items:end">
+    <label style="flex:1;min-width:12rem">
+      بحث
+      <input type="search" name="q" value="{{ q }}" placeholder="اسم أو هاتف" />
+    </label>
+    <label>
+      النوع
+      <select name="kind">
+        <option value="inventory" {% if kind_filter == 'inventory' %}selected{% endif %}>مشتريات مخزون</option>
+        <option value="expense" {% if kind_filter == 'expense' %}selected{% endif %}>مصروفات</option>
+        <option value="asset" {% if kind_filter == 'asset' %}selected{% endif %}>أصول</option>
+        <option value="all" {% if kind_filter == 'all' %}selected{% endif %}>الكل</option>
+      </select>
+    </label>
+    <label>
+      ترتيب
+      <select name="sort">
+        <option value="outstanding" {% if sort == 'outstanding' %}selected{% endif %}>المستحق</option>
+        <option value="name" {% if sort == 'name' %}selected{% endif %}>الاسم</option>
+        <option value="last" {% if sort == 'last' %}selected{% endif %}>آخر فاتورة</option>
+      </select>
+    </label>
+    <label class="chk" style="padding-bottom:0.35rem">
+      <input type="checkbox" name="balance_only" value="1" {% if balance_only %}checked{% endif %} />
+      دين فقط
+    </label>
+    <button class="btn btn-primary" type="submit">تصفية</button>
+  </form>
+</div>
+
+<div class="card">
+  {% if rows %}
+  <table>
+    <thead>
+      <tr>
+        <th>المورد</th>
+        <th>الهاتف</th>
+        <th>الفواتير</th>
+        <th>إجمالي المشتريات</th>
+        <th>المدفوع</th>
+        <th>المستحق</th>
+        <th>آخر فاتورة</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td><strong>{{ r.name }}</strong></td>
+        <td>{{ r.last_phone or '—' }}</td>
+        <td>{{ r.invoice_count }}</td>
+        <td>{{ r.total_purchases }} د.ل</td>
+        <td style="color:#16a34a">{{ r.total_paid }} د.ل</td>
+        <td style="font-weight:700;{% if r.outstanding > 0 %}color:#b91c1c{% endif %}">{{ r.outstanding }} د.ل</td>
+        <td>{{ pos_format_dt(r.last_purchase_at, '%Y-%m-%d') if r.last_purchase_at else '—' }}</td>
+        <td class="row" style="gap:0.35rem;flex-wrap:wrap">
+          <a class="btn" href="/admin/purchases?suppliers={{ quote(r.name) }}">فواتيره</a>
+          {% if can_pay and r.outstanding > 0 %}
+          <a class="btn" href="/pos/treasury/pay">سداد</a>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if has_prev or has_next %}
+  <div class="row" style="justify-content:space-between;margin-top:0.75rem">
+    <span class="muted">صفحة {{ page }} — {{ total_count }} مورد</span>
+    <div class="row" style="gap:0.5rem">
+      {% if has_prev %}
+      <a class="btn" href="?q={{ quote(q) }}&kind={{ kind_filter }}&balance_only={{ 1 if balance_only else 0 }}&sort={{ sort }}&page={{ page - 1 }}&page_size={{ page_size }}">السابق</a>
+      {% endif %}
+      {% if has_next %}
+      <a class="btn" href="?q={{ quote(q) }}&kind={{ kind_filter }}&balance_only={{ 1 if balance_only else 0 }}&sort={{ sort }}&page={{ page + 1 }}&page_size={{ page_size }}">التالي</a>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+  {% else %}
+  <p class="muted" style="margin:0;text-align:center">
+    لا يوجد موردون بهذا التصفية.
+    الموردون يُستخرجون من فواتير الشراء — أضف فاتورة شراء باسم المورد.
+  </p>
+  {% endif %}
+</div>
+{% endblock %}

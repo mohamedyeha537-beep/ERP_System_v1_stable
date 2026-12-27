@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -23,6 +23,7 @@ from modules.authz.permissions import (
 from modules.catalog.models import Product
 from modules.catalog.service import list_stockable_products
 from modules.catalog.uploads import (
+    is_uploaded_file,
     save_purchase_bank_payment_receipt,
     save_purchase_invoice_image,
     save_sale_payment_proof,
@@ -51,7 +52,7 @@ from modules.payments.service import (
     list_payment_methods_for_purchase_term_custody,
     list_payment_methods_main_treasury_for_pay,
     list_payment_methods_purchase_custody_for_pay,
-    assert_purchase_custody_payment_method,
+    assert_purchase_custody_or_supplier_credit,
     assert_purchase_term_payment_method,
     purchase_user_limited_to_custody,
     list_payment_methods_for_receive,
@@ -484,13 +485,27 @@ def _bind_checkout_customer(
     name: str,
 ) -> None:
     """يربط الطلب بعميل معروف عند إدخال الهاتف (كما في طلب التوصيل)."""
-    from modules.customers.service import attach_customer_to_sale, normalize_phone
+    from modules.customers.service import (
+        attach_customer_to_sale,
+        normalize_phone,
+        require_valid_phone,
+        CustomersError,
+    )
 
-    if not normalize_phone(phone):
+    raw = (phone or "").strip()
+    if not raw:
         sale.customer_id = None
         db.flush()
         return
-    attach_customer_to_sale(db, sale, phone=phone, name=name or None)
+    # أثناء الكتابة لا نُفرّغ الربط ولا نُنشئ عميلاً قبل اكتمال الرقم
+    try:
+        require_valid_phone(raw)
+    except CustomersError:
+        digits = normalize_phone(raw)
+        if digits and len(digits) < 10:
+            return
+        raise
+    attach_customer_to_sale(db, sale, phone=raw, name=name or None)
 
 
 def _checkout_gate_message(db, sale) -> str | None:
@@ -622,8 +637,9 @@ def pos_checkout_modal(
     sale = loaded
     request.session["draft_sale_id"] = sale.id
     _ensure_sale_referral_from_online(db, sale)
-    db.commit()
-    sale = load_sale_with_lines(db, sale.id) or sale
+    if db.new or db.dirty or db.deleted:
+        db.commit()
+        sale = load_sale_with_lines(db, sale.id) or sale
     gate = _checkout_gate_message(db, sale)
     if gate:
         return HTMLResponse(f'<div class="alert">{gate}</div>', status_code=200)
@@ -694,6 +710,7 @@ def checkout_bind_customer(
     checkout_name: str = Form(""),
 ):
     """التعرّف على عميل مسجّل بالهاتف وتعبئة الاسم (HTMX من شاشة الدفع)."""
+    from modules.customers.service import CustomersError, normalize_phone
     from modules.sales.service import load_sale_with_lines
 
     gr = require_open_pos_shift(request, db, user)
@@ -702,12 +719,26 @@ def checkout_bind_customer(
     sale = _get_draft_for_checkout(request, db, user)
     if sale is None:
         return HTMLResponse("", status_code=204)
-    _bind_checkout_customer(
-        db,
-        sale,
-        phone=checkout_phone,
-        name=checkout_name,
-    )
+    raw_phone = (checkout_phone or "").strip()
+    digits = normalize_phone(raw_phone)
+    # أثناء الكتابة لا نعيد رسم الحقول وإلا يُمسح الرقم قبل اكتمال 10 خانات
+    if raw_phone and 0 < len(digits) < 10:
+        return Response(status_code=204)
+    try:
+        _bind_checkout_customer(
+            db,
+            sale,
+            phone=checkout_phone,
+            name=checkout_name,
+        )
+    except CustomersError as exc:
+        db.rollback()
+        return templates.TemplateResponse(
+            "_checkout_bind_customer.html",
+            {"request": request, "bind_error": str(exc)},
+            headers={"HX-Retarget": "#checkout-bind-feedback"},
+            status_code=422,
+        )
     db.commit()
     loaded = load_sale_with_lines(db, sale.id) or sale
     loyalty_ctx = _checkout_loyalty_context(db, loaded, user)
@@ -719,6 +750,8 @@ def checkout_bind_customer(
             "sale": loaded,
             **loyalty_ctx,
             "financial_preview": financial_preview,
+            "checkout_phone_draft": (checkout_phone or "").strip(),
+            "checkout_name_draft": (checkout_name or "").strip(),
         },
     )
 
@@ -856,7 +889,7 @@ async def pos_checkout_submit(
     proof_fn: str | None = None
     proof_upload = form.get("bank_transfer_proof")
     if pm is not None and pm.kind == PaymentMethodKind.BANK and not split_payment:
-        if isinstance(proof_upload, UploadFile) and proof_upload.filename:
+        if is_uploaded_file(proof_upload):
             try:
                 proof_fn = save_sale_payment_proof(
                     proof_upload, _PAYMENTS_WEB_STATIC
@@ -939,47 +972,60 @@ async def pos_checkout_submit(
             amount_due = Decimal("0")
 
         employee_meal_cover = Decimal("0")
-        if employee_wallet_checkout and employee_for_meal is not None:
+        if employee_checkout and employee_for_meal is not None:
             from modules.hr.meal_allowance import (
                 consume_wallet_for_sale,
                 ensure_employee_meal_expense_for_sale,
                 ensure_staff_meal_payment_method,
+                record_employee_meal_for_sale,
             )
 
-            _, employee_meal_cover, amount_due = consume_wallet_for_sale(
-                db,
-                employee_id=employee_for_meal.id,
-                sale_id=sale.id,
-                sale_total=amount_due,
-                requested_cover=amount_due,
-                created_by_id=user.id,
-            )
-            if employee_meal_cover > 0:
-                staff_pm = ensure_staff_meal_payment_method(db)
-                record_sale_payment(
+            if employee_wallet_checkout:
+                _, employee_meal_cover, amount_due = consume_wallet_for_sale(
                     db,
-                    sale.id,
-                    staff_pm.id,
-                    employee_meal_cover,
-                )
-                ensure_employee_meal_expense_for_sale(
-                    db,
-                    employee=employee_for_meal,
+                    employee_id=employee_for_meal.id,
                     sale_id=sale.id,
-                    covered_amount=employee_meal_cover,
-                    user_id=user.id,
+                    sale_total=amount_due,
+                    requested_cover=amount_due,
+                    created_by_id=user.id,
                 )
-            if amount_due > 0:
-                employee_phone = (employee_for_meal.phone or "").strip()
-                if not employee_phone:
-                    raise CustomersError(
-                        "تبقى فرق على الموظف، ولا يوجد رقم هاتف للموظف لاحتساب نقاط الولاء."
+                if employee_meal_cover > 0:
+                    staff_pm = ensure_staff_meal_payment_method(db)
+                    record_sale_payment(
+                        db,
+                        sale.id,
+                        staff_pm.id,
+                        employee_meal_cover,
                     )
-                cust = attach_customer_to_sale(
+                    ensure_employee_meal_expense_for_sale(
+                        db,
+                        employee=employee_for_meal,
+                        sale_id=sale.id,
+                        covered_amount=employee_meal_cover,
+                        user_id=user.id,
+                    )
+                if amount_due > 0:
+                    employee_phone = (employee_for_meal.phone or "").strip()
+                    if not employee_phone:
+                        raise CustomersError(
+                            "تبقى فرق على الموظف، ولا يوجد رقم هاتف للموظف لاحتساب نقاط الولاء."
+                        )
+                    cust = attach_customer_to_sale(
+                        db,
+                        sale,
+                        phone=employee_phone,
+                        name=employee_for_meal.full_name_ar,
+                    )
+            else:
+                # وسم وجبة موظف حتى عند الدفع الشخصي الكامل (تغطية 0)
+                record_employee_meal_for_sale(
                     db,
-                    sale,
-                    phone=employee_phone,
-                    name=employee_for_meal.full_name_ar,
+                    employee_id=employee_for_meal.id,
+                    sale_id=sale.id,
+                    sale_total=amount_due,
+                    covered_amount=Decimal("0"),
+                    personal_amount=amount_due,
+                    created_by_id=user.id,
                 )
 
         if amount_due > 0:
@@ -1108,18 +1154,31 @@ async def pos_checkout_submit(
         except Exception:
             db.rollback()
 
-        if cust is not None:
-            cust_final = get_customer(db, cust.id)
+        # إشعار النقاط بعد commit المالي — في خلفية مستقلة حتى لا يُلغى
+        # بـ rollback لاحق (مثل فشل تذاكر المطبخ).
+        notify_cust_id = (
+            cust.id
+            if cust is not None
+            else (int(sale.customer_id) if sale.customer_id else None)
+        )
+        if notify_cust_id and (redeem_pts > 0 or earned_pts > 0):
+            cust_final = get_customer(db, notify_cust_id)
             if cust_final is not None:
-                from modules.messaging.service import notify_loyalty_checkout
+                try:
+                    from modules.messaging.service import notify_loyalty_checkout
 
-                if redeem_pts > 0 or earned_pts > 0:
                     notify_loyalty_checkout(
                         db,
                         customer=cust_final,
                         sale_id=sale.id,
                         redeemed=redeem_pts,
                         earned=earned_pts,
+                    )
+                except Exception:  # noqa: BLE001
+                    import logging
+
+                    logging.getLogger("pos.checkout").exception(
+                        "loyalty notify failed sale=%s", sale.id
                     )
     except InsufficientStock as e:
         db.rollback()
@@ -1250,28 +1309,54 @@ def _purchase_custody_domain_for_user(request: Request | None, user: User):
 
 
 def _purchase_term_methods(db: DBSession, user: User, request: Request | None = None):
-    # موظف المشتريات يرى خزين/عهد المطعم والفندق معاً (قد يشتري لأي مجال)
+    # نطاق المطعم فقط → محافظ مطعم؛ الفندق فقط → فندق؛ الاثنان → الكل
+    domain = _finance_domain_filter(request, user) if request is not None else None
     if purchase_user_limited_to_custody(user):
         return list_payment_methods_for_purchase_term_custody(
-            db, only_active=True, domain=None
+            db, only_active=True, domain=domain
         )
-    return list_payment_methods_for_purchase_term(db, only_active=True, domain=None)
+    return list_payment_methods_for_purchase_term(
+        db, only_active=True, domain=domain
+    )
 
 
 def _purchase_pay_methods(db: DBSession, user: User, request: Request | None = None):
     from modules.payments.service import list_payment_methods_for_purchase_pay
 
-    return list_payment_methods_for_purchase_pay(
+    domain = _finance_domain_filter(request, user) if request is not None else None
+    methods = list_payment_methods_for_purchase_pay(
         db,
         only_active=True,
         custody_only=purchase_user_limited_to_custody(user),
     )
+    if domain is None:
+        return methods
+    from modules.platform.business_domain import payment_method_visible_for_domain
+
+    return [
+        m
+        for m in methods
+        if payment_method_visible_for_domain(
+            getattr(m, "business_domain", None),
+            filter_domain=domain,
+            pm_name=getattr(m, "name_ar", None),
+        )
+    ]
 
 
-def _assert_purchase_term_pm(db: DBSession, user: User, pm_id: int):
+def _assert_purchase_term_pm(
+    db: DBSession, user: User, pm_id: int, request: Request | None = None
+):
     if purchase_user_limited_to_custody(user):
-        return assert_purchase_custody_payment_method(db, pm_id)
-    return assert_purchase_term_payment_method(db, pm_id)
+        pm = assert_purchase_custody_or_supplier_credit(db, pm_id)
+    else:
+        pm = assert_purchase_term_payment_method(db, pm_id)
+    domain = _finance_domain_filter(request, user) if request is not None else None
+    if domain is not None:
+        from modules.platform.business_domain import assert_payment_method_for_domain
+
+        assert_payment_method_for_domain(pm, filter_domain=domain)
+    return pm
 
 
 # ============================================================
@@ -1409,7 +1494,7 @@ async def purchases_create(
         )
 
     try:
-        _assert_purchase_term_pm(db, user, pm_id)
+        _assert_purchase_term_pm(db, user, pm_id, request)
     except PaymentsError as e:
         return RedirectResponse(
             "/admin/purchases/new?error=" + quote(str(e)),
@@ -1420,7 +1505,7 @@ async def purchases_create(
 
     invoice_image_filename: str | None = None
     inv_upload = form.get("invoice_image")
-    if isinstance(inv_upload, UploadFile) and inv_upload.filename:
+    if is_uploaded_file(inv_upload):
         try:
             invoice_image_filename = save_purchase_invoice_image(
                 inv_upload, _PAYMENTS_WEB_STATIC
@@ -1433,7 +1518,7 @@ async def purchases_create(
 
     payment_proof_image_filename: str | None = None
     proof_upload = form.get("payment_proof_image")
-    if isinstance(proof_upload, UploadFile) and proof_upload.filename:
+    if is_uploaded_file(proof_upload):
         if pm.kind != PaymentMethodKind.BANK:
             if invoice_image_filename:
                 _unlink_static_relative(_PAYMENTS_WEB_STATIC, invoice_image_filename)
@@ -1725,7 +1810,7 @@ async def purchases_record_payment(
         )
     proof_filename: str | None = None
     proof_upload = form.get("payment_proof_image")
-    if isinstance(proof_upload, UploadFile) and proof_upload.filename:
+    if is_uploaded_file(proof_upload):
         try:
             proof_filename = save_purchase_bank_payment_receipt(
                 proof_upload, _PAYMENTS_WEB_STATIC
@@ -1958,7 +2043,7 @@ async def expenses_add(
 
     invoice_image_filename: str | None = None
     inv_upload = form.get("invoice_image")
-    if isinstance(inv_upload, UploadFile) and inv_upload.filename:
+    if is_uploaded_file(inv_upload):
         try:
             invoice_image_filename = save_purchase_invoice_image(
                 inv_upload, _PAYMENTS_WEB_STATIC
@@ -2315,7 +2400,7 @@ async def assets_create(
 
     invoice_image_filename: str | None = None
     inv_upload = form.get("invoice_image")
-    if isinstance(inv_upload, UploadFile) and inv_upload.filename:
+    if is_uploaded_file(inv_upload):
         try:
             invoice_image_filename = save_purchase_invoice_image(
                 inv_upload, _PAYMENTS_WEB_STATIC
@@ -2609,7 +2694,7 @@ async def consumables_create(
 
     invoice_image_filename: str | None = None
     inv_upload = form.get("invoice_image")
-    if isinstance(inv_upload, UploadFile) and inv_upload.filename:
+    if is_uploaded_file(inv_upload):
         try:
             invoice_image_filename = save_purchase_invoice_image(
                 inv_upload, _PAYMENTS_WEB_STATIC

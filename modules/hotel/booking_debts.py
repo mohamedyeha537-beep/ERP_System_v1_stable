@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, noload
 
 from modules.hotel.booking_models import (
     HotelBooking,
@@ -24,7 +24,18 @@ def debt_remaining(debt: HotelBookingDebt) -> Decimal:
 def list_open_debts(db: Session, *, booking_id: int | None = None) -> list[HotelBookingDebt]:
     stmt = (
         select(HotelBookingDebt)
-        .options(joinedload(HotelBookingDebt.booking))
+        .options(
+            joinedload(HotelBookingDebt.booking).options(
+                noload(HotelBooking.room),
+                noload(HotelBooking.room_type),
+                noload(HotelBooking.guests),
+                noload(HotelBooking.services),
+                noload(HotelBooking.payments),
+                noload(HotelBooking.debts),
+                noload(HotelBooking.room_assignments),
+            ),
+            noload(HotelBookingDebt.collection_payment),
+        )
         .where(HotelBookingDebt.status == HotelBookingDebtStatus.OPEN)
     )
     if booking_id is not None:
@@ -756,23 +767,27 @@ def bookings_list_pay_summaries(
         if val > Decimal("0.0005"):
             recorded_debt[int(bid)] = val
 
+    # مستحقات الشقة المفتوحة (نزيل + شركة) — بدون بناء فوليو لكل حجز
     open_charges: dict[int, Decimal] = {}
     try:
-        from modules.hotel.folio import room_charge_guest_liability
+        from modules.catalog.models import Product
+        from modules.hotel.breakfast_settle import sale_is_hotel_breakfast
         from modules.refunds.service import sale_outstanding_totals
-        from modules.sales.models import Sale
+        from modules.sales.models import Sale, SaleLine
+        from sqlalchemy.orm import noload as _noload
+        from sqlalchemy.orm import selectinload as _selectinload
 
         charge_rows = list(
             db.execute(
-                select(
-                    RoomCharge.booking_id,
-                    RoomCharge.sale_id,
-                    RoomCharge.folio_side,
-                    RoomCharge.guest_amount,
-                    RoomCharge.company_amount,
-                    Sale.total,
-                )
+                select(RoomCharge, Sale)
                 .join(Sale, Sale.id == RoomCharge.sale_id)
+                .options(
+                    _noload(RoomCharge.room),
+                    _noload(RoomCharge.sale),
+                    _selectinload(Sale.lines)
+                    .selectinload(SaleLine.product)
+                    .selectinload(Product.category),
+                )
                 .where(
                     RoomCharge.booking_id.in_(id_list),
                     RoomCharge.is_settled.is_(False),
@@ -780,29 +795,78 @@ def bookings_list_pay_summaries(
             ).all()
         )
         outstanding = sale_outstanding_totals(
-            db, [int(row.sale_id) for row in charge_rows if row.sale_id]
+            db, [int(sale.id) for _rc, sale in charge_rows]
         )
-        for row in charge_rows:
-            if row.booking_id is None or row.sale_id is None:
+        for rc, sale in charge_rows:
+            if rc.booking_id is None:
                 continue
-            guest_due = room_charge_guest_liability(
-                row,
-                outstanding.get(int(row.sale_id), Decimal("0")),
-                sale_total=row.total,
-            )
-            if guest_due <= 0:
+            fs = (getattr(rc, "folio_side", None) or "").strip().upper()
+            if fs == "HOTEL":
                 continue
-            bid = int(row.booking_id)
+            if sale_is_hotel_breakfast(db, sale):
+                continue
+            due = outstanding.get(int(sale.id), Decimal("0"))
+            if due <= Decimal("0.0005"):
+                continue
+            bid = int(rc.booking_id)
             open_charges[bid] = (
-                open_charges.get(bid, Decimal("0")) + guest_due
+                open_charges.get(bid, Decimal("0")) + due
             ).quantize(Decimal("0.001"))
     except Exception:  # noqa: BLE001
         # لا تُسقط لوحة الشقق/قائمة الحجوزات بسبب تجميع اختياري
         open_charges = {}
 
+    # خدمات الحجز (غير تكلفة فندق فقط)
+    open_services: dict[int, Decimal] = {}
+    try:
+        from modules.hotel.booking_models import HotelBookingService
+        from modules.hotel.folio import _is_hotel_cost_only_service
+        from sqlalchemy.orm import undefer
+
+        svc_rows = list(
+            db.scalars(
+                select(HotelBookingService)
+                .where(HotelBookingService.booking_id.in_(id_list))
+                .options(
+                    undefer(HotelBookingService.charged_to_guest),
+                    undefer(HotelBookingService.folio_side),
+                    undefer(HotelBookingService.company_amount),
+                    undefer(HotelBookingService.guest_amount),
+                )
+            ).all()
+        )
+        for svc in svc_rows:
+            if _is_hotel_cost_only_service(svc):
+                continue
+            amt = Decimal(str(getattr(svc, "line_total", 0) or 0)).quantize(
+                Decimal("0.001")
+            )
+            if amt <= Decimal("0.0005"):
+                continue
+            bid = int(svc.booking_id)
+            open_services[bid] = (
+                open_services.get(bid, Decimal("0")) + amt
+            ).quantize(Decimal("0.001"))
+    except Exception:  # noqa: BLE001
+        open_services = {}
+
+    from sqlalchemy.orm import noload
+
     bookings = {
         int(b.id): b
-        for b in db.scalars(select(HotelBooking).where(HotelBooking.id.in_(id_list))).all()
+        for b in db.scalars(
+            select(HotelBooking)
+            .options(
+                noload(HotelBooking.room),
+                noload(HotelBooking.room_type),
+                noload(HotelBooking.guests),
+                noload(HotelBooking.services),
+                noload(HotelBooking.payments),
+                noload(HotelBooking.debts),
+                noload(HotelBooking.room_assignments),
+            )
+            .where(HotelBooking.id.in_(id_list))
+        ).all()
     }
 
     wallet_cids: set[int] = set()
@@ -835,15 +899,29 @@ def bookings_list_pay_summaries(
         if getattr(booking, "record_kind", None) == RecordKind.QUOTATION:
             continue
 
-        from modules.hotel.folio import build_guest_account
-
-        guest = build_guest_account(db, bid)
-        paid = Decimal(str(guest.total_paid or 0)).quantize(Decimal("0.001"))
-        total = Decimal(str(guest.total_charges or 0)).quantize(Decimal("0.001"))
-        due = Decimal(str(guest.amount_due or 0)).quantize(Decimal("0.001"))
-        credit = Decimal(str(guest.amount_credit or 0)).quantize(Decimal("0.001"))
-        if due > Decimal("0.0005"):
-            credit = Decimal("0")
+        # ملخص سريع يعادل رصيد الفوليو دون build_folio لكل صف
+        acc = (
+            Decimal(str(booking.accommodation_total or 0))
+            - Decimal(str(booking.discount_amount or 0))
+        ).quantize(Decimal("0.001"))
+        if acc < 0:
+            acc = Decimal("0")
+        pos_due = open_charges.get(bid, Decimal("0"))
+        svc_due = open_services.get(bid, Decimal("0"))
+        # دين مسجّل بعد المغادرة إن وُجد
+        debt_due = recorded_debt.get(bid, Decimal("0"))
+        paid = Decimal(str(booking.paid_amount or 0)).quantize(Decimal("0.001"))
+        total = (acc + pos_due + svc_due).quantize(Decimal("0.001"))
+        balance = (total - paid).quantize(Decimal("0.001"))
+        due = max(Decimal("0"), balance).quantize(Decimal("0.001"))
+        # إن وُجد دين مفتوح أكبر (بعد checkout) اعتمده للمستحق
+        if debt_due > due:
+            due = debt_due
+        credit = (
+            Decimal("0")
+            if due > Decimal("0.0005")
+            else max(Decimal("0"), -balance).quantize(Decimal("0.001"))
+        )
 
         wallet_left = Decimal("0")
         wallet_owner_id: int | None = None

@@ -113,6 +113,12 @@ _RULES: list[tuple[re.Pattern[str], str, str, tuple[TrailItem, ...]]] = [
     (re.compile(r"^/admin/purchases/\d+$"), "/admin/purchases", "المشتريات", ()),
     (re.compile(r"^/admin/purchases/new$"), "/admin/purchases", "المشتريات", ()),
     (re.compile(r"^/admin/purchases$"), "/", "الرئيسية", (TrailItem("/admin/purchases", "المشتريات"),)),
+    (
+        re.compile(r"^/admin/suppliers$"),
+        "/admin/purchases",
+        "المشتريات",
+        (TrailItem("/admin/suppliers", "الموردون"),),
+    ),
     (re.compile(r"^/admin/expenses$"), "/", "الرئيسية", (TrailItem("/admin/expenses", "المصروفات"),)),
     (re.compile(r"^/admin/assets/\d+$"), "/admin/assets", "الأصول", ()),
     (re.compile(r"^/admin/assets$"), "/", "الرئيسية", (TrailItem("/admin/assets", "الأصول"),)),

@@ -110,9 +110,9 @@ def create_purchase_order(
         prod = products.get(int(ln.product_id))
         if prod is None:
             raise PurchaseOrderError("صنف غير موجود.")
-        if prod.kind == ProductKind.FINAL_SELLABLE and not prod.direct_purchase_enabled:
+        if prod.kind == ProductKind.FINAL_SELLABLE:
             raise PurchaseOrderError(
-                f"الصنف «{prod.name_ar}» غير مفعّل للشراء المباشر."
+                f"الصنف «{prod.name_ar}» منتج نهائي — أوامر الشراء للمكوّنات المخزنية فقط."
             )
         db.add(
             PurchaseOrderLine(

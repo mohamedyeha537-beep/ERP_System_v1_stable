@@ -32,6 +32,7 @@ MOVEMENT_LABELS: dict[StockMovementType, str] = {
     StockMovementType.ONLINE_SYNC: "مزامنة أونلاين",
     StockMovementType.WASTE: "هدر / هالك",
     StockMovementType.SHORTAGE: "عجز مخزني (جرد)",
+    StockMovementType.CONSUMPTION: "استهلاك فندق",
 }
 
 

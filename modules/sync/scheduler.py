@@ -14,9 +14,10 @@ log = logging.getLogger("sync.scheduler")
 _scheduler_thread: threading.Thread | None = None
 _stop_event = threading.Event()
 
-# عند انقطاع الإنترنت أو وجود أحداث معلّقة نعيد المحاولة بسرعة.
-# في الهدوء لا ننتظر أكثر من ثانيتين حتى يصل تعديل السعر أو إقفال الجلسة.
-_OFFLINE_RETRY_SECONDS = 2
+# أحداث معلّقة مع اتصال حي: إعادة سريعة.
+# انقطاع الإنترنت: انتظار أطول من مهلة HTTP حتى لا نستنزف مجمع DB.
+_PENDING_RETRY_SECONDS = 2
+_OFFLINE_BACKOFF_SECONDS = 20
 _IDLE_MAX_SECONDS = 2
 _wake_event = threading.Event()
 
@@ -45,6 +46,8 @@ def _sync_loop():
             continue
 
         need_fast_retry = False
+        network_failed = False
+        status: dict = {"online": True}
         try:
             with with_db() as db:
                 status = get_sync_status(db)
@@ -56,12 +59,14 @@ def _sync_loop():
                         boot_count, err_boot = client.pull_bootstrap(db)
                         if err_boot:
                             need_fast_retry = True
+                            network_failed = True
                             log.warning("desktop bootstrap failed: %s", err_boot)
                         elif boot_count:
                             log.info("desktop bootstrap rows: %s", boot_count)
                     pulled, err_pull = client.pull_remote(db)
                     if err_pull:
                         need_fast_retry = True
+                        network_failed = True
                         log.warning("scheduled pull failed: %s", err_pull)
                     elif pulled:
                         log.info("scheduled pull ok: %s events", pulled)
@@ -69,15 +74,22 @@ def _sync_loop():
                 pushed, err_push = client.push_pending(db)
                 if err_push:
                     need_fast_retry = True
+                    network_failed = True
                     log.warning("scheduled push failed: %s", err_push)
                 elif pushed:
                     log.info("scheduled push ok: %s events", pushed)
         except Exception as exc:
             need_fast_retry = True
+            network_failed = True
             log.warning("scheduled sync cycle failed: %s", exc)
 
         idle = min(max(settings.sync_interval_seconds, 10), _IDLE_MAX_SECONDS)
-        delay = _OFFLINE_RETRY_SECONDS if need_fast_retry else idle
+        if network_failed or (need_fast_retry and not status.get("online", True)):
+            delay = _OFFLINE_BACKOFF_SECONDS
+        elif need_fast_retry:
+            delay = _PENDING_RETRY_SECONDS
+        else:
+            delay = idle
         _wait(delay)
 
 

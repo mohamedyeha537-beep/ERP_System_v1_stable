@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.deps import DBSession, require_any_permission, require_permission
-from app.datetime_local import format_local_dt, now_local
+from app.datetime_local import format_local_dt, now_local, parse_store_local_dt
 from app.jinja_env import templates
 from modules.authz.capability import can_pay_payroll
 from modules.authz.models import User
@@ -70,18 +70,7 @@ def _parse_int(raw: str | None, default: int = 0) -> int:
 
 
 def _parse_dt_local(raw: str | None) -> datetime | None:
-    if not raw:
-        return None
-    s = raw.strip()
-    if not s:
-        return None
-    try:
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
-    except ValueError:
-        return None
+    return parse_store_local_dt(raw)
 
 
 # =====================================================================
@@ -191,6 +180,13 @@ def _employee_form_ctx(
             ).list_employee_day_schedules(db, emp.id)
             if emp
             else {}
+        ),
+        "emp_holidays": (
+            __import__(
+                "modules.hr.attendance_policy", fromlist=["list_employee_holidays"]
+            ).list_employee_holidays(db, emp.id)
+            if emp
+            else []
         ),
         "today": now_local().strftime("%Y-%m-%d"),
         "error": error,
@@ -396,6 +392,11 @@ async def employee_save(
             )
             user_id = new_user.id
             dom_raw = "hotel"
+        grace_raw = (form.get("late_grace_minutes") or "").strip()
+        # "" يمسح التخصيص ويعود لسماح الوردية
+        late_grace: int | str | None = int(grace_raw) if grace_raw.isdigit() else ""
+        ot_thr_raw = (form.get("overtime_threshold_minutes") or "").strip()
+        ot_thr = int(ot_thr_raw) if ot_thr_raw.isdigit() else 0
         emp = hr.upsert_employee(
             db,
             emp_id=emp_id,
@@ -424,6 +425,14 @@ async def employee_save(
             department_id=department_id,
             zk_emp_code=(form.get("zk_emp_code") or "").strip() or None,
             business_domain=dom_raw or None,
+            late_deduction_per_hour=_parse_decimal(
+                form.get("late_deduction_per_hour"), default="0"
+            ),
+            overtime_bonus_per_hour=_parse_decimal(
+                form.get("overtime_bonus_per_hour"), default="0"
+            ),
+            late_grace_minutes=late_grace,
+            overtime_threshold_minutes=ot_thr,
         )
         from modules.hr.schedule import parse_day_schedules_from_form, save_employee_day_schedules
 
@@ -432,6 +441,27 @@ async def employee_save(
             emp.id,
             parse_day_schedules_from_form(form, "emp_day"),
         )
+        from datetime import date as date_cls
+
+        from modules.hr.attendance_policy import (
+            expand_holiday_date_text,
+            replace_employee_holidays,
+        )
+
+        holiday_dates = expand_holiday_date_text(form.get("holiday_dates") or "")
+        # نطاق سريع من حقول اختيارية
+        hf = (form.get("holiday_from") or "").strip()
+        ht = (form.get("holiday_to") or "").strip()
+        if hf:
+            try:
+                d0 = date_cls.fromisoformat(hf[:10])
+                d1 = date_cls.fromisoformat((ht or hf)[:10])
+                holiday_dates.extend(
+                    expand_holiday_date_text(f"{d0.isoformat()}..{d1.isoformat()}")
+                )
+            except ValueError:
+                pass
+        replace_employee_holidays(db, emp.id, holiday_dates)
         try:
             pos_pin = (form.get("pos_pin") or "").strip()
             if form.get("clear_pos_pin") == "on":
@@ -550,11 +580,14 @@ def attendance_page(
     att_start_date, att_end_date = parse_report_dates(
         att_from, att_to, today=now_local().date()
     )
-    # سجلات اليوم لكل الموظفين
-    now = datetime.now(timezone.utc)
-    today_s = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    # سجلات اليوم حسب تقويم المتجر (طرابلس)، لا منتصف ليل UTC
+    today_s = local_day_start_utc(now_local().date())
     today_recs = hr.list_attendance(
-        db, employee_id=report_employee_id, start=today_s, limit=200
+        db,
+        employee_id=report_employee_id,
+        start=today_s,
+        end=local_day_start_utc(now_local().date() + timedelta(days=1)),
+        limit=200,
     )
     # التقرير: موظف واحد أو الكل، والفترة الافتراضية 180 يوماً حتى تظهر البصمات الأقدم من شهر.
     show_report = bool(
@@ -619,6 +652,10 @@ def attendance_page(
             "month_hours": Decimal("0"),
         }
         ot_summary_all = ot_summary
+    from modules.hr.overtime_approval import OT_SUPERVISOR_PHONE_KEY
+    from modules.settings.service import get_setting
+
+    ot_supervisor_phone = (get_setting(db, OT_SUPERVISOR_PHONE_KEY, "") or "").strip()
     return templates.TemplateResponse(
         "admin_attendance.html",
         {
@@ -638,6 +675,7 @@ def attendance_page(
             "zk_status": zk_status,
             "ot_summary": ot_summary,
             "ot_summary_all": ot_summary_all,
+            "ot_supervisor_phone": ot_supervisor_phone,
             "error": error,
             "saved": bool(saved),
             "adjusted_hours": request.query_params.get("adjusted_hours"),
@@ -786,6 +824,53 @@ def attendance_zk_push_employees(
         f"/admin/attendance?zk_synced={quote(msg)}",
         status_code=302,
     )
+
+
+@attendance_router.post("/zk-push-schedules", response_class=HTMLResponse)
+def attendance_zk_push_schedules(
+    db: DBSession,
+    _: User = Depends(_manage_perm),
+):
+    from modules.hr.zkbio_schedule_sync import push_schedules_to_zkbio
+
+    try:
+        result = push_schedules_to_zkbio(db)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/attendance?error={quote(str(exc)[:180])}",
+            status_code=302,
+        )
+    if not result.ok:
+        return RedirectResponse(
+            f"/admin/attendance?error={quote(result.message[:180])}",
+            status_code=302,
+        )
+    return RedirectResponse(
+        f"/admin/attendance?zk_synced={quote(result.message)}",
+        status_code=302,
+    )
+
+
+@attendance_router.post("/ot-supervisor-phone", response_class=HTMLResponse)
+def attendance_ot_supervisor_phone(
+    db: DBSession,
+    _: User = Depends(_manage_perm),
+    phone: str = Form(""),
+):
+    from modules.hr.overtime_approval import save_ot_supervisor_phone
+
+    try:
+        save_ot_supervisor_phone(db, phone)
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        return RedirectResponse(
+            f"/admin/attendance?error={quote(str(exc))}",
+            status_code=302,
+        )
+    return RedirectResponse("/admin/attendance?saved=1", status_code=302)
 
 
 @attendance_router.post("/zk-settings", response_class=HTMLResponse)

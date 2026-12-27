@@ -33,3 +33,6 @@ def ensure_default_rate_plans(db: Session) -> None:
                 )
             )
     db.flush()
+    from modules.hotel.pricing import invalidate_hotel_pricing_cache
+
+    invalidate_hotel_pricing_cache(db)

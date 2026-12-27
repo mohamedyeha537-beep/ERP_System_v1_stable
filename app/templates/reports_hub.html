@@ -195,6 +195,12 @@
       <div class="value" style="font-size: 1.05rem">تقرير المبيعات</div>
       <div class="muted" style="font-size: 0.85rem">حسب الفترة، حسب طرق الدفع، الأكثر مبيعاً</div>
     </a>
+    {% if request is defined and pos_reports_show_pos_sections(request) %}
+    <a class="stat-card" href="/reports/staff-consumption?period={{ period }}{% if period == 'custom' %}&start={{ start_str }}&end={{ end_str }}{% endif %}" style="text-decoration: none; color: inherit; border-color:#c4b5fd;background:linear-gradient(180deg,#f5f3ff 0%,#fff 55%)">
+      <div class="value" style="font-size: 1.05rem">استهلاك الموظفين</div>
+      <div class="muted" style="font-size: 0.85rem">تكلفة وجبة وقهوة الموظفين حسب اليوم أو الأسبوع أو الشهر أو فترة محددة</div>
+    </a>
+    {% endif %}
     {% if request is defined and pos_reports_show_hotel_sections(request) %}
     <a class="stat-card" href="/reports/hotel-shifts" style="text-decoration: none; color: inherit; border-color:#a5b4fc;background:linear-gradient(180deg,#e0e7ff 0%,#fff 55%)">
       <div class="value" style="font-size: 1.05rem">جلسات الفندق</div>

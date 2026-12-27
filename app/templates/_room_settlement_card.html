@@ -1,0 +1,11 @@
+<div class="kpi kpi-ar">
+  {% set can_view_settlement = _p and _p('hotel:settle') %}
+  {% if can_view_settlement %}<a class="kpi-link" href="/hotel/settle">{% else %}<div class="kpi-link">{% endif %}
+    <div class="kpi-label">تسوية وجبات الغرف</div>
+    <div class="kpi-value">{{ '%.3f' % settlement_balance }} <span style="font-size:0.65em;color:var(--muted)">د.ل</span></div>
+    <div class="kpi-sub">وجبات النزلاء وإفطار الفندق — فواتير بانتظار التسوية</div>
+  {% if can_view_settlement %}</a>{% else %}</div>{% endif %}
+  {% if book_card and _p and (_p('gl:manage') or _p('payments:manage') or _p('reports:view')) %}
+  <a class="kpi-sub" style="display:block;margin-top:1.2rem;text-decoration:underline" href="/admin/gl/accounts/{{ book_card.account_id }}">كشف الحساب {{ book_card.code }} — الرصيد الدفتري لكل الأنشطة: {{ '%.3f' % book_card.gl_book_balance }} د.ل</a>
+  {% endif %}
+</div>

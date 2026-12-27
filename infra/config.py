@@ -155,6 +155,19 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("DESKTOP_BOOTSTRAP", "desktop_bootstrap"),
     )
+    # مسار مجلد mysql\bin أو المسار الكامل لأدوات النسخ (يُقرأ من .env)
+    mysql_bin: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MYSQL_BIN", "MYSQL_BIN_DIR", "mysql_bin"),
+    )
+    mysqldump_path: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MYSQLDUMP_PATH", "mysqldump_path"),
+    )
+    mysql_path: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MYSQL_PATH", "mysql_path"),
+    )
 
     @field_validator("database_url")
     @classmethod

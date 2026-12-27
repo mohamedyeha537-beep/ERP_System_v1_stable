@@ -1,0 +1,321 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }}{% endblock %}
+{% block head_extra %}
+<style>
+  .hp-line {
+    display: grid;
+    grid-template-columns: minmax(14rem, 2.2fr) minmax(6rem, 0.7fr) minmax(7rem, 0.8fr) minmax(6rem, 0.7fr) 2.4rem;
+    gap: 0.55rem;
+    align-items: end;
+    padding: 0.5rem 0;
+    border-bottom: 1px dashed var(--border);
+  }
+  .hp-line .hp-total {
+    background: #f8fafc;
+    padding: 0.45rem 0.55rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    text-align: right;
+    direction: ltr;
+    font-weight: 600;
+  }
+  .hp-line .icon-btn {
+    background: transparent;
+    color: var(--danger);
+    border: 1px solid var(--danger);
+    padding: 0.4rem;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .hp-grand {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 0.85rem;
+    padding-top: 0.85rem;
+    border-top: 2px solid var(--border);
+    font-size: 1.2rem;
+    font-weight: 700;
+  }
+</style>
+{% endblock %}
+{% block body %}
+<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap">
+  <div>
+    <h1 style="margin:0">{{ page_title }}</h1>
+    <p class="muted" style="margin:0.35rem 0 0">
+      البنود تُضاف إلى <strong>{{ hotel_warehouse.name_ar }}</strong>.
+      {% if purchase %}تعديل الكمية أو حذف بند يحدّث رصيد المخزن فوراً.{% endif %}
+    </p>
+  </div>
+  <div class="row" style="gap:0.5rem">
+    {% if purchase %}
+    <a class="btn" href="/admin/hotel/purchases/{{ purchase.id }}">عرض الفاتورة</a>
+    {% endif %}
+    <a class="btn" href="/admin/hotel/purchases">القائمة</a>
+    <a class="btn" href="/admin/hotel/supplies">مخزن الفندق</a>
+  </div>
+</div>
+
+{% if error %}<div class="alert" style="margin-top:0.75rem">{{ error }}</div>{% endif %}
+
+{% if not products %}
+<div class="alert" style="margin-top:0.75rem">
+  لا توجد مستلزمات في مخزن الفندق. أضف صنفاً من <a href="/admin/hotel/supplies">مخزن الفندق</a> ثم سجّل الفاتورة.
+</div>
+{% endif %}
+{% if not methods %}
+<div class="alert" style="margin-top:0.75rem">لا توجد محافظ دفع مفعّلة لفواتير الشراء.</div>
+{% endif %}
+
+<form method="post" action="{{ form_action }}" id="hotel-purchase-form" enctype="multipart/form-data" style="margin-top:1rem">
+  {% include "_csrf_field.html" %}
+  <div class="card">
+    <h2 style="margin-top:0">بيانات الفاتورة</h2>
+    <div class="row" style="gap:0.6rem;flex-wrap:wrap;align-items:flex-end">
+      <div>
+        <label>طريقة السداد</label>
+        <select name="payment_method_id" id="payment_method_id" required>
+          {% for m in methods if pos_is_purchase_pay_wallet(m) or pos_is_supplier_credit_wallet(m) %}
+          <option value="{{ m.id }}" data-kind="{{ m.kind.value }}" data-credit="{% if pos_is_supplier_credit_wallet(m) %}1{% else %}0{% endif %}"
+            {% if purchase and m.id == purchase.payment_method_id %}selected{% endif %}>{% if pos_is_supplier_credit_wallet(m) %}غير مدفوع{% else %}{{ pos_wallet_option_label(m) }}{% endif %}</option>
+          {% endfor %}
+        </select>
+        <p class="muted" style="margin:0.3rem 0 0;font-size:0.8rem">اختر «غير مدفوع» لتسجيل الفاتورة ديناً على المورّد.</p>
+      </div>
+      <div>
+        <label>المخزن</label>
+        <input class="input" value="{{ hotel_warehouse.name_ar }}" readonly />
+      </div>
+      <div>
+        <label>المورّد</label>
+        <input class="input" name="supplier" value="{{ (purchase.supplier or '') if purchase else '' }}" placeholder="اسم المورّد" />
+      </div>
+      <div>
+        <label>هاتف المورّد</label>
+        <input class="input" name="supplier_phone" type="tel" dir="ltr" maxlength="40"
+               value="{{ (purchase.supplier_phone or '') if purchase else '' }}" placeholder="09xxxxxxxx" />
+      </div>
+      <div>
+        <label>تاريخ الفاتورة</label>
+        <input class="input" name="purchase_date" type="datetime-local"
+               value="{% if purchase %}{{ pos_format_dt(purchase.created_at, '%Y-%m-%dT%H:%M') }}{% else %}{{ today }}{% endif %}" />
+      </div>
+      <div style="flex:1;min-width:14rem">
+        <label>ملاحظة</label>
+        <input class="input" name="note" value="{{ (purchase.note or '') if purchase else '' }}" placeholder="تفاصيل إضافية" />
+      </div>
+    </div>
+    {% if not purchase %}
+    <div id="pay-now-block" style="display:none;margin-top:0.75rem">
+      <label>دفع جزئي الآن (اختياري)</label>
+      <div class="row" style="gap:0.4rem;flex-wrap:wrap">
+        <select name="pay_now_method_id">
+          <option value="">— لا دفع الآن —</option>
+          {% for m in methods if pos_is_purchase_pay_wallet(m) %}
+          <option value="{{ m.id }}">{{ pos_wallet_option_label(m) }}</option>
+          {% endfor %}
+        </select>
+        <input name="pay_now_amount" type="number" step="0.001" min="0" placeholder="المبلغ" style="max-width:8rem" />
+      </div>
+    </div>
+    {% endif %}
+    <div class="row" style="gap:0.6rem;flex-wrap:wrap;margin-top:0.85rem">
+      <div>
+        <label>رقم فاتورة المورّد</label>
+        <input class="input" name="supplier_invoice_ref" value="{{ (purchase.supplier_invoice_ref or '') if purchase else '' }}" />
+      </div>
+      <div>
+        <label>صورة الفاتورة</label>
+        <input name="invoice_image" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" />
+        {% if purchase and purchase.invoice_image_filename %}
+        <label style="display:flex;gap:0.35rem;align-items:center;margin-top:0.35rem;font-size:0.85rem">
+          <input type="checkbox" name="remove_invoice_image" value="on" /> حذف الصورة الحالية
+        </label>
+        {% endif %}
+      </div>
+      {% if not purchase %}
+      <div id="payment-proof-block" style="display:none">
+        <label>إيصال إثبات الدفع (مصرف)</label>
+        <input name="payment_proof_image" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" />
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <h2 style="margin:0">بنود المستلزمات</h2>
+      <button type="button" class="btn" id="add-hotel-purchase-line">إضافة بند</button>
+    </div>
+    <div id="hotel-purchase-lines" style="margin-top:0.6rem">
+      {% if lines %}
+        {% for ln in lines %}
+        <div class="hp-line" data-line>
+          <div>
+            <label class="muted" style="font-size:0.8rem">المستلزم</label>
+            <select name="product_id" required>
+              <option value="">— اختر صنفاً —</option>
+              {% for p in products %}
+              <option value="{{ p.id }}" {% if ln.product_id == p.id %}selected{% endif %}>{{ p.name_ar }}{% if p.unit %} ({{ p.unit }}){% endif %}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div>
+            <label class="muted" style="font-size:0.8rem">الكمية</label>
+            <input name="quantity" type="number" step="0.0001" min="0.0001" required value="{{ ln.quantity }}" data-qty />
+          </div>
+          <div>
+            <label class="muted" style="font-size:0.8rem">سعر الوحدة</label>
+            <input name="unit_cost" type="number" step="0.001" min="0" required value="{{ ln.unit_cost }}" data-cost />
+          </div>
+          <div>
+            <label class="muted" style="font-size:0.8rem">الإجمالي</label>
+            <div class="hp-total" data-line-total>0</div>
+          </div>
+          <button type="button" class="icon-btn" data-remove-line title="حذف البند">×</button>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="hp-line" data-line>
+          <div>
+            <label class="muted" style="font-size:0.8rem">المستلزم</label>
+            <select name="product_id" required>
+              <option value="">— اختر صنفاً —</option>
+              {% for p in products %}
+              <option value="{{ p.id }}">{{ p.name_ar }}{% if p.unit %} ({{ p.unit }}){% endif %}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div>
+            <label class="muted" style="font-size:0.8rem">الكمية</label>
+            <input name="quantity" type="number" step="0.0001" min="0.0001" required value="1" data-qty />
+          </div>
+          <div>
+            <label class="muted" style="font-size:0.8rem">سعر الوحدة</label>
+            <input name="unit_cost" type="number" step="0.001" min="0" required value="0" data-cost />
+          </div>
+          <div>
+            <label class="muted" style="font-size:0.8rem">الإجمالي</label>
+            <div class="hp-total" data-line-total>0</div>
+          </div>
+          <button type="button" class="icon-btn" data-remove-line title="حذف البند">×</button>
+        </div>
+      {% endif %}
+    </div>
+    <div class="hp-grand"><span>إجمالي الفاتورة</span><span id="hotel-purchase-grand">0.000 د.ل</span></div>
+    <button class="btn btn-primary" type="submit" style="margin-top:0.85rem">
+      {% if purchase %}حفظ التعديل وتحديث المخزون{% else %}حفظ الفاتورة وإدخال المخزون{% endif %}
+    </button>
+  </div>
+</form>
+
+{% if purchase %}
+<form method="post" action="/admin/hotel/purchases/{{ purchase.id }}/delete" id="hotel-purchase-delete-form" class="hotel-purchase-delete-form" style="margin-top:1rem">
+  {% include "_csrf_field.html" %}
+  <p class="muted" style="font-size:0.85rem">حذف الفاتورة يعكس كمياتها من مخزن الفندق. إذا صُرف جزء من الكمية يُرفض الحذف حتى يتوفر الرصيد.</p>
+  <button class="btn btn-danger" type="submit">حذف الفاتورة</button>
+</form>
+{% endif %}
+
+<template id="hotel-purchase-line-tpl">
+  <div class="hp-line" data-line>
+    <div>
+      <label class="muted" style="font-size:0.8rem">المستلزم</label>
+      <select name="product_id" required>
+        <option value="">— اختر صنفاً —</option>
+        {% for p in products %}
+        <option value="{{ p.id }}">{{ p.name_ar }}{% if p.unit %} ({{ p.unit }}){% endif %}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="muted" style="font-size:0.8rem">الكمية</label>
+      <input name="quantity" type="number" step="0.0001" min="0.0001" required value="1" data-qty />
+    </div>
+    <div>
+      <label class="muted" style="font-size:0.8rem">سعر الوحدة</label>
+      <input name="unit_cost" type="number" step="0.001" min="0" required value="0" data-cost />
+    </div>
+    <div>
+      <label class="muted" style="font-size:0.8rem">الإجمالي</label>
+      <div class="hp-total" data-line-total>0</div>
+    </div>
+    <button type="button" class="icon-btn" data-remove-line title="حذف البند">×</button>
+  </div>
+</template>
+<script>
+(function () {
+  var wrap = document.getElementById("hotel-purchase-lines");
+  var tpl = document.getElementById("hotel-purchase-line-tpl");
+  var addBtn = document.getElementById("add-hotel-purchase-line");
+  var grand = document.getElementById("hotel-purchase-grand");
+  function recalc() {
+    var total = 0;
+    wrap.querySelectorAll("[data-line]").forEach(function (line) {
+      var qty = parseFloat((line.querySelector("[data-qty]") || {}).value || "0") || 0;
+      var cost = parseFloat((line.querySelector("[data-cost]") || {}).value || "0") || 0;
+      var lineTotal = qty * cost;
+      total += lineTotal;
+      var cell = line.querySelector("[data-line-total]");
+      if (cell) cell.textContent = lineTotal.toFixed(3);
+    });
+    if (grand) grand.textContent = total.toFixed(3) + " د.ل";
+  }
+  function bind(line) {
+    line.querySelectorAll("input").forEach(function (inp) {
+      inp.addEventListener("input", recalc);
+    });
+    var rm = line.querySelector("[data-remove-line]");
+    if (rm) {
+      rm.addEventListener("click", function () {
+        if (wrap.querySelectorAll("[data-line]").length > 1) {
+          line.remove();
+          recalc();
+          return;
+        }
+        var deleteForm = document.getElementById("hotel-purchase-delete-form");
+        if (deleteForm) {
+          if (confirm("هذا آخر بند في الفاتورة. حذف البند يحذف الفاتورة بالكامل ويعكس الكمية من مخزن الفندق؟")) {
+            deleteForm.submit();
+          }
+          return;
+        }
+        alert("أبقِ بنداً واحداً على الأقل في فاتورة الشراء.");
+      });
+    }
+  }
+  wrap.querySelectorAll("[data-line]").forEach(bind);
+  var invoiceDeleteForm = document.getElementById("hotel-purchase-delete-form");
+  if (invoiceDeleteForm) {
+    invoiceDeleteForm.addEventListener("submit", function (e) {
+      if (!confirm("حذف الفاتورة وخصم كل بنودها من مخزن الفندق؟")) e.preventDefault();
+    });
+  }
+  if (addBtn && tpl) {
+    addBtn.addEventListener("click", function () {
+      var node = tpl.content.cloneNode(true);
+      wrap.appendChild(node);
+      bind(wrap.lastElementChild);
+      recalc();
+    });
+  }
+  recalc();
+
+  var pmSel = document.getElementById("payment_method_id");
+  var payNow = document.getElementById("pay-now-block");
+  var proof = document.getElementById("payment-proof-block");
+  function syncPay() {
+    if (!pmSel) return;
+    var opt = pmSel.options[pmSel.selectedIndex];
+    var credit = opt && opt.getAttribute("data-credit") === "1";
+    var bank = opt && opt.getAttribute("data-kind") === "BANK";
+    if (payNow) payNow.style.display = credit ? "block" : "none";
+    if (proof) proof.style.display = bank && !credit ? "block" : "none";
+  }
+  if (pmSel) {
+    pmSel.addEventListener("change", syncPay);
+    syncPay();
+  }
+})();
+</script>
+{% endblock %}
