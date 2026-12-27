@@ -57,6 +57,7 @@ class User(Base):
         ForeignKey("warehouses.id", ondelete="SET NULL"), nullable=True, index=True
     )
     kds_scope: Mapped[str] = mapped_column(String(20), default="ALL")
+    kds_stations: Mapped[str] = mapped_column(String(500), default="")
     # نطاق الواجهة: restaurant | hotel | both — يحدّده الأدمن عند إنشاء/تعديل المستخدم
     view_scope: Mapped[str] = mapped_column(String(20), default="both")
     # أجزاء الواجهة المخفية عن المستخدم — JSON array من معرّفات ui_blocks

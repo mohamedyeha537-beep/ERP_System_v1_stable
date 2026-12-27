@@ -78,6 +78,18 @@ def _location(response) -> str:
     return (response.headers.get("location") or "").strip()
 
 
+def test_settings_loads_kds_live_base_url_from_environment(monkeypatch):
+    """ملف البيئة يضبط KDS_LIVE_BASE_URL حتى لو لم يُنسخ إلى os.environ يدوياً."""
+    monkeypatch.setenv("KDS_LIVE_BASE_URL", LIVE_BASE)
+    get_settings.cache_clear()
+    settings = get_settings()
+    assert getattr(settings, "kds_live_base_url", None) == LIVE_BASE
+    from modules.kds.live_redirect import kds_live_base_url
+
+    monkeypatch.delenv("KDS_LIVE_BASE_URL", raising=False)
+    assert kds_live_base_url() == LIVE_BASE
+
+
 def test_kds_stays_local_when_live_base_unset(client):
     """بدون KDS_LIVE_BASE_URL تبقى شاشة المطبخ على المضيف المحلي."""
     _set_live_base(None)

@@ -70,6 +70,7 @@ class TicketView:
     table_label: str | None
     age_minutes: int
     section_label: str
+    destination_label: str = ""
 
 
 @dataclass
@@ -1198,6 +1199,9 @@ def list_tickets(
             continue
         rows = _lines_for_ticket(db, t, sale)
         table_label = sale.table.name_ar if sale.table is not None else None
+        from modules.sales.order_destination import order_destination_label
+
+        destination_label = order_destination_label(sale, db, audience="kitchen")
         out.append(
             TicketView(
                 ticket=t,
@@ -1206,6 +1210,7 @@ def list_tickets(
                 table_label=table_label,
                 age_minutes=_age_minutes(t),
                 section_label=_section_label(t),
+                destination_label=destination_label,
             )
         )
     return out

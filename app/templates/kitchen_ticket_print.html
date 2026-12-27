@@ -48,7 +48,9 @@
       {% endif %}
       <div class="meta">طلب #{{ sale.id }} — {{ pos_format_dt(ticket.created_at, '%H:%M') }}</div>
     </div>
-    {% if sale.table %}
+    {% if order_destination %}
+    <div class="table-line">{{ order_destination }}</div>
+    {% elif sale.table %}
     <div class="table-line">الطاولة: {{ sale.table.name_ar }}</div>
     {% endif %}
     <table>

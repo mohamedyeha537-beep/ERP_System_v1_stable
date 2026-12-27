@@ -32,7 +32,9 @@
       <h1>ورقة تجميع — طلب #{{ sale.id }}</h1>
       <p style="font-size:0.85rem;color:#64748b;margin:0.25rem 0 0">{{ pos_format_dt(sale.created_at, '%Y-%m-%d %H:%M') if sale.created_at else '' }}</p>
     </div>
-    {% if sale.table %}
+    {% if order_destination %}
+    <div class="table-line">{{ order_destination }}</div>
+    {% elif sale.table %}
     <div class="table-line">الطاولة: {{ sale.table.name_ar }}</div>
     {% endif %}
     <p style="text-align:center;font-size:0.8rem;color:#64748b;margin:0.5rem 0 0">للتجميع والتقديم — جميع الأقسام</p>

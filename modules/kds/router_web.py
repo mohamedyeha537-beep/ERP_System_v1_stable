@@ -44,19 +44,31 @@ log = logging.getLogger("kds.web")
 
 
 def _kds_scope(user: User) -> str:
+    from modules.kds.user_stations import user_kds_station_keys
+
+    if user_kds_station_keys(user):
+        return "CUSTOM"
     scope = (getattr(user, "kds_scope", None) or "ALL").strip().upper()
     return scope if scope in ("ALL", "CAFE", "RESTAURANT") else "ALL"
 
 
-def _section_allowed(scope: str, section) -> bool:
-    if scope == "ALL":
+def _section_allowed(scope: str, section, station_keys=None) -> bool:
+    from modules.kds.user_stations import section_in_stations
+
+    if station_keys:
+        return section_in_stations(station_keys, getattr(section, "id", None))
+    if scope in ("ALL", "CUSTOM"):
         return True
     is_drinks = (getattr(section, "code", "") or "").upper() == "DRINKS"
     return is_drinks if scope == "CAFE" else not is_drinks
 
 
-def _department_allowed(scope: str, department) -> bool:
-    if scope == "ALL":
+def _department_allowed(scope: str, department, station_keys=None) -> bool:
+    from modules.kds.user_stations import department_in_stations
+
+    if station_keys:
+        return department_in_stations(station_keys, getattr(department, "id", None))
+    if scope in ("ALL", "CUSTOM"):
         return True
     venue = getattr(department, "venue", None)
     val = venue.value if hasattr(venue, "value") else str(venue or "")
@@ -64,8 +76,14 @@ def _department_allowed(scope: str, department) -> bool:
     return is_cafe if scope == "CAFE" else not is_cafe
 
 
-def _ticket_allowed(scope: str, ticket) -> bool:
-    if scope == "ALL":
+def _ticket_allowed(scope: str, ticket, station_keys=None) -> bool:
+    if station_keys:
+        if ticket.kitchen_section is not None:
+            return _section_allowed(scope, ticket.kitchen_section, station_keys)
+        if ticket.kitchen_department is not None:
+            return _department_allowed(scope, ticket.kitchen_department, station_keys)
+        return False
+    if scope in ("ALL", "CUSTOM"):
         return True
     if ticket.kitchen_section is not None:
         return _section_allowed(scope, ticket.kitchen_section)
@@ -74,13 +92,48 @@ def _ticket_allowed(scope: str, ticket) -> bool:
     return scope == "RESTAURANT"
 
 
+def _user_may_see_ticket(user: User, ticket) -> bool:
+    from modules.kds.user_stations import user_kds_station_keys
+
+    return _ticket_allowed(
+        _kds_scope(user),
+        ticket,
+        station_keys=user_kds_station_keys(user),
+    )
+
+
 def _limited_kds_worker(user: User) -> bool:
     """عامل مطبخ فقط أو نطاق قسم محدود — بلا أرشفة/إدارة."""
     from modules.authz.domain_scope import is_kds_only_user
+    from modules.authz.service import KDS_WORKER_ROLE_NAME_AR
 
-    if is_kds_only_user(user):
+    if user is None:
         return True
+    try:
+        if is_kds_only_user(user):
+            return True
+    except Exception:
+        log.exception("kds worker role check failed")
+        roles = [
+            (getattr(r, "name_ar", None) or "").strip()
+            for r in list(getattr(user, "roles", None) or [])
+        ]
+        if KDS_WORKER_ROLE_NAME_AR in roles or "موظف مطبخ" in roles:
+            return True
     return _kds_scope(user) != "ALL"
+
+
+def _show_kds_admin_chrome(user: User) -> bool:
+    """لوحات الإرشاد والأرشفة وروابط الإعداد لمدير النظام ومدير المطعم فقط."""
+    from modules.platform.business_domain import can_use_admin_layout
+
+    if user is None:
+        return False
+    try:
+        return bool(can_use_admin_layout(user))
+    except Exception:
+        log.exception("kds admin chrome role check failed")
+        return False
 
 
 def _parse_section(request: Request) -> tuple[str | None, int | None]:
@@ -114,6 +167,11 @@ def kds_home(
     db: DBSession,
     user: User = Depends(_perm),
 ):
+    from modules.kds.live_redirect import kds_live_follow_url
+
+    follow = kds_live_follow_url(request)
+    if follow:
+        return RedirectResponse(follow, status_code=302)
     try:
         return _render_kds_home(request, db, user)
     except Exception:
@@ -142,6 +200,8 @@ def kds_home(
                 "open_by_dept": {},
                 "open_by_cat": {},
                 "show_all_sections": False,
+                "limited_kds_worker": True,
+                "kds_admin_chrome": False,
             },
             status_code=200,
         )
@@ -158,12 +218,19 @@ def _render_kds_home(request: Request, db: DBSession, user: User) -> HTMLRespons
         except Exception:
             db.rollback()
             log.exception("kds ticket auto-repair failed")
+    from modules.kds.user_stations import user_kds_station_keys
+
     scope = _kds_scope(user)
+    station_keys = user_kds_station_keys(user)
     kitchen_sections = [
-        s for s in list_active_kitchen_sections(db) if _section_allowed(scope, s)
+        s
+        for s in list_active_kitchen_sections(db)
+        if _section_allowed(scope, s, station_keys)
     ]
     departments = [
-        d for d in list_active_departments(db) if _department_allowed(scope, d)
+        d
+        for d in list_active_departments(db)
+        if _department_allowed(scope, d, station_keys)
     ]
     legacy_roots = list_legacy_routed_roots(db) if scope == "ALL" else []
     open_counts = kds_open_counts(db)
@@ -202,8 +269,12 @@ def _render_kds_home(request: Request, db: DBSession, user: User) -> HTMLRespons
         rejected=show_rejected,
         limit=120 if show_all_sections else 80,
     )
-    if scope != "ALL":
-        tickets = [tv for tv in tickets if _ticket_allowed(scope, tv.ticket)]
+    if scope != "ALL" or station_keys:
+        tickets = [
+            tv
+            for tv in tickets
+            if _ticket_allowed(scope, tv.ticket, station_keys)
+        ]
     selected_dept = next((d for d in departments if d.id == dept_id), None) if dept_id else None
     selected_cat = next((c for c in legacy_roots if c.id == cat_id), None) if cat_id else None
     selected_section = (
@@ -229,7 +300,7 @@ def _render_kds_home(request: Request, db: DBSession, user: User) -> HTMLRespons
     policy = load_order_policy(db)
     sound_custom = custom_sound_url(db)
     scoped_open_total = int(open_counts["total"])
-    if scope != "ALL":
+    if scope != "ALL" or station_keys:
         scoped_open_total = 0
         scoped_open_total += sum(
             int(open_counts["by_section"].get(s.id, 0)) for s in kitchen_sections
@@ -259,6 +330,7 @@ def _render_kds_home(request: Request, db: DBSession, user: User) -> HTMLRespons
             "open_by_cat": open_counts["by_cat"],
             "show_all_sections": show_all_sections,
             "limited_kds_worker": _limited_kds_worker(user),
+            "kds_admin_chrome": _show_kds_admin_chrome(user),
             "show_archived": show_archived,
             "show_rejected": show_rejected,
             "archived_count": archived_ticket_count(db) if not _limited_kds_worker(user) else 0,
@@ -317,12 +389,15 @@ def supervisor_lock(
 
 @router.get("/poll.json")
 def kds_poll_json(
+    request: Request,
     db: DBSession,
     user: User = Depends(_perm),
 ):
     from sqlalchemy import select
 
+    from modules.kds.live_redirect import kds_live_follow_url
     from modules.kds.sound_upload import custom_sound_url
+    from modules.kds.user_stations import user_kds_station_keys
     from modules.sales.models import KitchenTicket, TicketStatus
     from modules.sales.order_policy import load_order_policy
 
@@ -335,10 +410,11 @@ def kds_poll_json(
         ).all()
     )
     scope = _kds_scope(user)
+    station_keys = user_kds_station_keys(user)
     pending_ids: list[int] = []
     for tid in raw_pending_ids:
         ticket = db.get(KitchenTicket, int(tid))
-        if ticket is not None and _ticket_allowed(scope, ticket):
+        if ticket is not None and _ticket_allowed(scope, ticket, station_keys):
             pending_ids.append(int(tid))
     policy = load_order_policy(db)
     alert = None
@@ -371,6 +447,8 @@ def kds_poll_json(
             "sound_volume": policy.kds_sound_volume,
             "sound_custom_url": custom_sound_url(db),
             "alert": alert,
+            "board_sig": ",".join(str(i) for i in pending_ids),
+            "live_kds_url": kds_live_follow_url(request),
         }
     )
 
@@ -429,14 +507,33 @@ def advance(
     from modules.sales.models import KitchenTicket
 
     ticket = db.get(KitchenTicket, tid)
-    if ticket is None or not _ticket_allowed(_kds_scope(user), ticket):
+    if ticket is None or not _user_may_see_ticket(user, ticket):
         return RedirectResponse("/admin/kds", status_code=302)
+    from modules.sales.models import TicketStatus
+
+    was_pending = ticket.status == TicketStatus.PENDING
     advance_ticket(db, tid)
     db.commit()
     kind, sid = _parse_section(request)
-    return RedirectResponse(
-        f"/admin/kds?section={_section_query(kind, sid)}", status_code=302
-    )
+    section_q = _section_query(kind, sid)
+    loc = f"/admin/kds?section={section_q}"
+    if was_pending:
+        try:
+            reprint_ticket_via_agent(db, tid)
+            db.commit()
+            loc = f"{loc}&agent_print=ok&tid={tid}"
+        except ValueError as exc:
+            db.rollback()
+            from urllib.parse import quote
+
+            loc = f"{loc}&agent_print_err={quote(str(exc)[:180])}"
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            log.warning("advance agent-print failed tid=%s: %s", tid, exc)
+            from urllib.parse import quote
+
+            loc = f"{loc}&agent_print_err={quote('تعذّرت الطباعة عبر الوكيل')}"
+    return RedirectResponse(loc, status_code=302)
 
 
 @router.post("/{tid}/reject", response_class=HTMLResponse)
@@ -460,7 +557,7 @@ def reject(
             status_code=302,
         )
     ticket = db.get(KitchenTicket, tid)
-    if ticket is None or not _ticket_allowed(_kds_scope(user), ticket):
+    if ticket is None or not _user_may_see_ticket(user, ticket):
         return RedirectResponse("/admin/kds", status_code=302)
     supervisor = kds_supervisor_label(request) or getattr(user, "username", "") or ""
     reject_ticket(
@@ -513,7 +610,7 @@ def agent_print_ticket(
     kind, sid = _parse_section(request)
     section_q = _section_query(kind, sid)
     ticket_check = db.get(KitchenTicket, tid)
-    if ticket_check is None or not _ticket_allowed(_kds_scope(user), ticket_check):
+    if ticket_check is None or not _user_may_see_ticket(user, ticket_check):
         return RedirectResponse("/admin/kds", status_code=302)
     try:
         reprint_ticket_via_agent(db, tid)
@@ -554,7 +651,7 @@ def print_ticket(
     from modules.sales.models import KitchenTicket
 
     t = db.get(KitchenTicket, tid)
-    if t is None or t.sale is None or not _ticket_allowed(_kds_scope(user), t):
+    if t is None or t.sale is None or not _user_may_see_ticket(user, t):
         return RedirectResponse("/admin/kds", status_code=302)
     from modules.kds.service import complimentary_line_for_ticket, _section_label, lines_for_section_ticket
 
@@ -590,6 +687,8 @@ def print_ticket(
         extra = complimentary_line_for_ticket(db, t, sale)
         if extra is not None:
             complimentary_rows.append(extra)
+    from modules.sales.order_destination import order_destination_label
+
     return templates.TemplateResponse(
         "kitchen_ticket_print.html",
         {
@@ -601,6 +700,7 @@ def print_ticket(
             "lines": sale_lines,
             "supplement_rows": supplement_rows,
             "complimentary_rows": complimentary_rows,
+            "order_destination": order_destination_label(sale, db, audience="kitchen"),
             "autoprint": int(request.query_params.get("autoprint", "0") or 0),
         },
     )
@@ -621,12 +721,15 @@ def print_sale_master(
     if sale is None:
         return RedirectResponse("/admin/kds", status_code=302)
     sections = build_master_ticket_sections(db, sale)
+    from modules.sales.order_destination import order_destination_label
+
     return templates.TemplateResponse(
         "kitchen_master_print.html",
         {
             "request": request,
             "sale": sale,
             "sections": sections,
+            "order_destination": order_destination_label(sale, db, audience="kitchen"),
             "autoprint": int(request.query_params.get("autoprint", "1") or 0),
         },
     )

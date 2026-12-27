@@ -31,6 +31,17 @@
   .ticket-line-note { display: block; font-size: 0.78rem; color: #b45309; font-weight: 700; margin-top: 0.1rem; }
   .ticket-actions { display:flex; gap:0.4rem; flex-wrap:wrap; }
   .ticket-actions .btn { padding: 0.35rem 0.7rem; font-size: 0.85rem; }
+  .ticket-actions-primary { margin: 0.15rem 0 0.1rem; }
+  .ticket-actions-primary .btn {
+    padding: 0.55rem 0.9rem;
+    font-size: 1rem;
+    font-weight: 800;
+    width: 100%;
+  }
+  .kds-worker-sound {
+    margin: 0.35rem 0 0.55rem;
+    font-size: 0.82rem;
+  }
   .age-old { color: #b91c1c; font-weight: 700; }
   .kds-tab .tab-badge {
     display: inline-block;
@@ -130,12 +141,47 @@
   var reloadPending = false;
   var STORAGE_KEY = "pos_kds_last_pending_max_id";
   var INIT_KEY = "pos_kds_sound_baseline";
+  var SCROLL_KEY = "pos_kds_scroll_y";
 
   function storedMaxId() {
     try { return parseInt(sessionStorage.getItem(STORAGE_KEY) || "0", 10) || 0; } catch (e) { return 0; }
   }
   function saveMaxId(id) {
     try { sessionStorage.setItem(STORAGE_KEY, String(id)); } catch (e) {}
+  }
+  function saveScroll() {
+    try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY || window.pageYOffset || 0)); } catch (e) {}
+  }
+  function restoreScroll() {
+    var y = 0;
+    try { y = parseInt(sessionStorage.getItem(SCROLL_KEY) || "", 10); } catch (e) { return; }
+    if (!isFinite(y) || y < 0) return;
+    window.requestAnimationFrame(function () {
+      window.scrollTo(0, y);
+      window.setTimeout(function () { window.scrollTo(0, y); }, 50);
+      window.setTimeout(function () { window.scrollTo(0, y); }, 200);
+    });
+  }
+  function showKdsFlash(ok, message) {
+    var old = document.getElementById("kds-live-flash");
+    if (old) old.remove();
+    var el = document.createElement("div");
+    el.id = "kds-live-flash";
+    el.className = "card";
+    el.style.cssText = ok
+      ? "border-color:#86efac;background:#f0fdf4;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#166534"
+      : "border-color:#fecaca;background:#fef2f2;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#991b1b";
+    el.textContent = (ok ? "✓ " : "✕ ") + (message || "");
+    var grid = document.querySelector(".kds-grid");
+    var anchor = grid || document.querySelector(".kds-tabs") || document.body;
+    if (grid) {
+      grid.parentNode.insertBefore(el, grid);
+    } else {
+      anchor.parentNode.insertBefore(el, anchor.nextSibling);
+    }
+    window.setTimeout(function () {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 5000);
   }
 
   function playAlert() {
@@ -220,12 +266,31 @@
     }
   }
 
+  var lastBoardSig = null;
   function pollSound() {
-    fetch("/admin/kds/poll.json", { credentials: "same-origin" })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    fetch("/admin/kds/poll.json" + window.location.search, { credentials: "same-origin", redirect: "manual" })
+      .then(function (r) {
+        if (r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400)) return null;
+        return r.ok ? r.json() : null;
+      })
       .then(function (data) {
-        if (data && data.poll_sec) pollSec = data.poll_sec;
+        if (!data) return;
+        if (data.live_kds_url) {
+          var next = data.live_kds_url;
+          if (window.location.search && next.indexOf("?") === -1) next += window.location.search;
+          window.location.replace(next);
+          return;
+        }
+        if (data.poll_sec) pollSec = data.poll_sec;
         maybeBeep(data);
+        if (typeof data.board_sig === "string") {
+          if (lastBoardSig === null) {
+            lastBoardSig = data.board_sig;
+          } else if (data.board_sig !== lastBoardSig) {
+            lastBoardSig = data.board_sig;
+            safeReload("board-change", 600);
+          }
+        }
       })
       .catch(function () {});
   }
@@ -248,6 +313,7 @@
         scheduleReload();
         return;
       }
+      saveScroll();
       window.location.reload();
     }, Math.max(500, delayMs || 500));
   }
@@ -259,8 +325,9 @@
         scheduleReload();
         return;
       }
+      saveScroll();
       window.location.reload();
-    }, Math.max(5000, (pollSec || 15) * 1000));
+    }, Math.max(30000, (pollSec || 15) * 2000));
   }
 
   function bindTestBtn() {
@@ -273,6 +340,101 @@
         var banner = document.getElementById("kds-audio-unlock-banner");
         if (banner) banner.style.display = "none";
         return KdsAlertSound.play(soundProfile, soundVolume, soundCustomUrl);
+      });
+    });
+  }
+
+  function removeTicketCard(ticket) {
+    if (!ticket) return;
+    ticket.style.transition = "opacity 0.2s ease, transform 0.2s ease";
+    ticket.style.opacity = "0";
+    ticket.style.transform = "scale(0.98)";
+    window.setTimeout(function () {
+      if (ticket.parentNode) ticket.parentNode.removeChild(ticket);
+    }, 220);
+  }
+
+  function applyAdvanceUi(ticket, btn) {
+    if (!ticket || !btn) return;
+    var label = (btn.textContent || "").trim();
+    var badge = ticket.querySelector(".ticket-head .badge");
+    if (label.indexOf("استلام") !== -1) {
+      ticket.classList.remove("pending");
+      ticket.classList.add("in_progress");
+      if (badge) {
+        var latePrefix = badge.textContent.indexOf("متأخرة") !== -1 ? "متأخرة · " : "";
+        badge.textContent = latePrefix + "تجهيز";
+      }
+      btn.textContent = "جاهز";
+      return "in_progress";
+    }
+    removeTicketCard(ticket);
+    return "served";
+  }
+
+  function bindAdvancePrintForms() {
+    /* استلام/جاهز عبر fetch — بلا إعادة تحميل حتى لا تقفز الصفحة للأعلى */
+    document.querySelectorAll(".kds-advance-form").forEach(function (form) {
+      if (form._bound) return;
+      form._bound = true;
+      form.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        var btn = form.querySelector("button[type='submit']");
+        var ticket = form.closest(".ticket");
+        var keepY = window.scrollY || window.pageYOffset || 0;
+        if (btn) btn.disabled = true;
+        try {
+          var res = await fetch(form.action, {
+            method: "POST",
+            body: new FormData(form),
+            credentials: "same-origin",
+            redirect: "follow",
+          });
+          var finalUrl = res.url || "";
+          if (finalUrl.indexOf("/auth/login") !== -1) {
+            saveScroll();
+            window.location.href = finalUrl;
+            return;
+          }
+          var okAdvance = false;
+          try {
+            var u = new URL(finalUrl, window.location.origin);
+            okAdvance = res.ok && u.pathname.indexOf("/admin/kds") !== -1 && !!u.searchParams.get("section");
+            if (okAdvance && u.searchParams.get("agent_print") === "ok") {
+              var tid = u.searchParams.get("tid") || "";
+              showKdsFlash(true, "تم إرسال التذكرة" + (tid ? " #" + tid : "") + " للطباعة عبر الوكيل.");
+            } else if (okAdvance && u.searchParams.get("agent_print_err")) {
+              showKdsFlash(false, u.searchParams.get("agent_print_err"));
+            }
+          } catch (e1) {
+            okAdvance = false;
+          }
+          if (!okAdvance) {
+            window.alert("تعذّر تحديث الطلب — حدّث الصفحة وحاول مرة أخرى.");
+            if (btn) btn.disabled = false;
+            return;
+          }
+          applyAdvanceUi(ticket, btn);
+          if (btn && btn.parentNode) btn.disabled = false;
+          window.requestAnimationFrame(function () {
+            window.scrollTo(0, keepY);
+          });
+        } catch (e) {
+          window.alert("تعذّر الاتصال بالسيرفر لتحديث الطلب.");
+          if (btn) btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function bindScrollPreservingPosts() {
+    document.querySelectorAll(
+      "form[action*='/admin/kds/'][method='post']:not(.kds-advance-form):not(.kds-reject-form)"
+    ).forEach(function (form) {
+      if (form._scrollBound) return;
+      form._scrollBound = true;
+      form.addEventListener("submit", function () {
+        saveScroll();
       });
     });
   }
@@ -328,16 +490,21 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
+    restoreScroll();
     document.body.addEventListener("click", function () {
       if (window.KdsAlertSound) KdsAlertSound.unlock();
     }, { once: true, capture: true });
     bindTestBtn();
     bindRejectForms();
+    bindAdvancePrintForms();
+    bindScrollPreservingPosts();
     bindKdsAlertDismiss();
     pollSound();
     setInterval(pollSound, 4000);
     scheduleReload();
   });
+  window.addEventListener("pagehide", saveScroll);
+  window.addEventListener("beforeunload", saveScroll);
 })();
 </script>
 {% endblock %}
@@ -366,7 +533,7 @@
   <h1 style="margin:0">شاشة المطبخ (KDS)</h1>
   <div style="display:flex; gap:0.4rem;flex-wrap:wrap">
     <button type="button" class="btn btn-primary" id="kds-test-sound-btn">🔊 تجربة الصوت</button>
-    {% if not limited_kds_worker %}
+    {% if kds_admin_chrome %}
     <a class="btn" href="/admin/kitchen-departments">أقسام المطبخ</a>
     <a class="btn" href="/admin/printing">الطباعة والوكيل</a>
     <a class="btn" href="/admin/tables">الطاولات</a>
@@ -374,6 +541,7 @@
     {% endif %}
   </div>
 </div>
+{% if kds_admin_chrome %}
 <div id="kds-audio-unlock-banner" class="card" style="border-color:#fcd34d;background:#fffbeb;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem">
   <strong>تفعيل الصوت:</strong> اضغط «تجربة الصوت» أو أي مكان في الصفحة — المتصفح لا يشغّل التنبيه تلقائياً قبل أول نقرة.
   {% if kds_op and kds_op.kds_sound_enabled %}
@@ -382,6 +550,10 @@
   <span style="color:#b45309">التنبيه الصوتي معطّل من <a href="/admin/settings#order-policy-section">إعدادات مسار الطلب</a>.</span>
   {% endif %}
 </div>
+{% else %}
+<p class="muted kds-worker-sound">اضغط «تجربة الصوت» مرة واحدة لتفعيل تنبيه الطلبات الجديدة.</p>
+{% endif %}
+{% if kds_admin_chrome %}
 <div class="card" style="border-color:#c4b5fd;background:#f5f3ff;margin:0.5rem 0;padding:0.65rem 0.9rem;font-size:0.9rem">
   <strong>وضع المشرف:</strong>
   زر «رفض» يظهر فقط بعد دخول المشرف بكود PIN (مشرف نقطة البيع).
@@ -392,11 +564,12 @@
   </form>
   {% else %}
   <form method="post" action="/admin/kds/supervisor-unlock?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline-flex;gap:0.35rem;align-items:center;flex-wrap:wrap;margin-top:0.35rem">
-    <input name="supervisor_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="كود المشرف 4 أرقام" dir="ltr" required style="width:9rem;padding:0.35rem 0.5rem" />
+    <input name="supervisor_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="كود مشرف (للرفض)" dir="ltr" required style="width:9rem;padding:0.35rem 0.5rem" />
     <button type="submit" class="btn btn-primary" style="font-size:0.85rem">دخول مشرف</button>
   </form>
   {% endif %}
 </div>
+{% endif %}
 {% if supervisor_err %}
 <div class="card" style="border-color:#fecaca;background:#fef2f2;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#991b1b">
   ✕ {{ supervisor_err }}
@@ -407,15 +580,18 @@
   ✓ تم تفعيل وضع المشرف — يمكنك رفض التذاكر عند الحاجة.
 </div>
 {% endif %}
+{% if kds_admin_chrome %}
 <p class="muted">
   كل قسم تجهيز (شواء، معجنات…) له شاشة وتذكرة منفصلة. استخدم <strong>ورقة التجميع</strong> لجمع كل الأصناف للطاولة.
 </p>
 <div class="card" style="border-color:#93c5fd;background:#eff6ff;margin:0.5rem 0;padding:0.65rem 0.9rem;font-size:0.9rem;line-height:1.55">
   <strong>الطباعة:</strong>
+  استلام الطلب يطبع مباشرة عبر وكيل الطباعة.
   «طباعة عادية» ترسل التذكرة لوكيل الكمبيوتر (USB) حسب قسم الطابعة.
   «طباعة ويندوز» تفتح حوار الطباعة في المتصفح لاختيار طابعة ويندوز.
   فاتورة الزبون تُطبع من كمبيوتر الكاشير بعد التحصيل.
 </div>
+{% endif %}
 {% if request.query_params.get('agent_print') == 'ok' %}
 <div class="card" style="border-color:#86efac;background:#f0fdf4;margin:0.5rem 0;padding:0.55rem 0.85rem;font-size:0.88rem;color:#166534">
   ✓ تم إرسال التذكرة #{{ request.query_params.get('tid', '') }} للطباعة عبر الوكيل.
@@ -427,7 +603,7 @@
 </div>
 {% endif %}
 
-{% if not limited_kds_worker %}
+{% if kds_admin_chrome %}
 {% if archive_saved %}
 <div class="card" style="border-color:#86efac;background:#f0fdf4;margin-bottom:0.75rem">
   تم أرشفة {{ archive_saved }} تذكرة منفذة.
@@ -455,7 +631,7 @@
 </div>
 {% endif %}
 
-{% if open_total and open_total > 0 %}
+{% if kds_admin_chrome and open_total and open_total > 0 %}
 <div class="kds-summary">
   <strong>كيف ينقص العداد على الرئيسية؟</strong>
   على كل تذكرة: <strong>قيد التحضير</strong> ← <strong>جاهز</strong>.
@@ -474,9 +650,14 @@
 {% if not kitchen_sections and not departments and not legacy_roots %}
 <div class="card" style="border-color:#fecaca; background:#fef2f2">
   <p style="margin:0">
-    لا توجد أقسام مطبخ بعد. أنشئ أقساماً من
+    لا توجد أقسام مطبخ بعد.
+    {% if kds_admin_chrome %}
+    أنشئ أقساماً من
     <a href="/admin/printing/sections">أقسام المطبخ والطابعات</a>
     واربط كل صنف أو فئة بقسمه.
+    {% else %}
+    راجع الأدمن لربط الأقسام.
+    {% endif %}
   </p>
 </div>
 {% else %}
@@ -513,7 +694,7 @@
      href="/admin/kds?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}{% if only_open %}&show=all{% else %}&show=open{% endif %}">
     {% if show_archived or show_rejected %}العودة للشاشة{% elif only_open %}عرض المنفّذة{% else %}إخفاء المنفّذة{% endif %}
   </a>
-  {% if not limited_kds_worker %}
+  {% if kds_admin_chrome %}
   <a class="kds-tab {% if show_rejected %}active{% endif %}"
      href="/admin/kds?section=all&show=rejected">
     الطلبات المرفوضة
@@ -532,9 +713,19 @@
       <span>#{{ t.sale_id }} — {{ tv.section_label }}</span>
       <span class="badge">{{ {'PENDING':'جديدة','IN_PROGRESS':'تجهيز','READY':'جاهزة','SERVED':'مُسلَّمة','CANCELLED':'مرفوض'}.get(st, st) }}</span>
     </div>
+    {% if st not in ['SERVED', 'CANCELLED'] %}
+    <div class="ticket-actions ticket-actions-primary">
+      <form method="post" class="kds-advance-form" action="/admin/kds/{{ t.id }}/advance?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline;width:100%">
+        <button class="btn btn-primary" type="submit">
+          {% if st == 'PENDING' %}استلام + طباعة مباشرة{% elif st == 'IN_PROGRESS' %}جاهز{% else %}إنهاء{% endif %}
+        </button>
+      </form>
+    </div>
+    {% endif %}
     <div class="ticket-meta">
       <span>{{ pos_format_dt(t.created_at, '%H:%M') }}</span>
-      {% if tv.table_label %}<span class="ticket-table">طاولة: {{ tv.table_label }}</span>{% endif %}
+      {% if tv.destination_label %}<span class="ticket-table">{{ tv.destination_label }}</span>
+      {% elif tv.table_label %}<span class="ticket-table">طاولة: {{ tv.table_label }}</span>{% endif %}
       <span class="{% if tv.age_minutes >= 10 %}age-old{% endif %}">منذ {{ tv.age_minutes }} د</span>
     </div>
     <ul class="ticket-lines">
@@ -552,11 +743,6 @@
     {% endif %}
     <div class="ticket-actions">
       {% if st not in ['SERVED', 'CANCELLED'] %}
-      <form method="post" action="/admin/kds/{{ t.id }}/advance?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline">
-        <button class="btn btn-primary" type="submit">
-          {% if st == 'PENDING' %}استلام الطلب / تنفيذ{% elif st == 'IN_PROGRESS' %}جاهز{% else %}إنهاء{% endif %}
-        </button>
-      </form>
       {% if kds_supervisor_unlocked %}
       <form method="post" action="/admin/kds/{{ t.id }}/reject?section={% if section_kind == 'sec' %}sec:{{ section_id }}{% elif section_kind == 'dept' %}dept:{{ section_id }}{% elif section_kind == 'cat' %}cat:{{ section_id }}{% elif show_all_sections %}all{% endif %}" style="display:inline" class="kds-reject-form">
         <input type="hidden" name="reason" value="">

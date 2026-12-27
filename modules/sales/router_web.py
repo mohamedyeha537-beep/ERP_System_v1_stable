@@ -3550,11 +3550,14 @@ def pos_prebill_print(
     if guest_ctx["is_delivery"]:
         delivery_ctx = _receipt_delivery_context(db, sale, None)
     loyalty_ctx = _prebill_loyalty_context(db, sale)
+    from modules.sales.order_destination import order_destination_label
+
     return templates.TemplateResponse(
         "receipt_prebill.html",
         {
             "request": request,
             "sale": sale,
+            "order_destination": order_destination_label(sale, db, audience="invoice"),
             "sections": sections,
             "cart_lines": cart_lines,
             "autoprint": autoprint,
@@ -3900,11 +3903,14 @@ def print_receipt(
             "whatsapp_send_url": "",
         }
     prep_ctx = _prep_audit_ctx(db, sale, capture=False)
+    from modules.sales.order_destination import order_destination_label
+
     return templates.TemplateResponse(
         "receipt_print.html",
         {
             "request": request,
             "sale": sale,
+            "order_destination": order_destination_label(sale, db, audience="invoice"),
             "sections": sections,
             "autoprint": autoprint,
             "embed": embed,

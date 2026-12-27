@@ -168,6 +168,11 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("MYSQL_PATH", "mysql_path"),
     )
+    # شاشات المطبخ على الشبكة المحلية تتبع هذا الرابط الحي بعد التحويل للأونلاين
+    kds_live_base_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("KDS_LIVE_BASE_URL", "kds_live_base_url"),
+    )
 
     @field_validator("database_url")
     @classmethod

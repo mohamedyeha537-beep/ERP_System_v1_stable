@@ -52,7 +52,12 @@ def test_show_kds_admin_chrome_admin_only():
         roles=[SimpleNamespace(name_ar="موظف مطبخ", name="kds")],
         kds_stations="sec:1",
     )
+    restaurant_admin = SimpleNamespace(
+        is_active=True,
+        roles=[SimpleNamespace(name_ar="مدير المطعم", name="restaurant_admin")],
+    )
     assert _show_kds_admin_chrome(admin) is True
+    assert _show_kds_admin_chrome(restaurant_admin) is True
     assert _show_kds_admin_chrome(worker) is False
 
 

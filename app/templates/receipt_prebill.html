@@ -68,8 +68,12 @@
         {% if cashier_name %}
         <p class="prebill-cashier">الكاشير: <strong>{{ cashier_name }}</strong></p>
         {% endif %}
-        {% if sale.table %}
+        {% if order_destination %}
+        <p style="margin: 0.15rem 0 0; font-size: 0.95rem; font-weight: 700; color: #1d4ed8">{{ order_destination }}</p>
+        {% elif sale.table %}
         <p style="margin: 0.15rem 0 0; font-size: 0.95rem; font-weight: 700; color: #1d4ed8">الطاولة: {{ sale.table.name_ar }}</p>
+        {% elif sale.context_type.value == 'EXTERNAL' %}
+        <p style="margin: 0.15rem 0 0; font-size: 0.95rem; font-weight: 700; color: #1d4ed8">طلب خارجي</p>
         {% endif %}
         {% if sale.context_type.value == 'ROOM' and room_hint %}
         <p style="margin: 0.15rem 0 0; font-size: 0.95rem; font-weight: 700; color: #b45309">شقة: {{ room_hint }}</p>
