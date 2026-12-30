@@ -17,6 +17,14 @@
   .pill.paid { background: #dcfce7; color: #166534; }
   .help { background: #fef3c7; border-right: 4px solid #f59e0b; padding: 0.7rem 1rem;
           border-radius: 8px; color: #78350f; margin-bottom: 1rem; line-height: 1.7; }
+  .domain-filter {
+    display: flex; gap: 0.35rem; flex-wrap: wrap; margin-bottom: 1rem; align-items: center;
+  }
+  .domain-filter a {
+    padding: 0.4rem 0.85rem; border-radius: 999px; border: 1px solid var(--border);
+    background: #fff; color: inherit; text-decoration: none; font-size: 0.9rem; font-weight: 700;
+  }
+  .domain-filter a.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
 </style>
 {% endblock %}
 {% block body %}
@@ -33,6 +41,15 @@
 
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
 {% if saved %}<div class="alert" style="background:#ecfdf5; border-color:#10b981; color:#065f46">تم الحفظ ✓</div>{% endif %}
+
+{% if can_filter_salary_domain %}
+<div class="domain-filter">
+  <span class="muted" style="font-weight:600">فرز المرتبات:</span>
+  <a href="/admin/payroll?domain=all" class="{% if not list_domain_filter %}active{% endif %}">الكل</a>
+  <a href="/admin/payroll?domain=restaurant" class="{% if list_domain_filter and list_domain_filter.value == 'restaurant' %}active{% endif %}">مرتبات المطعم</a>
+  <a href="/admin/payroll?domain=hotel" class="{% if list_domain_filter and list_domain_filter.value == 'hotel' %}active{% endif %}">مرتبات الفندق</a>
+</div>
+{% endif %}
 
 {% if can_manage_hr|default(true) %}
 <div class="help">

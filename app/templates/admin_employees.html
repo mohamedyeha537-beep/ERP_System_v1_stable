@@ -47,6 +47,14 @@
   }
   .dept-filter a.active { background: #1e293b; color: #fff; border-color: #1e293b; }
   .dept-filter a.manage { background: #eef2ff; border-color: #c7d2fe; }
+  .domain-filter {
+    display: flex; gap: 0.35rem; flex-wrap: wrap; margin-bottom: 0.85rem; align-items: center;
+  }
+  .domain-filter a {
+    padding: 0.4rem 0.85rem; border-radius: 999px; border: 1px solid var(--border);
+    background: #fff; color: inherit; text-decoration: none; font-size: 0.9rem; font-weight: 700;
+  }
+  .domain-filter a.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
 </style>
 {% endblock %}
 {% block body %}
@@ -91,7 +99,7 @@
     <div class="value">{{ active_count }}</div>
   </div>
   <div class="hr-stat warn">
-    <div class="label">إجمالي الرواتب الشهرية الأساسية</div>
+    <div class="label">إجمالي الرواتب الشهرية الأساسية{% if domain_label %} — {{ domain_label }}{% endif %}</div>
     <div class="value">{{ total_active_salaries }} د.ل</div>
   </div>
   <div class="hr-stat">
@@ -100,16 +108,28 @@
   </div>
 </div>
 
+{% if can_filter_salary_domain %}
+<div class="domain-filter">
+  <span class="muted" style="font-weight:600">فرز المرتبات:</span>
+  <a href="/admin/employees?domain=all{% if department_id is not none %}&department_id={{ department_id }}{% endif %}"
+     class="{% if not finance_domain_filter %}active{% endif %}">الكل</a>
+  <a href="/admin/employees?domain=restaurant{% if department_id is not none %}&department_id={{ department_id }}{% endif %}"
+     class="{% if finance_domain_filter and finance_domain_filter.value == 'restaurant' %}active{% endif %}">مرتبات المطعم</a>
+  <a href="/admin/employees?domain=hotel{% if department_id is not none %}&department_id={{ department_id }}{% endif %}"
+     class="{% if finance_domain_filter and finance_domain_filter.value == 'hotel' %}active{% endif %}">مرتبات الفندق</a>
+</div>
+{% endif %}
+
 <div class="dept-filter">
   <span class="muted" style="font-weight:600">تصفية:</span>
-  <a href="/admin/employees" class="{% if department_id is none %}active{% endif %}">الكل ({{ total_employee_count }})</a>
+  <a href="/admin/employees{% if salary_domain_query %}?domain={{ salary_domain_query }}{% endif %}" class="{% if department_id is none %}active{% endif %}">الكل ({{ total_employee_count }})</a>
   {% for d in departments %}
-  <a href="/admin/employees?department_id={{ d.id }}"
+  <a href="/admin/employees?{% if salary_domain_query %}domain={{ salary_domain_query }}&{% endif %}department_id={{ d.id }}"
      class="{% if department_id == d.id %}active{% endif %}{% if not d.is_active %} muted{% endif %}">
     {{ d.name_ar }} ({{ dept_counts.get(d.id, 0) }})
   </a>
   {% endfor %}
-  <a href="/admin/employees?department_id=0" class="{% if department_id == 0 %}active{% endif %}">بدون قسم ({{ unassigned_count }})</a>
+  <a href="/admin/employees?{% if salary_domain_query %}domain={{ salary_domain_query }}&{% endif %}department_id=0" class="{% if department_id == 0 %}active{% endif %}">بدون قسم ({{ unassigned_count }})</a>
   <a href="/admin/departments" class="manage">⚙ إدارة الأقسام</a>
 </div>
 
@@ -138,7 +158,7 @@
       <tr id="emp-{{ emp.id }}" {% if not emp.is_active %}style="opacity:0.65"{% endif %}>
         <td><strong>{{ emp.full_name_ar }}</strong></td>
         <td>{{ pos_domain_label(emp.business_domain or 'restaurant') }}</td>
-        <td>{% if emp.department %}<a href="/admin/employees?department_id={{ emp.department_id }}">{{ emp.department.name_ar }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{% if emp.department %}<a href="/admin/employees?{% if salary_domain_query %}domain={{ salary_domain_query }}&{% endif %}department_id={{ emp.department_id }}">{{ emp.department.name_ar }}</a>{% else %}<span class="muted">—</span>{% endif %}</td>
         <td>{{ emp.job_title or '—' }}</td>
         <td>{{ emp.pay_type.value }}</td>
         <td style="font-weight:700">{{ emp.base_monthly_salary }}</td>

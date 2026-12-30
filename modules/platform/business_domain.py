@@ -311,6 +311,27 @@ def resolve_finance_domain(
     return None
 
 
+def resolve_hr_list_domain(
+    user: User | None,
+    session: dict | None = None,
+    query_domain: str | None = None,
+) -> BusinessDomain | None:
+    """مجال قائمة الموظفين/الرواتب. الأدمن فقط يتجاوز وضع الجلسة عبر ?domain=."""
+    session_domain = resolve_finance_domain(user, session)
+    if not is_system_admin(user):
+        return session_domain
+    raw = (query_domain or "").strip().lower()
+    if not raw:
+        return session_domain
+    if raw in ("all", "general"):
+        return None
+    if raw == BusinessDomain.RESTAURANT.value:
+        return BusinessDomain.RESTAURANT
+    if raw == BusinessDomain.HOTEL.value:
+        return BusinessDomain.HOTEL
+    return session_domain
+
+
 def _parse_business_domain(
     value: BusinessDomain | str | None,
 ) -> BusinessDomain | None:

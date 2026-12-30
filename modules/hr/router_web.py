@@ -87,13 +87,23 @@ def employees_list(
     error: str | None = Query(None),
     saved: int = Query(0),
     department_id: int | None = Query(None),
+    domain: str | None = Query(None),
 ):
-    from modules.platform.business_domain import domain_label, resolve_finance_domain
+    from modules.platform.business_domain import (
+        domain_label,
+        is_system_admin,
+        resolve_hr_list_domain,
+    )
 
     hr.ensure_default_departments(db)
     db.commit()
     dept_filter = department_id
-    finance_domain = resolve_finance_domain(user, request.session)
+    finance_domain = resolve_hr_list_domain(user, request.session, domain)
+    can_filter_salary_domain = is_system_admin(user)
+    if can_filter_salary_domain:
+        salary_domain_query = finance_domain.value if finance_domain else "all"
+    else:
+        salary_domain_query = ""
     items = hr.list_employees(
         db, only_active=False, department_id=dept_filter, domain=finance_domain
     )
@@ -124,6 +134,8 @@ def employees_list(
             "saved": bool(saved),
             "finance_domain_filter": finance_domain,
             "domain_label": domain_label(finance_domain) if finance_domain else "الكل",
+            "can_filter_salary_domain": can_filter_salary_domain,
+            "salary_domain_query": salary_domain_query,
         },
     )
 
@@ -1100,16 +1112,25 @@ def payroll_list(
     user: User = Depends(_payroll_view_perm),
     error: str | None = Query(None),
     saved: int = Query(0),
+    domain: str | None = Query(None),
 ):
     from modules.platform.business_domain import (
         domain_label,
         employee_domain_choices,
+        is_system_admin,
         resolve_finance_domain,
+        resolve_hr_list_domain,
     )
 
-    domain = resolve_finance_domain(user, request.session)
-    runs = hr.list_payroll_runs(db, limit=24, domain=domain)
+    session_domain = resolve_finance_domain(user, request.session)
+    list_domain = resolve_hr_list_domain(user, request.session, domain)
+    runs = hr.list_payroll_runs(db, limit=24, domain=list_domain)
     can_manage_hr = _can_manage_payroll(user)
+    can_filter_salary_domain = is_system_admin(user)
+    if can_filter_salary_domain:
+        salary_domain_query = list_domain.value if list_domain else "all"
+    else:
+        salary_domain_query = ""
     now = now_local()
     return templates.TemplateResponse(
         "admin_payroll_list.html",
@@ -1125,10 +1146,13 @@ def payroll_list(
             },
             "error": error,
             "saved": bool(saved),
-            "finance_domain_filter": domain,
-            "domain_label": domain_label(domain) if domain else "الكل",
+            "finance_domain_filter": list_domain if can_filter_salary_domain else session_domain,
+            "list_domain_filter": list_domain,
+            "domain_label": domain_label(list_domain) if list_domain else "الكل",
             "employee_domain_choices": employee_domain_choices(),
             "can_manage_hr": can_manage_hr,
+            "can_filter_salary_domain": can_filter_salary_domain,
+            "salary_domain_query": salary_domain_query,
         },
     )
 
@@ -1142,7 +1166,11 @@ def payroll_new(
     period_month: str = Form(...),
     business_domain: str = Form("restaurant"),
 ):
-    from modules.platform.business_domain import resolve_finance_domain
+    from modules.platform.business_domain import (
+        is_system_admin,
+        parse_employee_domain,
+        resolve_finance_domain,
+    )
 
     try:
         year = int(period_year.strip())
@@ -1153,7 +1181,13 @@ def payroll_new(
             status_code=302,
         )
     domain_filter = resolve_finance_domain(user, request.session)
-    dom = domain_filter.value if domain_filter is not None else business_domain
+    posted_domain = (business_domain or "").strip().lower()
+    if is_system_admin(user) and posted_domain in ("restaurant", "hotel", "shared"):
+        dom = parse_employee_domain(posted_domain).value
+    elif domain_filter is not None:
+        dom = domain_filter.value
+    else:
+        dom = business_domain
     try:
         run = hr.create_payroll_run(
             db,
